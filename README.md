@@ -6,7 +6,7 @@ Debug a failed build on a teammate’s laptop, reproduce a bug on a customer’s
 
 [Download the desktop preview](#downloads) · [Start from a terminal](#for-developers) · [Agent guide](skills/pairkite/SKILL.md) · [How it works](docs/guide.md)
 
-> **Electron 0.6.8** and [Zoop Lab 0.7.0-dev.6](https://github.com/shubham909090/Zoop/releases/tag/zoop-lab-v0.7.0-dev.6) use the same invite and session protocol. Use a fresh invite when switching apps. Saved devices and history stay with their original profile.
+> **Electron 0.6.8** and [Zoop Lab 0.7.0-dev.8](https://github.com/shubham909090/Zoop/releases/tag/zoop-lab-v0.7.0-dev.8) use the same invite and session protocol. Use a fresh invite when switching apps. Saved devices and history stay with their original profile.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/zoop-home.png">

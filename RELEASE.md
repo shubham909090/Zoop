@@ -2,7 +2,7 @@
 
 ## Zoop 0.6.8 Electron preview
 
-[Downloads and checksums](https://github.com/shubham909090/Zoop/releases/tag/v0.6.8) · [Windows verification](https://github.com/shubham909090/Zoop/actions/runs/50528622627) · [Rust Lab dev.6](https://github.com/shubham909090/Zoop/releases/tag/zoop-lab-v0.7.0-dev.6) · [Lab Windows install test](https://github.com/shubham909090/Zoop/actions/runs/50529613031)
+[Downloads and checksums](https://github.com/shubham909090/Zoop/releases/tag/v0.6.8) · [Windows verification](https://github.com/shubham909090/Zoop/actions/runs/50528622627) · [Rust Lab dev.8](https://github.com/shubham909090/Zoop/releases/tag/zoop-lab-v0.7.0-dev.8) · [Lab Windows install and self-update test](https://github.com/shubham909090/Zoop/actions/runs/50539014049) · [Cross-machine saved-device test](https://github.com/shubham909090/Zoop/actions/runs/50537982154)
 
 Settings shows Accessibility, Screen Recording and Microphone with live status and one Turn on button each. A refused microphone or computer sound turns off only that switch instead of stopping screen sharing. On Windows, an agent cold start runs hidden with a tray icon, and closing the window hides it to the tray.
 
