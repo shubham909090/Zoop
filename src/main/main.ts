@@ -723,6 +723,14 @@ function runDesktopApp(): void {
   handle('app:screenSettings',async()=>{
     if(process.platform==='darwin')await requestScreen();
   });
+  handle('app:micPermission',()=>process.platform==='darwin' ? systemPreferences.getMediaAccessStatus('microphone') : 'granted');
+  // Ask macOS the first time; after a refusal only Settings can turn it on.
+  handle('app:micSettings',async()=>{
+    if(process.platform!=='darwin')return;
+    if(systemPreferences.getMediaAccessStatus('microphone')==='not-determined'&&await systemPreferences.askForMediaAccess('microphone'))return;
+    if(systemPreferences.getMediaAccessStatus('microphone')!=='granted')
+      await shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone');
+  });
   handle('app:relaunch', () => accessibility.relaunch());
   // Agent setup: read-only status, or an explicit, natively confirmed registration via the agent's official CLI.
   // One-click registration only in the installed app, so a dev checkout never writes its own path into agent configs.

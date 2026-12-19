@@ -48,6 +48,20 @@ fn string(v: &V) -> &str {
 #[cfg(test)]
 thread_local! {static TEST_HOME:tempfile::TempDir=tempfile::tempdir().unwrap();}
 /// Shows the main window. On a Mac it also returns the Dock icon.
+/// Asks macOS the first time. After a refusal only Settings can turn it on, so open that pane.
+#[cfg(target_os = "macos")]
+async fn request_mic() -> Result<bool> {
+    unsafe extern "C" {
+        fn zoop_request_microphone() -> i32;
+    }
+    let granted = tokio::task::spawn_blocking(|| unsafe { zoop_request_microphone() }).await? == 1;
+    if !granted {
+        std::process::Command::new("/usr/bin/open")
+            .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")
+            .spawn()?;
+    }
+    Ok(granted)
+}
 /// Shows macOS's own prompt the first time, otherwise opens the Screen Recording pane.
 #[cfg(target_os = "macos")]
 fn request_screen() -> Result<()> {
@@ -1036,14 +1050,8 @@ async fn dispatch(window: tauri::WebviewWindow, ch: &str, a: &V) -> Result<V> {
             ensure!(c.capture.ready && matches!(c.s.role, Role::Host | Role::Local));
         }
         #[cfg(target_os = "macos")]
-        {
-            unsafe extern "C" {
-                fn zoop_request_microphone() -> i32;
-            }
-            ensure!(
-                tokio::task::spawn_blocking(|| unsafe { zoop_request_microphone() }).await? == 1,
-                "Microphone permission required"
-            );
+        if !request_mic().await? {
+            bail!("Microphone permission required")
         }
         return Ok(V::Null);
     }
@@ -1068,6 +1076,22 @@ async fn dispatch(window: tauri::WebviewWindow, ch: &str, a: &V) -> Result<V> {
         if !granted {
             request_screen()?;
         }
+        return Ok(V::Null);
+    }
+    #[cfg(target_os = "macos")]
+    if ch == "app:micPermission" {
+        unsafe extern "C" {
+            fn zoop_mic_status() -> i32;
+        }
+        return Ok(json!(match unsafe { zoop_mic_status() } {
+            3 => "granted",
+            0 => "not-determined",
+            _ => "denied",
+        }));
+    }
+    #[cfg(target_os = "macos")]
+    if ch == "app:micSettings" {
+        request_mic().await?;
         return Ok(V::Null);
     }
     let state = app.state::<State>();

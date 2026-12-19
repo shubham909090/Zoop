@@ -121,6 +121,10 @@ int zoop_project(char *buffer, size_t capacity) {
 
 #import <AVFoundation/AVFoundation.h>
 // Called from a worker, never with the session lock held.
+// 0 not asked, 1 restricted, 2 denied, 3 allowed. Never prompts.
+int zoop_mic_status(void) {
+    return (int)[AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio];
+}
 int zoop_request_microphone(void) {
     AVAuthorizationStatus status = [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio];
     if (status != AVAuthorizationStatusNotDetermined) return status == AVAuthorizationStatusAuthorized;

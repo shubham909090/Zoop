@@ -32,6 +32,8 @@ const api = {
     open: () => invoke('app:accessibility:open') as Promise<boolean>,
     screen:()=>invoke('app:screenPermission') as Promise<string>,
     screenSettings:()=>invoke('app:screenSettings'),
+    mic:()=>invoke('app:micPermission') as Promise<string>,
+    micSettings:()=>invoke('app:micSettings'),
     /** Refused while a session or invite is in progress. */
     relaunch: () => invoke('app:relaunch') as Promise<boolean>,
   },

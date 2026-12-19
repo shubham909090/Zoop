@@ -115,9 +115,16 @@ export function initVisual(api:HarborApi) {
       await configure(token);
       if(token===epoch)message('Sharing all screens');
     }catch{
+      // Turn off only the switch macOS refused; screens keep sharing.
       if(token===epoch){
-        stop();
-        message('Sharing stopped. Check audio permissions or try without sound.');
+        input.checked=false;
+        try{
+          await configure(token);
+          message(input===mic?'Microphone is off for Zoop in System Settings. Turn it on there, then try again.':'Computer sound is unavailable. Check audio permissions, then try again.');
+        }catch{
+          stop();
+          message('Sharing stopped. Check audio permissions or try without sound.');
+        }
       }
     }finally{switching=false;}
   };
