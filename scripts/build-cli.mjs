@@ -4,7 +4,7 @@ const base = JSON.parse(readFileSync('package.json', 'utf8')).version;
 const version = process.argv.includes('--source')
   ? base + '-source.0'
   : process.env.ZOOP_CLI_OUT
-    ? '0.7.0-dev.6'
+    ? '0.7.0-dev.8'
     : base;
 const out = process.env.ZOOP_CLI_OUT || 'release/cli';
 mkdirSync(out, { recursive: true });

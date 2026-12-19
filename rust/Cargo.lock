@@ -7816,7 +7816,7 @@ dependencies = [
 
 [[package]]
 name = "zoop"
-version = "0.7.0-dev.6"
+version = "0.7.0-dev.8"
 dependencies = [
  "anyhow",
  "arboard",
@@ -7859,7 +7859,7 @@ dependencies = [
 
 [[package]]
 name = "zoop-client"
-version = "0.7.0-dev.6"
+version = "0.7.0-dev.8"
 dependencies = [
  "anyhow",
  "dirs 6.0.0",

@@ -1,8 +1,8 @@
 # Zoop Lab for macOS arm64 and Windows x64
 
-**Zoop Lab 0.7.0-dev.6 is a separate test prerelease.** It uses its own profile and requires new pairing. The Mac build is ad hoc signed for Apple silicon. The Windows x64 installer is unsigned and requires WebView2. It has no production publisher signatures, verified production upgrade or complete native workflow validation. Use only disposable accounts with synthetic data. See the [compatibility and validation matrix](MATRIX.md) and [full source inventory](inventory.tsv).
+**Zoop Lab 0.7.0-dev.8 is a separate test prerelease.** It uses its own profile and requires new pairing. The Mac build is ad hoc signed for Apple silicon. The Windows x64 installer is unsigned and requires WebView2. It has no production publisher signatures, verified production upgrade or complete native workflow validation. Use only disposable accounts with synthetic data. See the [compatibility and validation matrix](MATRIX.md) and [full source inventory](inventory.tsv).
 
-See [Watch live and Mac host verification](WATCH.md) for the latest privacy rules, local results and deferred attended tests. The [older Lab checksums](evidence/watch/SHA256SUMS) describe earlier fixtures. Use the checksums attached to the [test release](https://github.com/shubham909090/Zoop/releases/tag/zoop-lab-v0.7.0-dev.6) for these builds.
+See [Watch live and Mac host verification](WATCH.md) for the latest privacy rules, local results and deferred attended tests. The [older Lab checksums](evidence/watch/SHA256SUMS) describe earlier fixtures. Use the checksums attached to the [test release](https://github.com/shubham909090/Zoop/releases/tag/zoop-lab-v0.7.0-dev.8) for these builds.
 
 ## Recordings
 

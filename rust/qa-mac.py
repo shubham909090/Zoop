@@ -83,7 +83,7 @@ def measure(exe,client,rust):
             {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"remote_windows","arguments":{}}},
             {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"local_history","arguments":{}}}
         ]
-        # 0.6.3 shipped 17 tools; 0.6.5 and Lab 0.7.0-dev.6 add the flow and admin tools.
+        # 0.6.3 shipped 17 tools; 0.6.5 and Lab 0.7.0-dev.8 add the flow and admin tools.
         for bridge,tools in [(root/"native/zoop",21),(root/"node_modules/.bin/zoop",17),(root/"current/node_modules/.bin/zoop",21)]:
             text = subprocess.check_output([bridge,"mcp"],env=sdk_env,input="".join(json.dumps(m)+"\n" for m in lines),text=True,timeout=10)
             results = {v["id"]:v["result"] for v in map(json.loads,text.splitlines())}
@@ -132,7 +132,7 @@ with tempfile.TemporaryDirectory(prefix="zoop-test-") as d:
     )
     subprocess.run(["ditto","-x","-k",out / "zoop-cli-darwin-arm64.zip",root / "native"],check=True)
     subprocess.run(["npm","install","--offline","--ignore-scripts","--no-audit","--no-fund",
-        "--prefix",root/"current","--cache",root/".npm",out/"pairkite-cli-0.7.0-dev.6.tgz"],
+        "--prefix",root/"current","--cache",root/".npm",out/"pairkite-cli-0.7.0-dev.8.tgz"],
         env=env,cwd=root,check=True,timeout=30,capture_output=True)
     bins=[]
     report={}

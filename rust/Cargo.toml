@@ -1,6 +1,6 @@
 [package]
 name="zoop"
-version="0.7.0-dev.6"
+version="0.7.0-dev.8"
 edition="2024"
 default-run="zoop"
 build="build.rs"

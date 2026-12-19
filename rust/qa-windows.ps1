@@ -84,7 +84,7 @@ try {
     } until ($state.uiReady -and $state.barReady)
     $bundled = & $exe "--user-data-dir=$($root.FullName)" --cli session | ConvertFrom-Json
     if ($LASTEXITCODE -ne 0 -or !$bundled.uiReady) { throw "Bundled legacy client failed" }
-    if ((& $cli --version) -ne "0.7.0-dev.6") { throw "Standalone client version mismatch" }
+    if ((& $cli --version) -ne "0.7.0-dev.8") { throw "Standalone client version mismatch" }
     Invoke-ZoopCheck "local windows" $false
     Invoke-ZoopCheck "history" $false
     Invoke-ZoopCheck "snapshot w-1 --visual-fallback" $false
