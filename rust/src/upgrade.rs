@@ -292,8 +292,10 @@ fn pointer(root: &Path, name: &str) -> Option<String> {
 fn launch(dir: &Path, tree: &Path, version: &str) -> Result<()> {
     let mut cmd = std::process::Command::new(tree.join(EXE));
     cmd.arg(format!("--user-data-dir={}", dir.display()));
-    // An agent cold start stays hidden after it hands over to an installed update.
-    if std::env::args().skip(1).any(|a| a == "--background") {
+    // An agent cold start, or an automatic install while no window was open,
+    // stays hidden after it hands over to the update.
+    let quiet = fs::remove_file(dir.join("Updates").join("hidden")).is_ok();
+    if quiet || std::env::args().skip(1).any(|a| a == "--background") {
         cmd.arg("--background");
     }
     let child = cmd.spawn()?;
@@ -395,7 +397,10 @@ fn select_from(
 pub fn bootstrap(dir: &Path) -> Result<bool> {
     let base = dir.join("Updates");
     if !base.try_exists()?
-        || (std::env::current_exe()?.starts_with(base.canonicalize()?)
+        // Both sides canonical: Windows adds a \\?\ prefix to only one of them.
+        || (std::env::current_exe()?
+            .canonicalize()?
+            .starts_with(base.canonicalize()?)
             && !base.join("pending.json").exists())
     {
         return Ok(false);
@@ -412,7 +417,11 @@ pub fn bootstrap(dir: &Path) -> Result<bool> {
         .truncate(false)
         .write(true)
         .open(dir.join("zoop.lock"))?;
-    lock.try_lock().context("Profile in use")?;
+    // Zoop is already running: let the normal start hand over to it (Windows
+    // single instance), never fail here.
+    if lock.try_lock().is_err() {
+        return Ok(false);
+    }
     // Both launcher and profile are locked. Only remove abandoned downloads
     // created by tempfile with our exact prefix, never incoming or installed trees.
     for entry in fs::read_dir(&base)?.flatten() {

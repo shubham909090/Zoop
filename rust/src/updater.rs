@@ -84,6 +84,10 @@ pub async fn run(app: &App, apply: bool, background: bool) -> Result<V> {
             Ok(v) if !apply => json!({"phase":"ready","version":v}),
             Ok(v) => {
                 if upgrade::commit(&dir, &v).is_ok() {
+                    if background {
+                        // Installed while nobody had Zoop open: come back hidden.
+                        let _ = fs::write(dir.join("Updates").join("hidden"), b"");
+                    }
                     c.endpoint.take();
                     drop(c);
                     app.restart()

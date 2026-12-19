@@ -14,7 +14,7 @@ trap 'rm -rf "$work"' EXIT
 mkdir "$work/darwin-arm64"
 ditto -x -k release/zoop-lab/Zoop-Lab-arm64.zip "$work/darwin-arm64"
 cp -R release/zoop-lab/win32-x64 "$work/win32-x64"
-"$work/darwin-arm64/Zoop Lab.app/Contents/MacOS/zoop" --version | grep -qx "zoop $version"
+"$work/darwin-arm64/Zoop Lab.app/Contents/MacOS/zoop" --version | grep -qxF "$version"
 for target in darwin-arm64 win32-x64; do
   node rust/prepare-feed.mjs "$work/$target" "$target" "$version" "$work/first-$target"
   node -e 'const c=require("crypto"),fs=require("fs");const[k,p]=process.argv.slice(1);
