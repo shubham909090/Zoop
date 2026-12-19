@@ -19,6 +19,10 @@ on:
         required: true
         type: string
         default: zoop/rust-release-candidate
+      update_from:
+        description: Optional release tag with an older Lab installer. It must update itself to tag's version from the live zoop-lab feed.
+        required: false
+        type: string
 
 permissions:
   # Draft releases are visible only with write access. This job only downloads.
@@ -32,7 +36,7 @@ jobs:
   install:
     if: github.ref == 'refs/heads/main'
     runs-on: windows-2025
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -49,3 +53,13 @@ jobs:
         env:
           SHA: ${{ inputs.sha256 }}
         run: pwsh -NoProfile -File rust/qa-windows.ps1 -Installer lab-installer/Zoop-Lab-Setup-x64.exe -ExpectedSHA256 $env:SHA -DisposableVM
+      - name: An older build updates itself from the live feed, hidden
+        if: inputs.update_from != ''
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          FROM: ${{ inputs.update_from }}
+        run: |
+          gh release download $env:FROM -R $env:GITHUB_REPOSITORY -p Zoop-Lab-Setup-x64.exe -D lab-older
+          pwsh -NoProfile -File rust/qa-windows-update.ps1 -Installer lab-older/Zoop-Lab-Setup-x64.exe -ExpectedVersion ($env:TAG -replace '^zoop-lab-v','') -DisposableVM
