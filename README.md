@@ -6,7 +6,7 @@ Debug a failed build on a teammate’s laptop, reproduce a bug on a customer’s
 
 [Download the desktop preview](#downloads) · [Start from a terminal](#for-developers) · [Agent guide](skills/pairkite/SKILL.md) · [How it works](docs/guide.md)
 
-> **Electron 0.6.6** and [Zoop Lab 0.7.0-dev.4](https://github.com/shubham909090/Zoop/releases/tag/zoop-lab-v0.7.0-dev.4) use the same invite and session protocol. Use a fresh invite when switching apps. Saved devices and history stay with their original profile.
+> **Electron 0.6.7** and [Zoop Lab 0.7.0-dev.5](https://github.com/shubham909090/Zoop/releases/tag/zoop-lab-v0.7.0-dev.5) use the same invite and session protocol. Use a fresh invite when switching apps. Saved devices and history stay with their original profile.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/zoop-home.png">
@@ -38,7 +38,7 @@ Zoop tries a direct connection first. On restrictive networks it can use an [enc
 
 ## Downloads
 
-**Zoop 0.6.6 preview** · [Windows x64 installer](https://github.com/shubham909090/Zoop/releases/download/v0.6.6/Pairkite-Setup-0.6.6-x64.exe) · [Apple silicon DMG](https://github.com/shubham909090/Zoop/releases/download/v0.6.6/Pairkite-0.6.6-arm64.dmg) · [Release notes and checksums](https://github.com/shubham909090/Zoop/releases/tag/v0.6.6)
+**Zoop 0.6.7 preview** · [Windows x64 installer](https://github.com/shubham909090/Zoop/releases/download/v0.6.7/Pairkite-Setup-0.6.7-x64.exe) · [Apple silicon DMG](https://github.com/shubham909090/Zoop/releases/download/v0.6.7/Pairkite-0.6.7-arm64.dmg) · [Release notes and checksums](https://github.com/shubham909090/Zoop/releases/tag/v0.6.7)
 
 Use a current client on both computers for live viewing and audio. End any active session, open **Settings → Check for updates** and choose **Restart to update**. In versions before 0.6.2, look beside the version on the home screen. [How updates work](docs/preview-updates.md). For a fresh install or an older version, quit Pairkite or WindowHarbor first. On Mac, drag Pairkite into Applications. A Mac under test or receiving help needs [Accessibility for window controls](docs/guide.md#mac-accessibility).
 
@@ -49,7 +49,7 @@ This preview lacks trusted publisher signatures and Mac notarization. Use a spar
 **With the desktop app**, join there and use its built-in CLI. **Without a desktop app on the helper side**, install the [Node CLI](cli/README.md) with Node 22+ on macOS or Windows. The owner still uses a desktop app to approve access.
 
 ```sh
-npm install --global --ignore-scripts https://github.com/shubham909090/Zoop/releases/download/v0.6.6/pairkite-cli-0.6.6.tgz
+npm install --global --ignore-scripts https://github.com/shubham909090/Zoop/releases/download/v0.6.7/pairkite-cli-0.6.7.tgz
 zoop help
 ```
 

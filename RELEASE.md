@@ -1,5 +1,15 @@
 # Zoop verification
 
+## Zoop 0.6.7 Electron preview
+
+[Downloads and checksums](https://github.com/shubham909090/Zoop/releases/tag/v0.6.7) · [Windows verification](https://github.com/shubham909090/Zoop/actions/runs/50525383063) · [Rust Lab dev.5](https://github.com/shubham909090/Zoop/releases/tag/zoop-lab-v0.7.0-dev.5)
+
+The local approval is one prompt, **Allow** or **Not now**, and Allow is remembered. The first local start asks macOS for Accessibility and Screen Recording together. Lab dev.5 also fixes window reads that always failed with `PERM_DENIED`: Lab created the helper's state folder readable by other users, and the error was misreported as missing Accessibility.
+
+- Electron passed 380 tests, the typecheck and the session rehearsal. On Windows, a packaged-terminal timeout and a recording-resume check failed once, then passed on rerun with no code change.
+- Lab dev.5 passed client contracts against 0.6.3, transfer, artifact and Mac package checks, Rust tests and Mac and Windows lint. On a Mac, a local agent found a Chrome profile and read a LinkedIn settings page with no prompts.
+- All uploaded digests matched, and the public manifest matched the signed file.
+
 ## Zoop 0.6.6 Electron preview
 
 [Downloads and checksums](https://github.com/shubham909090/Zoop/releases/tag/v0.6.6) · [Windows verification](https://github.com/shubham909090/Zoop/actions/runs/50521396131) · [Rust Lab dev.4](https://github.com/shubham909090/Zoop/releases/tag/zoop-lab-v0.7.0-dev.4)
