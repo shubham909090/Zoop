@@ -1,5 +1,15 @@
 # Zoop verification
 
+## Zoop 0.6.8 Electron preview
+
+[Downloads and checksums](https://github.com/shubham909090/Zoop/releases/tag/v0.6.8) · [Windows verification](https://github.com/shubham909090/Zoop/actions/runs/50528622627) · [Rust Lab dev.6](https://github.com/shubham909090/Zoop/releases/tag/zoop-lab-v0.7.0-dev.6) · [Lab Windows install test](https://github.com/shubham909090/Zoop/actions/runs/50529613031)
+
+Settings shows Accessibility, Screen Recording and Microphone with live status and one Turn on button each. A refused microphone or computer sound turns off only that switch instead of stopping screen sharing. On Windows, an agent cold start runs hidden with a tray icon, and closing the window hides it to the tray.
+
+- Electron passed 380 tests, the typecheck, the session rehearsal and the Windows runner checks, including a new hidden-start check.
+- Lab dev.6 passed contracts against 0.6.3, transfer, artifact and Mac package checks, Rust and renderer tests, Mac and Windows lint, and the first hosted Windows install test for Lab (install, hidden start, second launch reopens the window, close to tray, quit, uninstall).
+- All uploaded digests matched, and the public manifest matched the signed file. On the owner's Mac, dev.6 kept its Accessibility and Screen Recording grants across the update and read Chrome with no prompts.
+
 ## Zoop 0.6.7 Electron preview
 
 [Downloads and checksums](https://github.com/shubham909090/Zoop/releases/tag/v0.6.7) · [Windows verification](https://github.com/shubham909090/Zoop/actions/runs/50525383063) · [Rust Lab dev.5](https://github.com/shubham909090/Zoop/releases/tag/zoop-lab-v0.7.0-dev.5)
