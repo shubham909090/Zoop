@@ -92,6 +92,22 @@ async function run() {
     await page.uncheck('#a-view');
     await page.locator('#notice-home').waitFor({timeout:50000});
     mark('PASS Windows received status, revoked view and observed disconnect');
+    // Set up once: the next visit starts from the saved Mac, with no invite and no code to compare.
+    await page.click('#notice-home');
+    const saved = page.locator('.saved-go').first();
+    await saved.waitFor();
+    await saved.click();
+    await page.locator('#host-wait-text').filter({hasText:/waiting/i}).waitFor();
+    mark('waiting for the saved Mac');
+    await page.locator('#approve-allow').waitFor({timeout:180000});
+    assert.ok(await page.textContent('#approve-name') === digest(invite, 'Mac QA').slice(0,32));
+    assert.equal(await page.isVisible('#approve-code'), false);
+    if (!await page.isChecked('#g-view')) await page.check('#g-view');
+    for (const id of ['terminal','interact']) if (await page.isChecked('#g-'+id)) await page.uncheck('#g-'+id);
+    mark('allowing the saved Mac');
+    await page.click('#approve-allow');
+    await page.locator('#notice-home').waitFor({timeout:120000});
+    mark('PASS saved Mac reconnected without an invite');
     return;
   }
   const forced = process.env.WH_QA_FORCE_RELAY === '1';
@@ -147,6 +163,22 @@ async function run() {
   await page.click('#helper-end');
   assert.equal((await cli('session')).connected,false);
   mark('PASS permission withdrawal and disconnect on Mac');
+  mark('reconnecting to the saved Windows host');
+  if (await page.isVisible('#notice-home')) await page.click('#notice-home');
+  if (await page.isVisible('#saved-unlock')) await page.click('#saved-unlock');
+  await page.locator('.saved-go').first().click();
+  // The host may not be waiting yet. Retry the saved device only, never an invite.
+  for (const until = Date.now() + 180000;;) {
+    await page.locator('#helper-end:visible, #notice-retry:visible').first().waitFor({timeout:60000});
+    if (await page.isVisible('#helper-end')) break;
+    assert.ok(Date.now() < until);
+    await delay(3000);
+    await page.click('#notice-retry');
+  }
+  assert.equal((await cli('session')).connected, true);
+  assert.ok(/^win/i.test((await cli('status')).platform));
+  await page.click('#helper-end');
+  mark('PASS saved Windows host reconnected without an invite');
 }
 try { await run(); }
 catch {

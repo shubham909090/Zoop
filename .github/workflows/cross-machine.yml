@@ -12,7 +12,7 @@ jobs:
   windows:
     if: github.ref == 'refs/heads/main'
     runs-on: windows-2025
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
