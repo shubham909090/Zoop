@@ -19,7 +19,7 @@ import { launchInstalled } from './launch';
 //   Pairkite                      the window (get help / give help)
 //   Pairkite --mcp | --cli        agent entry points that talk to the running window over private local IPC
 
-import { BrowserWindow, desktopCapturer, dialog, app, clipboard, ipcMain, powerMonitor, safeStorage, screen, session, shell, systemPreferences } from 'electron';
+import { BrowserWindow, Menu, Tray, desktopCapturer, dialog, app, clipboard, ipcMain, powerMonitor, safeStorage, screen, session, shell, systemPreferences } from 'electron';
 import type { IpcMainInvokeEvent, WebContents } from 'electron';
 import path from 'node:path';
 import { lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -1093,10 +1093,25 @@ function runDesktopApp(): void {
   });
 
   let quitting = false;
+  let tray: Tray | undefined;
   /** Hides the window and, on a Mac, the Dock icon. Zoop keeps running for local agents. */
   function hideMain(): void {
     mainWindow?.hide();
     app.dock?.hide();
+  }
+  /** Windows has no Dock: a background start keeps a tray icon to reopen or quit Zoop. */
+  async function ensureTray(): Promise<void> {
+    if (process.platform !== 'win32' || tray) return;
+    const icon = await app.getFileIcon(process.execPath, { size: 'small' });
+    if (tray || quitting) return;
+    tray = new Tray(icon);
+    tray.setToolTip('Zoop');
+    tray.setContextMenu(Menu.buildFromTemplate([
+      { label: 'Open Zoop', click: () => mainWindow?.show() },
+      { type: 'separator' },
+      { label: 'Quit Zoop', click: () => app.quit() },
+    ]));
+    tray.on('click', () => mainWindow?.show());
   }
   // ---- windows
   function createMainWindow(): void {
@@ -1115,12 +1130,15 @@ function runDesktopApp(): void {
       webPreferences: secureWebPreferences(),
     });
     mainWindow.loadFile(mainPage);
-    if (background) app.dock?.hide();
-    else mainWindow.once('ready-to-show', () => mainWindow?.show());
+    if (background) {
+      app.dock?.hide();
+      void ensureTray().catch(() => mainWindow?.show());
+    } else mainWindow.once('ready-to-show', () => mainWindow?.show());
     mainWindow.on('show', () => void app.dock?.show());
-    // On a Mac, closing the window keeps Zoop running for local agents. Quit ends it.
+    // On a Mac, or on Windows with a tray icon, closing the window keeps Zoop running
+    // for local agents. Quit ends it.
     mainWindow.on('close', (event) => {
-      if (process.platform === 'darwin' && !quitting) {
+      if ((process.platform === 'darwin' || tray) && !quitting) {
         event.preventDefault();
         hideMain();
       }
@@ -1311,6 +1329,8 @@ function runDesktopApp(): void {
   });
   app.on('before-quit', () => {
     quitting = true;
+    tray?.destroy();
+    tray = undefined;
     endHostSession(false);
     endHelperSession();
     updates.stop();
