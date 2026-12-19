@@ -76,8 +76,8 @@ export async function call(request: LocalRequest | DeviceRequest) {
   } catch (error) {
     // Local work starts the app quietly when it is closed. Nothing was sent before this point.
     if (request.kind === 'device' && request.action !== 'stop' && error instanceof IpcUnavailableError && app && !process.env.PAIRKITE_PROFILE) {
-      // Windows has no tray or Dock to reopen a hidden window yet, so it starts visibly there.
-      await launch(!win);
+      // Hidden: a Mac reopens it from the Dock, Windows from the tray icon.
+      await launch(true);
       for (const until = Date.now() + 20000; Date.now() < until; ) {
         await new Promise((r) => setTimeout(r, 300));
         try {

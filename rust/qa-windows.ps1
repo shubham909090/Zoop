@@ -59,7 +59,7 @@ try {
     } until ($state.uiReady -and $state.barReady)
     $bundled = & $exe "--user-data-dir=$($root.FullName)" --cli session | ConvertFrom-Json
     if ($LASTEXITCODE -ne 0 -or !$bundled.uiReady) { throw "Bundled legacy client failed" }
-    if ((& $cli --version) -ne "0.7.0-dev.5") { throw "Standalone client version mismatch" }
+    if ((& $cli --version) -ne "0.7.0-dev.6") { throw "Standalone client version mismatch" }
     Invoke-ZoopCheck "local windows" $false
     Invoke-ZoopCheck "history" $false
     Invoke-ZoopCheck "snapshot w-1 --visual-fallback" $false
@@ -75,6 +75,28 @@ try {
     }
     if (!$app.CloseMainWindow() -or !$app.WaitForExit(10000)) { throw "Quit failed" }
     if (Test-Path -LiteralPath $endpoint) { throw "Stale endpoint" }
+    # An agent cold start runs hidden with a tray icon; opening Zoop again shows that window.
+    $app = Start-Process -FilePath $exe -ArgumentList "$arg --background" -PassThru
+    $timer.Restart()
+    do {
+        if ($timer.Elapsed.TotalSeconds -gt 20 -or $app.HasExited) { throw "No background endpoint" }
+        Start-Sleep -Milliseconds 100
+    } until (Test-Path -LiteralPath $endpoint)
+    Start-Sleep -Seconds 2
+    $app.Refresh()
+    if ($app.MainWindowHandle -ne [IntPtr]::Zero) { throw "Background start showed a window" }
+    $again = Start-Process -FilePath $exe -ArgumentList $arg -PassThru
+    if (!$again.WaitForExit(15000)) { throw "Second launch kept running" }
+    $timer.Restart()
+    do {
+        if ($timer.Elapsed.TotalSeconds -gt 10) { throw "Second launch did not show the running window" }
+        Start-Sleep -Milliseconds 200
+        $app.Refresh()
+    } until ($app.MainWindowHandle -ne [IntPtr]::Zero)
+    if (!$app.CloseMainWindow()) { throw "Window close failed" }
+    Start-Sleep -Seconds 2
+    if ($app.HasExited) { throw "Closing the window quit a tray-backed app" }
+    $app.Kill(); $app.WaitForExit()
 } finally {
     if ($app -and !$app.HasExited) { $app.Kill(); $app.WaitForExit() }
     if ($installed) {

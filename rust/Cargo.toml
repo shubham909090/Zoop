@@ -1,6 +1,6 @@
 [package]
 name="zoop"
-version="0.7.0-dev.5"
+version="0.7.0-dev.6"
 edition="2024"
 default-run="zoop"
 build="build.rs"
@@ -16,7 +16,7 @@ tauri-build = "2"
 reqwest={version="0.13",default-features=false,features=["rustls-no-provider","blocking"]}
 rustls={version="0.23",default-features=false,features=["ring","std"]}
 zoop-client={path="client"}
-tauri = {version="2", features=["custom-protocol"]}
+tauri = {version="2", features=["custom-protocol","tray-icon"]}
 serde_json="1"
 toml="1"
 serde={version="1",features=["derive"]}
@@ -51,5 +51,6 @@ strip=true
 opt-level="s"
 
 [target.'cfg(windows)'.dependencies]
+tauri-plugin-single-instance="2"
 windows-sys={version="0.61",features=["Win32_System_JobObjects","Win32_Security","Win32_System_Threading"]}
 windows={version="0.62",features=["Win32_System_Com","Win32_UI_Accessibility","Win32_UI_WindowsAndMessaging"]}

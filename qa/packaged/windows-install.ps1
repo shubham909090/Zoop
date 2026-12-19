@@ -18,6 +18,7 @@
     6. Private stdio MCP: initialize, tools/list (exactly the 12 tools), remote_session (connected=false),
        remote_status (isError, "not connected"); the server exits after stdin closes.
     7. Graceful close: the app exits, the endpoint file is removed, the CLI reports "not running" again.
+    7b. Background start ("--background", as an agent cold start does): endpoint written, no visible window.
     8. Silent uninstall: "Uninstall Pairkite.exe /currentuser /S". Install dir, profile
        (deleteAppDataOnUninstall), registry entries and shortcuts are gone.
   On any failure, a scoped cleanup removes only what this run created (exact paths recorded at preflight).
@@ -440,6 +441,25 @@ function Stop-App {
   Pass "app exited cleanly (code $($app.ExitCode)); endpoint file removed"
 }
 
+# An agent cold start launches the app with --background: no window, only a tray icon.
+function Test-BackgroundStart {
+  Log "launching with --background, limit $LaunchTimeoutSec s"
+  $p = Start-Process -FilePath $AppExe -ArgumentList '--background' -WorkingDirectory $Paths.InstallDir -PassThru
+  $ok = Wait-Until {
+    if ($p.HasExited) { return $true }
+    $ep = if (Test-Path -LiteralPath $EndpointFile) { ConvertFrom-JsonSafe (Get-Content -LiteralPath $EndpointFile -Raw -ErrorAction SilentlyContinue) }
+    return ($ep -is [hashtable] -and $ep['pid'] -eq $p.Id)
+  } $LaunchTimeoutSec
+  if ($p.HasExited) { Fail "$Product exited during a background start with code $($p.ExitCode)." }
+  if (-not $ok) { Fail "$Product did not write the agent endpoint within $LaunchTimeoutSec s of a background start." }
+  Start-Sleep -Seconds 3
+  $p.Refresh()
+  if ($p.MainWindowHandle -ne [IntPtr]::Zero) { Fail "A background start showed the $Product window." }
+  Stop-ProcessesUnder $Paths.InstallDir
+  if (-not (Wait-Until { @(Get-ProcessesUnder $Paths.InstallDir).Count -eq 0 } 30)) { Fail "$Product kept running after the background test stopped it." }
+  Pass "background start: agent endpoint ready with no visible window"
+}
+
 function Uninstall-App {
   Log "uninstalling silently, limit $UninstallTimeoutSec s"
   # The NSIS uninstaller re-launches a temp copy of itself and returns early, so the result is polled.
@@ -501,6 +521,7 @@ try {
   Assert-Mcp $artifact.Version
   Stop-App
   Assert-CliNotRunning 'after quit'
+  Test-BackgroundStart
   Uninstall-App
   $exitCode = 0
   $result = 'RESULT: PASS'

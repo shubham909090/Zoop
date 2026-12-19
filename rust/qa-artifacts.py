@@ -44,7 +44,7 @@ with tempfile.TemporaryDirectory(prefix="zoop-check-") as name:
         run("hdiutil", "detach", mount)
 
     exe = root / app.name / "Contents/MacOS/zoop"
-    assert run(exe, "--version").strip() == "0.7.0-dev.5"
+    assert run(exe, "--version").strip() == "0.7.0-dev.6"
     old = root / "copy"
     migrated = root / "imported"
     sid = "11111111-1111-4111-8111-111111111111"

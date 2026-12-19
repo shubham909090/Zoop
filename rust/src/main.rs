@@ -70,6 +70,41 @@ fn show_main(app: &App) -> Result<()> {
     w.set_focus()?;
     Ok(())
 }
+/// Windows has no Dock: a background start keeps a tray icon to reopen or quit Zoop.
+#[cfg(windows)]
+fn tray(app: &App) -> Result<()> {
+    use tauri::menu::{Menu, MenuItem};
+    use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+    let open = MenuItem::with_id(app, "open", "Open Zoop", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "Quit Zoop", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&open, &quit])?;
+    let mut tray = TrayIconBuilder::with_id("zoop")
+        .tooltip("Zoop")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, e| match e.id.as_ref() {
+            "open" => {
+                let _ = show_main(app);
+            }
+            "quit" => app.exit(0),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, e| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = e
+            {
+                let _ = show_main(tray.app_handle());
+            }
+        });
+    if let Some(icon) = app.default_window_icon() {
+        tray = tray.icon(icon.clone());
+    }
+    tray.build(app)?;
+    Ok(())
+}
 /// Hides the main window and, on a Mac, the Dock icon. Zoop keeps running for local agents.
 fn hide_main(app: &App) {
     if let Some(w) = app.get_webview_window("main") {
@@ -1741,7 +1776,13 @@ fn start() -> Result<()> {
         endpoint: None,
         update: json!({"phase":"idle"}),
     };
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // Windows: opening Zoop again shows the running, possibly hidden, window.
+    #[cfg(windows)]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
+        let _ = show_main(app);
+    }));
+    builder
         .manage(Mutex::new(core))
         .plugin(
             tauri::plugin::Builder::<tauri::Wry>::new("navigation")
@@ -1753,6 +1794,8 @@ fn start() -> Result<()> {
             system::install();
             if background {
                 hide_main(app.handle());
+                #[cfg(windows)]
+                tray(app.handle())?;
             } else {
                 show_main(app.handle())?;
             }
@@ -1835,8 +1878,11 @@ fn start() -> Result<()> {
         })
         .on_window_event(|w, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                // On a Mac, closing the window keeps Zoop running for local agents. Quit ends it.
-                if cfg!(target_os = "macos") && w.label() == "main" {
+                // On a Mac, or on Windows with a tray icon, closing the window keeps Zoop
+                // running for local agents. Quit ends it.
+                if (cfg!(target_os = "macos") || w.app_handle().tray_by_id("zoop").is_some())
+                    && w.label() == "main"
+                {
                     api.prevent_close();
                     hide_main(w.app_handle());
                     return;

@@ -262,9 +262,13 @@ fn pointer(root: &Path, name: &str) -> Option<String> {
 // Scope startup health to the exact spawned PID and its authenticated endpoint.
 // A second launch while the profile is in use must never roll back a live app.
 fn launch(dir: &Path, tree: &Path, version: &str) -> Result<()> {
-    let child = std::process::Command::new(tree.join(EXE))
-        .arg(format!("--user-data-dir={}", dir.display()))
-        .spawn()?;
+    let mut cmd = std::process::Command::new(tree.join(EXE));
+    cmd.arg(format!("--user-data-dir={}", dir.display()));
+    // An agent cold start stays hidden after it hands over to an installed update.
+    if std::env::args().skip(1).any(|a| a == "--background") {
+        cmd.arg("--background");
+    }
+    let child = cmd.spawn()?;
     health(dir, child, version)
 }
 

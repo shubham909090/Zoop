@@ -726,7 +726,7 @@ pub async fn run(args: &[String]) -> Result<()> {
         },
         _ => {
             let req = parse(args)?;
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             if req["kind"] == "device"
                 && req["action"] != "stop"
                 && std::env::var_os("PAIRKITE_PROFILE").is_none()
@@ -744,21 +744,40 @@ pub async fn run(args: &[String]) -> Result<()> {
     Ok(())
 }
 /// Starts the desktop app without a window for local work, then waits for its endpoint.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 fn start_hidden() -> Result<()> {
     let exe = std::env::current_exe()?;
-    let app = exe
-        .ancestors()
-        .nth(3)
-        .filter(|p| p.extension().is_some_and(|e| e == "app"))
-        .map(std::path::Path::to_path_buf)
-        .unwrap_or_else(|| std::path::PathBuf::from("/Applications/Zoop Lab.app"));
-    ensure!(app.exists(), "Install Zoop first.");
-    std::process::Command::new("/usr/bin/open")
-        .args(["-g", "-a"])
-        .arg(&app)
-        .args(["--args", "--background"])
-        .status()?;
+    #[cfg(target_os = "macos")]
+    {
+        let app = exe
+            .ancestors()
+            .nth(3)
+            .filter(|p| p.extension().is_some_and(|e| e == "app"))
+            .map(std::path::Path::to_path_buf)
+            .unwrap_or_else(|| std::path::PathBuf::from("/Applications/Zoop Lab.app"));
+        ensure!(app.exists(), "Install Zoop first.");
+        std::process::Command::new("/usr/bin/open")
+            .args(["-g", "-a"])
+            .arg(&app)
+            .args(["--args", "--background"])
+            .status()?;
+    }
+    // Installed layout: <install>\zoop.exe and <install>\cli\zoop.exe.
+    #[cfg(windows)]
+    {
+        let app = exe
+            .parent()
+            .and_then(std::path::Path::parent)
+            .map(|d| d.join("zoop.exe"))
+            .filter(|p| p.is_file())
+            .context("Install Zoop first.")?;
+        std::process::Command::new(app)
+            .arg("--background")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()?;
+    }
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
     while zoop_client::discover().is_err() {
         ensure!(
