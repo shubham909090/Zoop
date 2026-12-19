@@ -1,0 +1,41 @@
+#!/bin/bash
+# Lab update feed: sign the Mac and Windows trees and publish them to the rolling
+# zoop-lab release, which installed Lab apps check every six hours.
+#   bash rust/lab-feed.sh VERSION OUT [--publish]
+# Run from the repository root after package-mac.sh and package-windows.sh.
+# The signing key never leaves this machine and is never written to OUT.
+set -euo pipefail
+version=$1 out=$2
+key="${ZOOP_UPDATE_KEY:-$HOME/.config/pairkite-release/updates.pem}"
+[[ -f "$key" && ! -e "$out" ]]
+mkdir -m 700 "$out"
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+mkdir "$work/darwin-arm64"
+ditto -x -k release/zoop-lab/Zoop-Lab-arm64.zip "$work/darwin-arm64"
+cp -R release/zoop-lab/win32-x64 "$work/win32-x64"
+"$work/darwin-arm64/Zoop Lab.app/Contents/MacOS/zoop" --version | grep -qx "zoop $version"
+for target in darwin-arm64 win32-x64; do
+  node rust/prepare-feed.mjs "$work/$target" "$target" "$version" "$work/first-$target"
+  node -e 'const c=require("crypto"),fs=require("fs");const[k,p]=process.argv.slice(1);
+    process.stdout.write(c.sign(null,fs.readFileSync(p),c.createPrivateKey(fs.readFileSync(k))).toString("base64"))' \
+    "$key" "$work/first-$target/inventory.payload" > "$work/sig-$target"
+  # Recomputes the inventory and checks the signature against the pinned public key.
+  node rust/prepare-feed.mjs "$work/$target" "$target" "$version" "$work/second-$target" --signature-file="$work/sig-$target"
+  cp -n "$work/second-$target"/zoop-*.bin "$out/"
+  cp "$work/second-$target/zoop-$target.json" "$out/"
+done
+ls "$out" | wc -l
+[[ "${3:-}" = --publish ]] || exit 0
+repo=shubham909090/Zoop
+gh release view zoop-lab -R "$repo" >/dev/null 2>&1 ||
+  gh release create zoop-lab -R "$repo" --prerelease --latest=false --target "$(git rev-parse HEAD)" \
+    --title "Zoop Lab update feed" --notes "Installed Zoop Lab apps update from here automatically. To install Lab, use the newest zoop-lab-v* release."
+have=$(gh release view zoop-lab -R "$repo" --json assets -q '.assets[].name')
+# Content-addressed blobs first, manifests last, so a checking app never sees a missing file.
+for f in "$out"/zoop-*.bin; do grep -qx "$(basename "$f")" <<<"$have" || gh release upload zoop-lab -R "$repo" "$f"; done
+gh release upload zoop-lab -R "$repo" --clobber "$out"/zoop-darwin-arm64.json "$out"/zoop-win32-x64.json
+for name in $have; do
+  [[ "$name" = zoop-*.bin && ! -e "$out/$name" ]] && gh release delete-asset zoop-lab -R "$repo" "$name" -y
+done
+echo "Published Lab feed $version"

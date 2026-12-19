@@ -31,7 +31,12 @@ fn key() -> Result<VerifyingKey> {
 }
 fn version(v: &str) -> Result<semver::Version> {
     let n = semver::Version::parse(v)?;
-    ensure!(n.pre.is_empty() && n.build.is_empty() && n.to_string() == v);
+    // Lab ships numbered previews (0.7.0-dev.7); the public channel never does.
+    ensure!(
+        (n.pre.is_empty() || !cfg!(feature = "distribution"))
+            && n.build.is_empty()
+            && n.to_string() == v
+    );
     Ok(n)
 }
 fn authenticate(signed: &V, key: &VerifyingKey) -> Result<V> {
@@ -106,34 +111,57 @@ fn platform(root: &Path) -> Result<()> {
     #[cfg(target_os = "macos")]
     {
         let app = root.join(EXE.split('/').next().unwrap());
+        // Same signer as the running app, so macOS keeps its permissions.
+        let running = std::env::current_exe()?
+            .ancestors()
+            .nth(3)
+            .context("App")?
+            .to_owned();
+        let out = std::process::Command::new("/usr/bin/codesign")
+            .args(["-d", "-r-"])
+            .arg(&running)
+            .output()?;
+        let requirement = String::from_utf8(out.stdout)?
+            .lines()
+            .find_map(|l| l.strip_prefix("designated => "))
+            .context("Requirement")?
+            .to_owned();
+        ensure!(
+            requirement.starts_with(&format!("identifier \"{PRODUCT}\" and anchor apple"))
+        );
         ensure!(
             std::process::Command::new("/usr/bin/codesign")
-                .args([
-                    "--verify",
-                    "--deep",
-                    "--strict",
-                    &format!("-R=identifier \"{PRODUCT}\" and anchor apple generic")
-                ])
+                .args(["--verify", "--deep", "--strict"])
+                .arg(format!("-R={requirement}"))
                 .arg(&app)
                 .status()?
                 .success()
         );
-        ensure!(
-            std::process::Command::new("/usr/sbin/spctl")
-                .args(["--assess", "--type", "execute"])
-                .arg(app)
-                .status()?
-                .success()
-        );
+        if cfg!(feature = "distribution") {
+            ensure!(
+                std::process::Command::new("/usr/sbin/spctl")
+                    .args(["--assess", "--type", "execute"])
+                    .arg(app)
+                    .status()?
+                    .success()
+            );
+        }
     }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        let ok=std::process::Command::new(windows::powershell()?).creation_flags(0x08000000)
-            .args(["-NoLogo","-NoProfile","-NonInteractive","-Command",
-                "if ((Get-AuthenticodeSignature -LiteralPath $env:ZOOP_PACKAGE).Status -ne 'Valid') { exit 1 }"])
-            .env("ZOOP_PACKAGE",root.join(EXE)).status()?;
-        ensure!(ok.success());
+        let valid = |exe: &Path| -> Result<bool> {
+            Ok(std::process::Command::new(windows::powershell()?).creation_flags(0x08000000)
+                .args(["-NoLogo","-NoProfile","-NonInteractive","-Command",
+                    "if ((Get-AuthenticodeSignature -LiteralPath $env:ZOOP_PACKAGE).Status -ne 'Valid') { exit 1 }"])
+                .env("ZOOP_PACKAGE",exe).status()?.success())
+        };
+        // Never accept an update less trusted than the running app. Unsigned Lab
+        // builds rely on the signed inventory alone.
+        ensure!(
+            (!cfg!(feature = "distribution") && !valid(&std::env::current_exe()?)?)
+                || valid(&root.join(EXE))?
+        );
     }
     Ok(())
 }
@@ -425,6 +453,11 @@ fn signed_inventory_and_rollback() -> Result<()> {
         &json!({"payload":payload,"signature":STANDARD.encode(secret.sign(payload.as_bytes()).to_bytes())}),
     )?;
     assert_eq!(verify(&tree, &secret.verifying_key())?, "9.1.0");
+    if !cfg!(feature = "distribution") {
+        assert!(version("0.7.0-dev.10")? > version("0.7.0-dev.9")?);
+        assert!(version("0.7.0")? > version("0.7.0-dev.10")?);
+    }
+    assert!(version("0.7.0+x").is_err() && version("0.7").is_err());
     assert!(verify(&tree, &key()?).is_err());
     fs::write(&exe, b"changed")?;
     assert!(verify(&tree, &secret.verifying_key()).is_err());

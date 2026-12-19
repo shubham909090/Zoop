@@ -51,7 +51,7 @@ pub async fn run(app: &App, apply: bool, background: bool) -> Result<V> {
         }
         upgrade::prepare(
             &root,
-            !background || cfg!(feature = "distribution"),
+            true,
             |v, percent| {
                 let state = handle.state::<State>();
                 let mut c = state.lock().unwrap();
@@ -98,21 +98,21 @@ pub async fn run(app: &App, apply: bool, background: bool) -> Result<V> {
 
 pub fn start(app: App, dir: &Path) {
     let staged = upgrade::staged(dir);
-    // Developer/Lab builds never poll public services automatically.
-    if !cfg!(feature = "distribution") && !staged {
-        return;
-    }
     tauri::async_runtime::spawn(async move {
         let mut delay = if staged { 2 } else { 30 };
         loop {
             tokio::time::sleep(Duration::from_secs(delay)).await;
-            // A Lab restart may restore a verified download, never fetch online.
-            let result = run(&app, false, true).await;
-            if !cfg!(feature = "distribution") {
-                return;
-            }
-            delay = match result {
-                Ok(s) if s["phase"] == "ready" => return,
+            delay = match run(&app, false, true).await {
+                // Nobody has Zoop open: install now. Otherwise Settings offers a restart.
+                Ok(s) if s["phase"] == "ready" => {
+                    let open = app
+                        .get_webview_window("main")
+                        .is_some_and(|w| w.is_visible().unwrap_or(true));
+                    if !open {
+                        let _ = run(&app, true, true).await;
+                    }
+                    600
+                }
                 Ok(s) if s["phase"] == "current" => 6 * 3600,
                 _ => 600,
             };
