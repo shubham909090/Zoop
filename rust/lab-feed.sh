@@ -22,7 +22,8 @@ for target in darwin-arm64 win32-x64; do
     "$key" "$work/first-$target/inventory.payload" > "$work/sig-$target"
   # Recomputes the inventory and checks the signature against the pinned public key.
   node rust/prepare-feed.mjs "$work/$target" "$target" "$version" "$work/second-$target" --signature-file="$work/sig-$target"
-  cp -n "$work/second-$target"/zoop-*.bin "$out/"
+  # Both targets share some files (notices, skill). macOS cp -n fails on a skip.
+  for f in "$work/second-$target"/zoop-*.bin; do [[ -e "$out/$(basename "$f")" ]] || cp "$f" "$out/"; done
   cp "$work/second-$target/zoop-$target.json" "$out/"
 done
 ls "$out" | wc -l
