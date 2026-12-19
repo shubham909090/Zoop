@@ -34,6 +34,31 @@ function Invoke-ZoopCheck([string]$Command, [bool]$ShouldPass) {
     if (($client.ExitCode -eq 0) -ne $ShouldPass) { throw "Unexpected CLI exit for $Command" }
     if ($ShouldPass) { return Get-Content -Raw -LiteralPath $stdout | ConvertFrom-Json }
 }
+# Windows a person can see: visible, not a tool window, with a real size. Helper windows
+# from the tray and single-instance code are 0x0 tool windows and do not count.
+Add-Type @"
+using System; using System.Runtime.InteropServices;
+public static class ZoopWindows {
+    delegate bool Callback(IntPtr h, IntPtr l);
+    [DllImport("user32.dll")] static extern bool EnumWindows(Callback f, IntPtr l);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h, int i);
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out Rect r);
+    public struct Rect { public int Left, Top, Right, Bottom; }
+    public static int Shown(int pid) {
+        int n = 0;
+        EnumWindows((h, l) => {
+            uint p; Rect r;
+            GetWindowThreadProcessId(h, out p);
+            if (p == pid && IsWindowVisible(h) && (GetWindowLong(h, -20) & 0x80) == 0
+                && GetWindowRect(h, out r) && r.Right - r.Left > 1 && r.Bottom - r.Top > 1) n++;
+            return true;
+        }, IntPtr.Zero);
+        return n;
+    }
+}
+"@
 $app = $null
 $installed = $false
 try {
@@ -83,19 +108,19 @@ try {
         Start-Sleep -Milliseconds 100
     } until (Test-Path -LiteralPath $endpoint)
     Start-Sleep -Seconds 2
-    $app.Refresh()
-    if ($app.MainWindowHandle -ne [IntPtr]::Zero) { throw "Background start showed a window" }
+    if ([ZoopWindows]::Shown($app.Id) -ne 0) { throw "Background start showed a window" }
     $again = Start-Process -FilePath $exe -ArgumentList $arg -PassThru
     if (!$again.WaitForExit(15000)) { throw "Second launch kept running" }
     $timer.Restart()
     do {
         if ($timer.Elapsed.TotalSeconds -gt 10) { throw "Second launch did not show the running window" }
         Start-Sleep -Milliseconds 200
-        $app.Refresh()
-    } until ($app.MainWindowHandle -ne [IntPtr]::Zero)
+    } until ([ZoopWindows]::Shown($app.Id) -gt 0)
+    $app.Refresh()
     if (!$app.CloseMainWindow()) { throw "Window close failed" }
     Start-Sleep -Seconds 2
     if ($app.HasExited) { throw "Closing the window quit a tray-backed app" }
+    if ([ZoopWindows]::Shown($app.Id) -ne 0) { throw "Closing the window did not hide it" }
     $app.Kill(); $app.WaitForExit()
 } finally {
     if ($app -and !$app.HasExited) { $app.Kill(); $app.WaitForExit() }
