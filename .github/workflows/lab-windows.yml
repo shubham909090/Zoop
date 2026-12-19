@@ -1,0 +1,51 @@
+name: lab-windows
+
+# Installs a Zoop Lab Windows build on a disposable hosted runner and runs rust/qa-windows.ps1:
+# install, endpoint, CLI, background start with tray, second launch, quit and uninstall.
+# The installer comes from a (usually draft) Lab release so it can be checked before publishing.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Lab release tag, for example zoop-lab-v0.7.0-dev.6 (drafts work)
+        required: true
+        type: string
+      sha256:
+        description: Expected SHA-256 of Zoop-Lab-Setup-x64.exe
+        required: true
+        type: string
+      ref:
+        description: Commit or branch that holds rust/qa-windows.ps1
+        required: true
+        type: string
+        default: zoop/rust-release-candidate
+
+permissions:
+  # Draft releases are visible only with write access. This job only downloads.
+  contents: write
+
+concurrency:
+  group: lab-windows
+  cancel-in-progress: true
+
+jobs:
+  install:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - name: Download the installer
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: gh release download $env:TAG -R $env:GITHUB_REPOSITORY -p Zoop-Lab-Setup-x64.exe -D lab-installer
+      - name: Install, start hidden, reopen, quit and uninstall
+        shell: pwsh
+        env:
+          SHA: ${{ inputs.sha256 }}
+        run: pwsh -NoProfile -File rust/qa-windows.ps1 -Installer lab-installer/Zoop-Lab-Setup-x64.exe -ExpectedSHA256 $env:SHA -DisposableVM
