@@ -80,6 +80,26 @@
         <button class="link quiet" id="ax-relaunch" aria-describedby="ax-text" hidden>Relaunch</button>
         <span class="sr-only" id="ax-text"></span>
       </div>
+      <div class="perm-rows" id="perm-rows" hidden>
+      <div class="ax" id="screen-perm-row" data-tone="checking">
+        <span class="ax-icon" aria-hidden="true">
+          <svg class="ax-on" viewBox="0 0 16 16"><circle cx="8" cy="8" r="8" /><path d="M4.8 8.3 7 10.4l4.3-4.6" /></svg>
+          <svg class="ax-off" viewBox="0 0 16 16"><circle cx="8" cy="8" r="8" /><path d="M8 4.4v4.4M8 11.4v.2" /></svg>
+          <span class="ax-wait"></span>
+        </span>
+        <span id="screen-perm-title" role="status">Checking Screen Recording…</span>
+        <button class="link" id="screen-perm-button" hidden>Turn on</button>
+      </div>
+      <div class="ax" id="mic-perm-row" data-tone="checking">
+        <span class="ax-icon" aria-hidden="true">
+          <svg class="ax-on" viewBox="0 0 16 16"><circle cx="8" cy="8" r="8" /><path d="M4.8 8.3 7 10.4l4.3-4.6" /></svg>
+          <svg class="ax-off" viewBox="0 0 16 16"><circle cx="8" cy="8" r="8" /><path d="M8 4.4v4.4M8 11.4v.2" /></svg>
+          <span class="ax-wait"></span>
+        </span>
+        <span id="mic-perm-title" role="status">Checking Microphone…</span>
+        <button class="link" id="mic-perm-button" hidden>Turn on</button>
+      </div>
+      </div>
       <div class="version">
         <span id="app-version" aria-label="App version"></span>
         <span class="update" id="update" data-phase="idle">

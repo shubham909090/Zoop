@@ -219,6 +219,8 @@ input:focus { box-shadow: 0 0 0 1px var(--cobalt), 0 0 0 4px var(--ring); }
 .ax[data-tone="off"] { color: var(--ink); background: var(--warn-soft); }
 #ax-title { font-weight: 560; }
 .ax .link { padding: 1px 3px; font-size: 12.5px; }
+.perm-rows { display: flex; flex-direction: column; align-items: flex-start; }
+.perm-rows .ax { margin-top: 6px; }
 .ax-icon { width: 15px; height: 15px; display: grid; place-items: center; flex: none; }
 .ax-icon > * { grid-area: 1 / 1; display: none; }
 .ax-icon svg { width: 15px; height: 15px; }

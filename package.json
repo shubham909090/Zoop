@@ -1,7 +1,7 @@
 {
   "name": "windowharbor",
   "productName": "Pairkite",
-  "version": "0.6.7",
+  "version": "0.6.8",
   "description": "Attended remote help for AI agents: a person approves, an agent helps through a real terminal and semantic GUI control.",
   "license": "MIT",
   "private": true,

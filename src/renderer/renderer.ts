@@ -1540,7 +1540,7 @@ async function init(): Promise<void> {
   $('history-open').onclick = () => show('history');
   api.history.onWarning(() => { $('history-warning').hidden = false; });
   // Helping another computer never requires this Mac's Accessibility grant.
-  $('ax-row').hidden = config.platform !== 'darwin';
+  $('ax-row').hidden = $('perm-rows').hidden = config.platform !== 'darwin';
   $('names').addEventListener('toggle', () => {
     if ($('names').matches(':popover-open')) $('names').scrollTop = 0;
     syncAccessWatch();
@@ -1604,6 +1604,15 @@ async function init(): Promise<void> {
   $('prepare-ax').onclick=e=>void openAccessibilitySettings(e);
   $('ax-button').onclick = (event) => void openAccessibilitySettings(event);
   $('ax-relaunch').onclick = (event) => void relaunchForAccessibility(event);
+  for (const [id, open] of [['screen-perm-button', () => api.accessibility.screenSettings()], ['mic-perm-button', () => api.accessibility.micSettings()]] as const) {
+    const button = $<HTMLButtonElement>(id);
+    button.onclick = async (event) => {
+      if (!event.isTrusted || button.disabled) return;
+      button.disabled = true;
+      try { await open(); } catch (error) { console.error(error); } finally { button.disabled = false; }
+      void renderMediaPermissions();
+    };
+  }
   for(const id of ['g-screen-settings','a-screen-settings','prepare-screen']){
     const button=$<HTMLButtonElement>(id);
     button.onclick=async event=>{
@@ -1886,6 +1895,29 @@ function syncAccessWatch(): void {
   const hosting=view==='host-invite'||view==='host-approve'||view==='host-active';
   if (config?.platform === 'darwin' && (hosting || (view === 'home' && $('names').matches(':popover-open'))) && document.visibilityState === 'visible') accessWatch.start();
   else accessWatch.stop();
+  syncMediaWatch(config?.platform === 'darwin' && $('names').matches(':popover-open') && document.visibilityState === 'visible');
+}
+
+// Screen Recording and Microphone have no change event: read them while Settings is open.
+let mediaTimer: ReturnType<typeof setInterval> | undefined;
+function syncMediaWatch(on: boolean): void {
+  if (on && !mediaTimer) { void renderMediaPermissions(); mediaTimer = setInterval(() => void renderMediaPermissions(), 1500); }
+  if (!on && mediaTimer) { clearInterval(mediaTimer); mediaTimer = undefined; }
+}
+async function renderMediaPermissions(): Promise<void> {
+  if (config?.platform !== 'darwin') return;
+  const [screen, mic] = await Promise.all([
+    api.accessibility.screen().catch(() => 'unknown'),
+    api.accessibility.mic().catch(() => 'unknown'),
+  ]);
+  const row = (key: string, on: boolean, text: string) => {
+    const box = $(`${key}-row`);
+    if (box.dataset.tone !== (on ? 'on' : 'off')) box.dataset.tone = on ? 'on' : 'off';
+    if ($(`${key}-title`).textContent !== text) $(`${key}-title`).textContent = text;
+    $(`${key}-button`).hidden = on;
+  };
+  row('screen-perm', screen === 'granted', screen === 'granted' ? 'Screen Recording on' : 'Screen Recording off · window titles and screenshots');
+  row('mic-perm', mic === 'granted', mic === 'granted' ? 'Microphone on' : 'Microphone off · optional, for your voice in recordings');
 }
 
 function refreshPreparation(){
