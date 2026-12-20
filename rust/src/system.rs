@@ -227,7 +227,11 @@ pub fn type_text(pid: u32, text: &str, go: impl Fn() -> bool) -> (usize, Option<
         }
         let mark = Mark(unsafe { zoop_focus_mark() });
         (
-            move || unsafe { zoop_focus_same(mark.0) } == 1,
+            // Use the whole Mark (not just its field) so it lives as long as the closure.
+            move || {
+                let mark = &mark;
+                unsafe { zoop_focus_same(mark.0) == 1 }
+            },
             move |p: &str| {
                 std::ffi::CString::new(p)
                     .is_ok_and(|t| unsafe { zoop_type_text(pid, t.as_ptr()) } == 1)
