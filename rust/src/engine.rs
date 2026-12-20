@@ -592,13 +592,16 @@ impl Engine {
             {
                 // Safari is a link into the sealed system volume (/System/Cryptexes) since
                 // macOS 13; follow a link only when it lands there.
+                let home = dirs::home_dir().context("Home unavailable")?;
                 let mut paths: Vec<_> = [
-                    "/Applications",
-                    "/System/Applications",
-                    "/System/Applications/Utilities",
+                    Path::new("/Applications"),
+                    Path::new("/Applications/Utilities"),
+                    Path::new("/System/Applications"),
+                    Path::new("/System/Applications/Utilities"),
+                    &home.join("Applications"),
                 ]
                 .iter()
-                .map(|d| Path::new(d).join(format!("{name}.app")))
+                .map(|d| d.join(format!("{name}.app")))
                 .filter_map(|p| {
                     let link = p.symlink_metadata().ok()?.is_symlink();
                     let real = p.canonicalize().ok()?;
@@ -617,8 +620,25 @@ impl Engine {
                 let mut c = Command::new("/usr/bin/open");
                 c.arg(&paths[0]).env_clear().envs(environment());
                 let v = self.process(c, "", true).await?;
-                ensure!(v["exitCode"] == 0);
-                return Ok(json!({"ok":true,"app":app}));
+                ensure!(
+                    v["exitCode"] == 0,
+                    "The app did not open. Ask the owner to open it."
+                );
+                // Return once the app shows a window, so agents need no sleep or retry.
+                let started = Instant::now();
+                loop {
+                    let wins: Vec<V> = self
+                        .read_list()
+                        .await?
+                        .into_iter()
+                        .filter(|w| string(&w["app"]).eq_ignore_ascii_case(name))
+                        .collect();
+                    if !wins.is_empty() || started.elapsed() > Duration::from_secs(8) {
+                        return Ok(json!({"ok":true,"app":app,"windows":wins,
+                            "next":if wins.is_empty() {"Opened, but no window yet: it may be loading or run without one. List windows again before acting."} else {"Use one of these window IDs."}}));
+                    }
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                }
             }
         }
         let _permit = self.pool.acquire().await?;
@@ -1139,7 +1159,9 @@ impl Engine {
                     args.push(option);
                 }
                 args.push(ref_timeout);
-                self.desktop(&home, &args, "").await?
+                // Popups (a Save panel's Where:, a font menu) must open in front:
+                // same guarded foreground retry as a click.
+                Box::pin(pointer(args)).await?
             }
             "click" if w.menu.contains_key(reference) => {
                 let path = w.menu[reference].clone();
@@ -1149,7 +1171,7 @@ impl Engine {
                 Box::pin(self.menu_click(&home, &id, &owner, &wins, &path, ref_timeout)).await?
             }
             "click" | "rightClick" => {
-                pointer(vec![
+                Box::pin(pointer(vec![
                     if op == "click" {
                         "click"
                     } else {
@@ -1157,7 +1179,7 @@ impl Engine {
                     },
                     reference,
                     ref_timeout,
-                ])
+                ]))
                 .await?
             }
             "setValue" => {
@@ -1174,7 +1196,7 @@ impl Engine {
                 let dir = string(&r["direction"]);
                 let n = r["amount"].as_u64().unwrap_or(3);
                 ensure!(matches!(dir, "up" | "down" | "left" | "right") && (1..=30).contains(&n));
-                pointer(vec![
+                Box::pin(pointer(vec![
                     "scroll",
                     reference,
                     "--direction",
@@ -1182,7 +1204,7 @@ impl Engine {
                     "--amount",
                     &n.to_string(),
                     ref_timeout,
-                ])
+                ]))
                 .await?
             }
             _ => bail!("Unsupported action"),

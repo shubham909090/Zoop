@@ -175,7 +175,9 @@ pub fn keyboard_target(pid: u32, wid: usize) -> Result<bool> {
         },
         UI::{
             Accessibility::{CUIAutomation, IUIAutomation},
-            WindowsAndMessaging::{GetClassNameW, GetForegroundWindow, GetWindowThreadProcessId},
+            WindowsAndMessaging::{
+                GA_ROOTOWNER, GetAncestor, GetForegroundWindow, GetWindowThreadProcessId,
+            },
         },
     };
     struct Apartment;
@@ -192,14 +194,14 @@ pub fn keyboard_target(pid: u32, wid: usize) -> Result<bool> {
         if focused.CurrentIsPassword()?.as_bool() || focused.CurrentProcessId()? as u32 != pid {
             return Ok(false);
         }
+        // The target itself, or its own dialog in front (Save As, a message box):
+        // Escape, Enter and typing a file name must reach it.
         let hwnd = GetForegroundWindow();
         let mut actual = 0;
-        let mut name = [0; 256];
-        let n = GetClassNameW(hwnd, &mut name);
-        Ok(n > 0
-            && String::from_utf16_lossy(&name[..n as usize]) != "#32770"
-            && hwnd.0 as usize == wid
-            && GetWindowThreadProcessId(hwnd, Some(&mut actual)) != 0
-            && actual == pid)
+        Ok(
+            (hwnd.0 as usize == wid || GetAncestor(hwnd, GA_ROOTOWNER).0 as usize == wid)
+                && GetWindowThreadProcessId(hwnd, Some(&mut actual)) != 0
+                && actual == pid,
+        )
     }
 }

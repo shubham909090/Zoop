@@ -155,6 +155,12 @@ async function main(args: string[]) {
 }
 if (require.main === module)
   void main(process.argv.slice(2)).catch((e) => {
-    console.error(e instanceof Error ? e.message : String(e));
+    // Agents parse stdout as JSON: errors are JSON too, with a stable code.
+    console.log(JSON.stringify(errorJson(e instanceof Error ? e.message : String(e)), null, 2));
     process.exitCode = 1;
   });
+export function errorJson(text: string) {
+  const [message, ...rest] = text.split('\n\n');
+  const code = /\(([A-Z][A-Z_]+)\)\s*$/.exec(message)?.[1] ?? 'FAILED';
+  return { ok: false, error: { code, message: message.trim() }, ...(rest.length ? { help: 'zoop help' } : {}) };
+}

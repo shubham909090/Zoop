@@ -66,12 +66,15 @@ int zoop_can_type(unsigned int pid, unsigned int wid) {
         id win = zoop_attr(elem,kAXWindowAttribute);
         if (!win || CFGetTypeID((__bridge CFTypeRef)win)!=AXUIElementGetTypeID()) return 0;
         AXUIElementRef window = (__bridge AXUIElementRef)win;
-        if ([zoop_attr(window,kAXModalAttribute) boolValue] ||
-            ![zoop_attr(window,kAXSubroleAttribute) isEqual:@"AXStandardWindow"]) return 0;
+        // Focus in the target's own sheet, popover or dialog (a Save panel, a chart
+        // picker) is still this app: Escape, Return and Cmd+Shift+G must reach it.
+        // A plain document window must be the exact target and on top.
+        BOOL plain = ![zoop_attr(window,kAXModalAttribute) boolValue] &&
+            [zoop_attr(window,kAXSubroleAttribute) isEqual:@"AXStandardWindow"];
         NSArray *rows = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly|kCGWindowListExcludeDesktopElements,kCGNullWindowID));
         for (NSDictionary *item in rows) {
             if ([item[(id)kCGWindowLayer] intValue]!=0) continue;
-            return [item[(id)kCGWindowNumber] unsignedIntValue]==wid &&
+            return (!plain || [item[(id)kCGWindowNumber] unsignedIntValue]==wid) &&
                    [item[(id)kCGWindowOwnerPID] unsignedIntValue]==pid &&
                    NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier==(pid_t)pid;
         }

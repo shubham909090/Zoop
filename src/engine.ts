@@ -386,8 +386,8 @@ function pickError(env: Record<string, unknown>): Result {
   };
   if(error.code==='POLICY_DENIED' && /--force/.test(error.message))
     error.message='This shortcut is blocked. Zoop does not support force. Check the target and use a supported action.';
-  if(error.code==='PERM_DENIED' && /AXFrontmost|Accessibility/i.test(error.message))
-    error.message+=' On the Mac being helped, open Settings from Zoop and enable Accessibility for the running app. Recheck before continuing.';
+  if(error.code==='PERM_DENIED' && /AXFrontmost|Accessibility|Screen Recording|screen capture/i.test(error.message))
+    error.message+=' Stop and ask the owner to turn this on for Zoop in System Settings → Privacy & Security (for zoop here, for the terminal app running it). Then recheck. Never work around this with other tools.';
   if (error.code === 'AMBIGUOUS_TARGET') {
     error.message += ' Do not retry the same ref. For scrolling use PageDown or PageUp in the focused window. For a visible control use a fresh shared photo and confirm its position first.';
   }

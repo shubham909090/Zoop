@@ -583,6 +583,27 @@ async fn agent(app: App, raw: &V) -> Result<V> {
         }
         return Ok(status);
     }
+    if local && raw["action"] == "permissions" {
+        let wait_ms = raw["waitMs"].as_u64().unwrap_or(0).min(120_000);
+        let until = std::time::Instant::now() + std::time::Duration::from_millis(wait_ms);
+        // Checking and waiting never open anything; only a blocked action does.
+        let mut missing = missing_permissions(true, false);
+        while !missing.is_empty() && std::time::Instant::now() < until {
+            tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+            missing = missing_permissions(true, false);
+        }
+        return Ok(json!({
+            "ok": missing.is_empty(),
+            "app": APP_NAME,
+            "accessibility": !missing.contains(&"Accessibility"),
+            "screenRecording": !missing.contains(&"Screen Recording"),
+            "next": if missing.is_empty() {
+                "All set. Continue the task.".to_string()
+            } else {
+                permission_error(&missing, true).to_string()
+            },
+        }));
+    }
     if local && raw["action"] == "stop" {
         let mut c = state.lock().unwrap();
         if matches!(c.s.role, Role::Local | Role::Asking) {
@@ -872,6 +893,18 @@ async fn step(app: &App, ch: &str, a: &V) -> Result<V> {
         None
     };
     let started = std::time::Instant::now();
+    if remote.is_none() && op != "web" {
+        let local = state.lock().unwrap().s.role == Role::Local;
+        let missing = missing_permissions(op == "visual", true);
+        if !missing.is_empty() {
+            let mut c = state.lock().unwrap();
+            if let Some(id) = activity {
+                c.s.running.remove(&id);
+                let _ = c.banner(app);
+            }
+            return Err(permission_error(&missing, local));
+        }
+    }
     let v = if let Some(p) = remote {
         wait(app, p, 900).await
     } else {
@@ -1667,6 +1700,89 @@ fn command() -> Result<V> {
     Ok(
         json!({"command":std::env::current_exe()?,"args":[format!("--user-data-dir={}",profile()?.display()),"--mcp"]}),
     )
+}
+const APP_NAME: &str = if cfg!(feature = "distribution") {
+    "Zoop"
+} else {
+    "Zoop Lab"
+};
+/// What this Mac still lacks for the request. With `ask`, shows macOS's own prompt
+/// once and opens the exact System Settings pane, at most once a minute.
+fn missing_permissions(screen: bool, ask: bool) -> Vec<&'static str> {
+    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+    let mut missing = vec![];
+    #[cfg(target_os = "macos")]
+    {
+        if !accessible() {
+            missing.push("Accessibility");
+        }
+        if screen && !capture::screen_access() {
+            missing.push("Screen Recording");
+        }
+        static ASKED: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+        let mut asked = ASKED.lock().unwrap();
+        if ask
+            && !missing.is_empty()
+            && asked.is_none_or(|t| t.elapsed() > std::time::Duration::from_secs(60))
+        {
+            *asked = Some(std::time::Instant::now());
+            if missing[0] == "Accessibility" {
+                unsafe extern "C" {
+                    fn zoop_request_access();
+                }
+                unsafe { zoop_request_access() }
+                let _ = std::process::Command::new("/usr/bin/open")
+                    .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
+                    .spawn();
+            } else {
+                let _ = request_screen();
+            }
+        }
+    }
+    let _ = (screen, ask);
+    missing
+}
+/// The page name the owner actually sees in System Settings on this macOS.
+fn settings_page(permission: &str) -> String {
+    static MAJOR: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    let major = *MAJOR.get_or_init(|| {
+        std::process::Command::new("/usr/bin/sw_vers")
+            .arg("-productVersion")
+            .output()
+            .ok()
+            .and_then(|o| String::from_utf8(o.stdout).ok())
+            .and_then(|v| v.trim().split('.').next()?.parse().ok())
+            .unwrap_or(0)
+    });
+    let page = match permission {
+        "Accessibility" if major >= 27 => "Device Control and Data Access",
+        "Screen Recording" if major >= 15 => "Screen & System Audio Recording",
+        p => p,
+    };
+    format!("Privacy & Security → {page}")
+}
+fn permission_error(missing: &[&str], local: bool) -> anyhow::Error {
+    let list = missing.join(" and ");
+    if local {
+        let restart = if missing.contains(&"Screen Recording") {
+            format!(
+                " If macOS offers Quit & Reopen, choose it; {APP_NAME} reopens in the background."
+            )
+        } else {
+            String::new()
+        };
+        anyhow!(
+            "{APP_NAME} needs {list} on this Mac. I opened System Settings → {}. Stop and ask the owner \
+             to turn on {APP_NAME} there (needed once).{restart} Then run `zoop local permissions --wait` and \
+             continue. Never work around this with AppleScript, screenshots or other tools. (PERMISSION_NEEDED)",
+            settings_page(missing[0])
+        )
+    } else {
+        anyhow!(
+            "The other computer's Zoop needs {list}. Its System Settings page is open on their screen: \
+             ask the person to turn on Zoop there (needed once), then check remote_session again. (PERMISSION_NEEDED)"
+        )
+    }
 }
 #[cfg(target_os = "macos")]
 fn accessible() -> bool {

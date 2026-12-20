@@ -5,6 +5,7 @@ import { homedir } from 'node:os';
 import { join, dirname, basename } from 'node:path';
 import { mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import { createInterface } from 'node:readline/promises';
 import { Writable } from 'node:stream';
 import {guestSlot,openGuest} from '../main/guest';
@@ -170,6 +171,7 @@ async function local(raw?:string) {
       if (createHash('sha256').update(readFileSync(file)).digest('hex') !== expected)
         throw Error('Desktop engine checksum mismatch.');
     }
+    await macAccess(files.binary, files.env);
     const grant = await prompt(
       (site?'Allow background Chrome on '+JSON.stringify(site)+' with control.\n':'')+
       'All processes in this account can see window text. Control also allows opening Chrome guest windows and typing, including in terminals.\nType view or control to allow 30 minutes (hidden), or Enter to cancel: ',
@@ -196,6 +198,45 @@ async function local(raw?:string) {
       1800000,
     );
   });
+}
+
+/** The app macOS holds responsible for this terminal (Terminal, iTerm, VS Code, T3 Code...). */
+function hostApp() {
+  let pid = process.ppid;
+  for (let i = 0; i < 30 && pid > 1; i++) {
+    const [ppid, ...cmd] = execFileSync('/bin/ps', ['-o', 'ppid=,comm=', '-p', String(pid)], { encoding: 'utf8' }).trim().split(/\s+/);
+    const app = /\/([^/]+)\.app\/Contents\//.exec(cmd.join(' '));
+    if (app) return app[1];
+    pid = Number(ppid);
+  }
+  return 'the terminal app';
+}
+
+/** zoop here acts through this terminal, so macOS asks about the terminal, not Zoop.
+ * Check silently; when missing, open the exact page once and wait for the person here. */
+async function macAccess(binary: string, extra: Record<string, string>) {
+  if (process.platform !== 'darwin') return;
+  const env = { ...process.env, ...extra };
+  const granted = () => {
+    try {
+      const out = JSON.parse(execFileSync(binary, ['status'], { env, encoding: 'utf8', timeout: 15000 })) as { data?: { permissions?: { accessibility?: unknown } } };
+      return out.data?.permissions?.accessibility === 'granted';
+    } catch { return false; }
+  };
+  if (granted()) return;
+  const app = hostApp();
+  const major = Number(execFileSync('/usr/bin/sw_vers', ['-productVersion'], { encoding: 'utf8' }).split('.')[0]);
+  const page = major >= 27 ? 'Device Control and Data Access' : 'Accessibility';
+  try { execFileSync(binary, ['permissions', '--request'], { env, stdio: 'ignore', timeout: 15000 }); } catch { /* the page below still works */ }
+  execFileSync('/usr/bin/open', ['x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility']);
+  console.error(`macOS needs Accessibility for ${app} (zoop here works through it).
+I opened System Settings → Privacy & Security → ${page}. Turn on ${app} there. Waiting up to 2 minutes...
+Note: this lets every command run in ${app} control the screen. The Zoop app keeps this separate.`);
+  for (const until = Date.now() + 120000; Date.now() < until; ) {
+    await new Promise(r => setTimeout(r, 1000));
+    if (granted()) return console.error(`${app} is allowed. Continuing.`);
+  }
+  throw Error(`${app} still lacks Accessibility. Turn it on in System Settings → Privacy & Security → ${page}, then run zoop here start again. If it is already on, quit and reopen ${app}. (PERMISSION_NEEDED)`);
 }
 
 async function archive(args: string[],space?:string) {

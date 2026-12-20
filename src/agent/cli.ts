@@ -7,7 +7,7 @@ import { parseEngineRequest } from '../shared/protocol';
 import type { LocalRequest } from './tools';
 
 /** `guide` is answered locally (no connection needed); everything else goes to the window. */
-export type DeviceRequest={kind:'device';action:'start'|'stop'}|{kind:'device';action:'run';command:LocalRequest};
+export type DeviceRequest={kind:'device';action:'start'|'stop'}|{kind:'device';action:'permissions';waitMs:number}|{kind:'device';action:'run';command:LocalRequest};
 export type CliCommand = DeviceRequest | LocalRequest | { kind: 'guide' };
 
 export const CLI_USAGE = `Zoop agent CLI
@@ -17,6 +17,7 @@ export const CLI_USAGE = `Zoop agent CLI
   --cli --agent web team claim w-1 [--task "Test login"] [--wait 15000]
   --cli --agent web team release [w-1]    omit resources to release all
   --cli local start | stop          approve local desktop testing or end it
+  --cli local permissions [--wait]  what macOS still needs; --wait blocks until the owner allows it
   --cli local <command>             only this computer, e.g. local windows --group
   --cli history [offset]            local session shared in History, even after disconnect
   --cli record start|status|stop     background video in History (also --cli local record)
@@ -204,6 +205,11 @@ function parseCommand(args:string[]):CliCommand {
       if (all[0]==='start'||all[0]==='stop') {
         if(all.length!==1)throw Error('Use local start or local stop.');
         return {kind:'device',action:all[0]};
+      }
+      if (all[0]==='permissions') {
+        // --wait blocks until macOS reports the grant (up to two minutes).
+        if(all.length>2||(all.length===2&&all[1]!=='--wait'))throw Error('Use local permissions [--wait].');
+        return {kind:'device',action:'permissions',waitMs:all.length===2?120000:0};
       }
       if(!all.length||['guide','local','history','handoff','admin'].includes(all[0]))throw Error('Use local start, local session or a desktop command.');
       const inner=parseCliArgs(all);

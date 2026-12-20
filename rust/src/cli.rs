@@ -123,6 +123,17 @@ fn parse(args: &[String]) -> Result<V> {
 }
 fn parse_command(args: &[String]) -> Result<V> {
     let (cmd, rest) = args.split_first().context("Missing command")?;
+    if cmd == "local" && rest.first().is_some_and(|a| a == "permissions") {
+        // --wait blocks until macOS reports the grant (up to two minutes).
+        let wait = rest.get(1).is_some_and(|w| w == "--wait");
+        ensure!(
+            rest.len() == 1 || (rest.len() == 2 && wait),
+            "Use local permissions [--wait]"
+        );
+        return Ok(
+            json!({"kind":"device","action":"permissions","waitMs":if wait {120000} else {0}}),
+        );
+    }
     if cmd == "desk" || cmd == "tab" {
         let id = rest.first().context("Missing window")?;
         let window = |s: &str| {
