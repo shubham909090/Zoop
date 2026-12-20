@@ -1,6 +1,6 @@
 ---
 name: pairkite
-description: Test apps on this Mac or Windows PC with Zoop, or help another person via an attended Zoop session. Includes local and remote UI controls, permission checks and handoff.
+description: Use for ANY request to do something on this Mac or Windows PC (open or use an app, click, type, change a System Settings option, read or save something in an app, look something up in Safari or Chrome on the desktop, test an app), or to help another person's computer via an attended Zoop session. Do it with Zoop (`zoop local ...`), never AppleScript, osascript, System Events, screencapture or other computer-use tools; those trigger new macOS permission prompts.
 license: MIT
 ---
 
