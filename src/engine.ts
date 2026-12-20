@@ -362,8 +362,12 @@ function clip(value: unknown, max: number = LIMITS.stringChars): string | undefi
   return value.length > max ? `${value.slice(0, max)}…` : value;
 }
 
-function sensitiveWindow(w:Record<string,Json>) {
-  return /security ?agent|authorizationhost|credentials?uibroker|consent|logonui|windows security|system settings|keychain access|passwords|user account control|enter your password|authentication required|verify your identity|sign in to your account/i.test(w.app+' '+w.title);
+// System Settings names its window after the open pane. Everyday panes are usable; anything
+// else (Privacy & Security, Users, Passwords, Sharing, Login Items...) stays with the owner.
+const SETTINGS_PANES=new Set(['system settings','general','about','storage','wi-fi','bluetooth','network','appearance','displays','sound','focus','notifications','battery','wallpaper','screen saver','desktop & dock','control center','menu bar','keyboard','trackpad','mouse','date & time','language & region','spotlight','siri','apple intelligence & siri','printers & scanners','airdrop & handoff']);
+export function sensitiveWindow(w:Record<string,Json>) {
+  if(String(w.app).toLowerCase()==='system settings'&&!SETTINGS_PANES.has(String(w.title??'').toLowerCase().replace(/\u2011/g,'-')))return true;
+  return /security ?agent|authorizationhost|credentials?uibroker|consent|logonui|windows security|keychain access|passwords|user account control|enter your password|authentication required|verify your identity|sign in to your account/i.test(w.app+' '+w.title);
 }
 
 function foregroundNeeded(error:unknown, action:string) {

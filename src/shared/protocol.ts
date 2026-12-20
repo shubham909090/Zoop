@@ -97,6 +97,9 @@ export function parseEngineRequest(input: unknown): EngineRequest {
     case 'windows':
       return { op: r.op };
     case 'snapshot':
+      // A newer helper may ask for the app menu bar. This host only reads windows:
+      // never answer with window controls the agent would take for menu items.
+      if (r.menu !== undefined) throw new ProtocolError('Menus need the newer Zoop on this computer.');
       return { op: 'snapshot', windowId: str(r.windowId, 'windowId', LIMITS.id),
         ...(r.query !== undefined ? {query:str(r.query,'query',200)}:{}),
         ...(r.role !== undefined ? {role:str(r.role,'role',200)}:{}),

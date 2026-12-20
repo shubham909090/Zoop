@@ -1,5 +1,5 @@
 import {guestSlot,openGuest} from './guest';
-import { readdirSync, realpathSync, existsSync } from 'node:fs';
+import { readdirSync, realpathSync, existsSync, statSync } from 'node:fs';
 import { join, sep, basename, extname } from 'node:path';
 import { homedir } from 'node:os';
 import { shell } from 'electron';
@@ -25,8 +25,15 @@ export function launchInstalled(name: string): Promise<string> {
     try { entries = readdirSync(dir, {withFileTypes:true}); } catch { return; }
     for (const entry of entries) {
       if (--budget < 0) return;
-      if (entry.isSymbolicLink()) continue;
       const file = join(dir, entry.name);
+      if (entry.isSymbolicLink()) {
+        // Safari is a link into the sealed system volume (/System/Cryptexes) since macOS 13.
+        try {
+          const real = realpathSync(file);
+          if (!win && entry.name.toLowerCase() === target.toLowerCase() + suffix && real.startsWith('/System/') && statSync(real).isDirectory()) candidates.add(real);
+        } catch { /* skip a broken link */ }
+        continue;
+      }
       if (entry.name.toLowerCase() === target.toLowerCase() + suffix) {
         try {
           if (win) {

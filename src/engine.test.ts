@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createEngine, type Engine } from "./engine.js";
+import { createEngine, sensitiveWindow, type Engine } from "./engine.js";
 
 const posix = process.platform !== "win32";
 const windows = process.platform === "win32";
@@ -655,4 +655,10 @@ test("requests must match one exact shape", async () => {
     assert.equal(r.ok, false);
     assert.equal(r.error.code, "INVALID_REQUEST", JSON.stringify(request));
   }
+});
+
+test("System Settings: everyday panes are usable, privacy panes stay with the owner", () => {
+  const w = (title: string) => ({ app: "System Settings", title });
+  for (const t of ["Wi\u2011Fi", "General", "System Settings"]) assert.equal(sensitiveWindow(w(t)), false, t);
+  for (const t of ["Privacy & Security", "Device Control and Data Access", "Users & Groups", "Sharing", ""]) assert.equal(sensitiveWindow(w(t)), true, t);
 });
