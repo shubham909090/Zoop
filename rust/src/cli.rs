@@ -664,6 +664,9 @@ pub fn error_json(e: &anyhow::Error) -> String {
     let text = format!("{e:#}");
     let message = text.split("\n\n").next().unwrap_or_default().trim();
     let error = match serde_json::from_str::<V>(message) {
+        Ok(v) if v["ok"] == false && v["error"]["code"].is_string() => {
+            return serde_json::to_string_pretty(&v).unwrap_or_default();
+        }
         Ok(v) if v["code"].is_string() => v,
         _ => {
             let code = message

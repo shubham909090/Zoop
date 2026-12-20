@@ -2071,6 +2071,14 @@ mod tests {
         )))
         .unwrap();
         assert_eq!(v["error"]["apps"][0], "Notes");
+        let v: V = serde_json::from_str(&cli::error_json(&anyhow!(
+            r#"{{"ok":false,"error":{{"code":"STALE_REF"}},"candidates":{{}}}}"#
+        )))
+        .unwrap();
+        assert_eq!(
+            (v["error"]["code"].clone(), v["candidates"].is_object()),
+            (json!("STALE_REF"), true)
+        );
         let v: V = serde_json::from_str(&cli::error_json(&anyhow!("plain"))).unwrap();
         assert_eq!(
             (v["ok"].clone(), v["error"]["code"].clone()),

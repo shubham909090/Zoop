@@ -162,7 +162,11 @@ if (require.main === module)
 export function errorJson(text: string) {
   const [message, ...rest] = text.split('\n\n');
   // Structured errors (candidates, delivery state) pass through whole.
-  try { const e = JSON.parse(message) as unknown; if (e && typeof e === 'object' && typeof (e as {code?:unknown}).code === 'string') return { ok: false, error: e }; } catch { /* prose */ }
+  try {
+    const e = JSON.parse(message) as { code?: unknown; ok?: unknown; error?: { code?: unknown } } | null;
+    if (e && typeof e === 'object' && typeof e.code === 'string') return { ok: false, error: e };
+    if (e && typeof e === 'object' && e.ok === false && typeof e.error?.code === 'string') return e;
+  } catch { /* prose */ }
   const code = /\(([A-Z][A-Z_]+)\)\s*$/.exec(message)?.[1] ?? 'FAILED';
   return { ok: false, error: { code, message: message.trim() }, ...(rest.length ? { help: 'zoop help' } : {}) };
 }

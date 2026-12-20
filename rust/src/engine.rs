@@ -1111,7 +1111,17 @@ impl Engine {
                 let key = string(&r["key"]);
                 ensure!(valid_key(key), "Unsupported shortcut");
                 ensure!(!owner.1.is_empty() && win["minimized"] != true);
-                if !focused(&wins, win) {
+                // A popover or panel of this app in front (no document window focused, or
+                // only its own unreadable surface): focusing the document would close it.
+                // The native check below still requires the focus to sit in this exact
+                // window or the app's dialog, with the app in front.
+                let front: Vec<_> = wins.iter().filter(|w| w["focused"] == true).collect();
+                let popup = match front.as_slice() {
+                    [] => true,
+                    [w] => w["pid"] == owner.0 && w["accessible"] == false && !protected(w),
+                    _ => false,
+                };
+                if !focused(&wins, win) && !popup {
                     let mut foreground = wins.iter().filter(|w| w["focused"] == true);
                     ensure!(
                         foreground.next().is_some_and(|w| !protected(w))
