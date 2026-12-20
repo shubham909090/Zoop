@@ -207,21 +207,25 @@ pub fn type_text(pid: u32, text: &str) -> bool {
         unlocked() && windows::type_text(text)
     }
 }
-/// Labels of the focused text input (never its value), one per line.
-pub fn focused_input() -> String {
+/// Labels of the focused text input (never its value), one per line; None when
+/// the keyboard focus is not a text input (a file list, a button).
+pub fn focused_input() -> Option<String> {
     #[cfg(target_os = "macos")]
     {
         unsafe extern "C" {
             fn zoop_focused_input() -> *const std::ffi::c_char;
         }
-        unsafe { std::ffi::CStr::from_ptr(zoop_focused_input()) }
-            .to_string_lossy()
-            .into_owned()
+        let labels = unsafe { zoop_focused_input() };
+        (!labels.is_null()).then(|| {
+            unsafe { std::ffi::CStr::from_ptr(labels) }
+                .to_string_lossy()
+                .into_owned()
+        })
     }
     #[cfg(windows)]
     {
-        // Unreadable focus counts as private: fail closed.
-        windows::focused_input().unwrap_or_else(|_| "password".into())
+        // Unreadable focus counts as a private text field: fail closed.
+        windows::focused_input().unwrap_or_else(|_| Some("password".into()))
     }
 }
 pub fn keyboard_refusal() -> String {

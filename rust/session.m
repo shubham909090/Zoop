@@ -142,18 +142,18 @@ int zoop_type_text(unsigned int pid, const char *utf8) {
     }
 }
 
-// The labels of the focused text input, never its value; empty when focus is
-// not in a text input. A password field reports "password".
+// The labels of the focused text input, never its value (possibly empty); NULL
+// when focus is not in a text input. A password field reports "password".
 static char zoop_labels[600];
 const char *zoop_focused_input(void) {
     @autoreleasepool {
         zoop_labels[0] = 0;
-        if (!AXIsProcessTrusted()) return zoop_labels;
+        if (!AXIsProcessTrusted()) return NULL;
         AXUIElementRef sys = AXUIElementCreateSystemWide();
         AXUIElementSetMessagingTimeout(sys, 0.4);
         id focused = zoop_attr(sys,kAXFocusedUIElementAttribute);
         CFRelease(sys);
-        if (!focused || CFGetTypeID((__bridge CFTypeRef)focused)!=AXUIElementGetTypeID()) return zoop_labels;
+        if (!focused || CFGetTypeID((__bridge CFTypeRef)focused)!=AXUIElementGetTypeID()) return NULL;
         AXUIElementRef elem = (__bridge AXUIElementRef)focused;
         NSString *role = zoop_attr(elem,kAXRoleAttribute);
         NSString *sub = zoop_attr(elem,kAXSubroleAttribute);
@@ -161,7 +161,7 @@ const char *zoop_focused_input(void) {
             snprintf(zoop_labels, sizeof zoop_labels, "password");
             return zoop_labels;
         }
-        if (![@[@"AXTextField",@"AXTextArea",@"AXComboBox"] containsObject:role ?: @""]) return zoop_labels;
+        if (![@[@"AXTextField",@"AXTextArea",@"AXComboBox"] containsObject:role ?: @""]) return NULL;
         NSMutableArray *labels = [NSMutableArray new];
         for (NSString *name in @[(id)kAXTitleAttribute,(id)kAXDescriptionAttribute,(id)kAXPlaceholderValueAttribute,(id)kAXIdentifierAttribute]) {
             id v = zoop_attr(elem,(__bridge CFStringRef)name);

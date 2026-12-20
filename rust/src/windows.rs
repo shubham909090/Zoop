@@ -200,8 +200,9 @@ pub fn type_text(text: &str) -> bool {
     })
 }
 
-/// Name and automation id of the focused element (never its value).
-pub fn focused_input() -> Result<String> {
+/// Name and automation id of the focused text input (never its value); None
+/// when focus is not an edit, document or combo box.
+pub fn focused_input() -> Result<Option<String>> {
     use ::windows::Win32::System::Com::{
         CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
         CoUninitialize,
@@ -219,13 +220,17 @@ pub fn focused_input() -> Result<String> {
         let ui: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
         let focused = ui.GetFocusedElement()?;
         if focused.CurrentIsPassword()?.as_bool() {
-            return Ok("password".into());
+            return Ok(Some("password".into()));
         }
-        Ok(format!(
+        // ComboBox, Edit, Document.
+        if !matches!(focused.CurrentControlType()?.0, 50003 | 50004 | 50030) {
+            return Ok(None);
+        }
+        Ok(Some(format!(
             "{}\n{}",
             focused.CurrentName().unwrap_or_default(),
             focused.CurrentAutomationId().unwrap_or_default()
-        ))
+        )))
     }
 }
 

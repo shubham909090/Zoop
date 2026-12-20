@@ -416,7 +416,7 @@ impl Engine {
         // the menu read never sees: keep private entry with the owner.
         let labels = tokio::task::spawn_blocking(system::focused_input).await?;
         ensure!(
-            !labels.lines().any(private_search),
+            !labels.unwrap_or_default().lines().any(private_search),
             "A private field (password or code) has keyboard focus. Nothing clicked. Hand control to the owner. (OWNER_INPUT_REQUIRED)"
         );
         self.check()?;
@@ -1195,12 +1195,13 @@ impl Engine {
                 // The native check below still requires the focus to sit in this exact
                 // window or the app's dialog, with the app in front.
                 let front: Vec<_> = wins.iter().filter(|w| w["focused"] == true).collect();
-                let popup = text.is_none()
-                    && match front.as_slice() {
-                        [] => true,
-                        [w] => w["pid"] == owner.0 && w["accessible"] == false && !protected(w),
-                        _ => false,
-                    };
+                // Typing follows the same rule: an inline editor (Finder rename) also
+                // leaves no focused window, and refocusing would close it.
+                let popup = match front.as_slice() {
+                    [] => true,
+                    [w] => w["pid"] == owner.0 && w["accessible"] == false && !protected(w),
+                    _ => false,
+                };
                 if !focused(&wins, win) && !popup {
                     let mut foreground = wins.iter().filter(|w| w["focused"] == true);
                     ensure!(
@@ -1278,8 +1279,14 @@ impl Engine {
                 let leaves = text.is_none() && matches!(key, "escape" | "tab" | "shift+tab");
                 if !leaves {
                     let labels = tokio::task::spawn_blocking(system::focused_input).await?;
+                    // Text into a list or a button would type-select items, and a
+                    // following Return could rename the wrong file.
                     ensure!(
-                        !labels.lines().any(private_search),
+                        text.is_none() || labels.is_some(),
+                        "No text field has keyboard focus. Nothing typed. Click the field first (in Finder, select the item and press return to open its name box), then type."
+                    );
+                    ensure!(
+                        !labels.unwrap_or_default().lines().any(private_search),
                         "A private field (password or code) has keyboard focus. Nothing sent. Hand control to the owner. (OWNER_INPUT_REQUIRED)"
                     );
                 }
