@@ -1842,6 +1842,10 @@ fn flatten_filtered(
                 c[k] = json!(excerpt(string(&n[k]), query))
             }
         }
+        // A spreadsheet cell's grid address (B7): cells are otherwise unnamed twins.
+        if n["native_id"]["kind"] == "grid_cell" {
+            c["cell"] = json!(clip(&n["native_id"]["value"]));
+        }
         let rf = string(&n["ref_id"]);
         if !sid.is_empty()
             && rf.strip_prefix(&format!("@{sid}:e")).is_some_and(|s| {
@@ -1852,7 +1856,7 @@ fn flatten_filtered(
         }
         if (!filter.interactive || c.get("ref").is_some())
             && ["ref", "name", "value"].iter().any(|k| c.get(k).is_some())
-            && ["name", "value", "description"]
+            && ["name", "value", "description", "cell"]
                 .iter()
                 .any(|k| string(&c[k]).to_lowercase().contains(query))
         {
@@ -1878,6 +1882,24 @@ fn flatten_filtered(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn cells_show_their_grid_address() {
+        let tree = json!({"role":"table","children":[
+            {"role":"cell","name":"Row header cell","ref_id":"@snap:e1","native_id":{"kind":"grid_cell","value":"A2"}},
+            {"role":"cell","name":"","value":"Tokyo","ref_id":"@snap:e2","native_id":{"kind":"grid_cell","value":"B2"}}]});
+        let (mut out, mut refs) = (vec![], HashSet::new());
+        let filter = ReadFilter {
+            query: "b2",
+            role: "",
+            interactive: false,
+        };
+        flatten_filtered(&tree, 0, &mut out, &mut refs, "snap", &filter);
+        assert_eq!(out.len(), 1);
+        assert_eq!(
+            (out[0]["cell"].clone(), out[0]["ref"].clone()),
+            (json!("B2"), json!("@snap:e2"))
+        );
+    }
     #[test]
     fn punctuation_shortcuts_are_keys() {
         for k in [

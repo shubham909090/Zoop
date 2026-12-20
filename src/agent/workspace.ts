@@ -95,7 +95,7 @@ const filtering = (f: Filter) => f.interactive || f.query !== undefined || f.rol
 function matchesText(c: Control, text: string): boolean {
   const normalize = (v:unknown) => lower(v).replace(/\r\n?/g,'\n');
   const needle = normalize(text);
-  return [c.name, c.value, c.description].some(v => normalize(v).includes(needle));
+  return [c.name, c.value, c.description, c.cell].some(v => normalize(v).includes(needle));
 }
 
 // Older hosts may expose an unfiltered protected field or a placeholder
