@@ -504,7 +504,11 @@ impl Engine {
         *current = Some((Instant::now(), rows.clone()));
         Ok(rows)
     }
+    // The action state machine is large; keep it on the heap so callers stay small.
     async fn one(&self, r: &V) -> Result<V> {
+        Box::pin(self.one_inner(r)).await
+    }
+    async fn one_inner(&self, r: &V) -> Result<V> {
         self.check()?;
         let op = string(&r["op"]);
         ensure!(r.get("force").is_none(), "Force is not supported");
@@ -1172,9 +1176,8 @@ impl Engine {
                     if closes_popup {
                         self.check()?;
                         w.refs.clear();
-                        let d = self
-                            .desktop(&home, &["press", key, &format!("--app={}", owner.1)], "")
-                            .await?;
+                        let sel = format!("--app={}", owner.1);
+                        let d = Box::pin(self.desktop(&home, &["press", key, &sel], "")).await?;
                         return Ok(input_result(&d, &id, ""));
                     }
                     let why = if why.is_empty() {
