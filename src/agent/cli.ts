@@ -60,7 +60,7 @@ export const CLI_USAGE = `Zoop agent CLI
                           --query TEXT  --role ROLE
   --cli click [--verify] [--expect TEXT] <ref>
                                     press an element                   (interact)
-  --cli set-value [--verify] [--expect TEXT] <ref> <text>
+  --cli set-value [--verify] [--expect TEXT] [--type] <ref> <text>
                                     set an element's text              (interact)
         --verify: act once, then return a fresh snapshot of its window
         (snapshot filters apply); --expect TEXT also reports verified
@@ -76,12 +76,12 @@ export const CLI_USAGE = `Zoop agent CLI
 `;
 
 const VALUE_OPTIONS = new Set(['app', 'title', 'query', 'role', 'expect']);
-const FLAG_OPTIONS = new Set(['group', 'interactive', 'verify', 'deep','visual-fallback','menu','popover']);
+const FLAG_OPTIONS = new Set(['group', 'interactive', 'verify', 'deep','visual-fallback','menu','popover','type']);
 const ALLOWED: Record<string, string[]> = {
   windows: ['app', 'title', 'group'],
   snapshot: ['visual-fallback','app', 'title', 'deep', 'interactive', 'query', 'role', 'menu', 'popover'],
   click: ['verify', 'expect', 'interactive', 'query', 'role'],
-  'set-value': ['verify', 'expect', 'interactive', 'query', 'role'],
+  'set-value': ['verify', 'expect', 'interactive', 'query', 'role', 'type'],
 };
 
 /** Splits options from positionals. With `leadingOnly`, options end at the first positional (text stays verbatim). */

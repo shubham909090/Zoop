@@ -117,11 +117,11 @@ export const TOOLS: ToolSpec[] = [
       'pass verify/expect as for remote_click. Never use it to type into a terminal app when "terminal" is not granted.',
     inputSchema: {
       type: 'object',
-      properties: { ref: s('Element ref from remote_snapshot'), text: s('New text value'), ...VERIFY },
+      properties: { ref: s('Element ref from remote_snapshot'), text: s('New text value'), type: b('Type the text at the caret like a keyboard instead of replacing the value (rename boxes, fields that ignore a written value)'), ...VERIFY },
       required: ['ref', 'text'],
       additionalProperties: false,
     },
-    toRequest: (a) => pick('setValue', a, ['ref', 'text', 'verify', 'expect', 'interactive', 'query', 'role']),
+    toRequest: (a) => pick('setValue', a, ['ref', 'text', 'type', 'verify', 'expect', 'interactive', 'query', 'role']),
   },
   {
     name: 'remote_terminal',

@@ -196,6 +196,7 @@ fn parse_command(args: &[String]) -> Result<V> {
             let allowed = match cmd.as_str() {
                 "windows" => "app title group",
                 "snapshot" => "app title interactive query role deep menu popover visual-fallback",
+                "set-value" => "verify expect interactive query role type",
                 _ => "verify expect interactive query role",
             };
             ensure!(
@@ -210,7 +211,7 @@ fn parse_command(args: &[String]) -> Result<V> {
             }
             r[key] = if matches!(
                 key,
-                "group" | "interactive" | "verify" | "deep" | "menu" | "popover"
+                "group" | "interactive" | "verify" | "deep" | "menu" | "popover" | "type"
             ) {
                 ensure!(v.is_none());
                 json!(true)
@@ -840,7 +841,16 @@ fn verbatim() {
     let r =
         parse(&["local", "set-value", "--verify", "@aaa:e1", "--abc"].map(String::from)).unwrap();
     assert_eq!(r["command"]["request"]["text"], "--abc");
-    assert_eq!(r["command"]["request"]["verify"], true)
+    assert_eq!(r["command"]["request"]["verify"], true);
+    let r = parse(&["local", "set-value", "--type", "@aaa:e1", "Trip", "Plan"].map(String::from))
+        .unwrap();
+    assert_eq!(
+        (
+            r["command"]["request"]["type"].clone(),
+            r["command"]["request"]["text"].clone()
+        ),
+        (json!(true), json!("Trip Plan"))
+    );
 }
 #[test]
 fn scoped_visual_option() -> Result<()> {

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { EngineRequest } from '../shared/protocol';
+import { type EngineRequest, parseEngineRequest } from '../shared/protocol';
 import { parseCliArgs } from './cli';
 import { TOOLS } from './tools';
 import { createMcpHandler } from './mcpServer';
@@ -328,6 +328,8 @@ test('CLI options', () => {
     parseCliArgs(['set-value', '--expect', 'ok', 'r', '--verify', 'me']),
     engine({ op: 'setValue', ref: 'r', text: '--verify me', expect: 'ok' }),
   );
+  assert.deepEqual(parseCliArgs(['set-value', '--type', 'r', 'Trip', 'Plan']), engine({ op: 'setValue', ref: 'r', text: 'Trip Plan', type: true }));
+  assert.deepEqual(parseEngineRequest({ op: 'setValue', ref: 'r', text: 'x', type: true }), { op: 'setValue', ref: 'r', text: 'x', type: true });
   assert.deepEqual(parseCliArgs(['terminal', 'ls', '--all']), engine({ op: 'terminal', command: 'ls --all' }));
   assert.throws(() => parseCliArgs(['windows', '--bogus']), /Unknown option/);
   assert.throws(() => parseCliArgs(['snapshot', '--interactive']), /Missing/);
