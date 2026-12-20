@@ -18,7 +18,7 @@ export const NO_GRANTS: Grants = { view: false, interact: false, terminal: false
 type SingleRequest = WebRequest | Navigation | ShellRequest | VisualRequest
   | { op: 'status' }
   | { op: 'windows' }
-  | { op: 'snapshot'; windowId: string; query?:string; deep?:boolean; role?:string; interactive?:boolean }
+  | { op: 'snapshot'; windowId: string; query?:string; deep?:boolean; role?:string; interactive?:boolean; menu?:boolean }
   | { op: 'click'; ref: string }
   | { op: 'setValue'; ref: string; text: string }
   | { op: 'terminal'; command: string };
@@ -101,7 +101,8 @@ export function parseEngineRequest(input: unknown): EngineRequest {
         ...(r.query !== undefined ? {query:str(r.query,'query',200)}:{}),
         ...(r.role !== undefined ? {role:str(r.role,'role',200)}:{}),
         ...(r.interactive===true ? {interactive:true}:{}),
-        ...(r.deep===true ? {deep:true}:{}) };
+        ...(r.deep===true ? {deep:true}:{}),
+        ...(r.menu===true ? {menu:true}:{}) };
     case 'click':
       return { op: 'click', ref: str(r.ref, 'ref', LIMITS.id) };
     case 'setValue':

@@ -12,7 +12,7 @@ const mode=m=>writeFileSync(join(home,'mode'),m);
 const profile=dir=>({...process.env,PAIRKITE_PROFILE:dir});
 const released=join(process.env.ZOOP_BASELINE,'pairkite-cli-0.6.3.tgz');
 const clients=[native];
-for (const [name,pkg] of [['legacy',released],['current',process.env.ZOOP_CURRENT_CLI||resolve('../release/zoop-lab/pairkite-cli-0.7.0-dev.8.tgz')]]){
+for (const [name,pkg] of [['legacy',released],['current',process.env.ZOOP_CURRENT_CLI||resolve('../release/zoop-lab/pairkite-cli-0.7.0-dev.9.tgz')]]){
   const dest=join(home,name);
   mkdirSync(dest);
   execFileSync('npm',['install','--offline','--ignore-scripts','--no-fund','--no-audit','--cache',join(home,'cache'),pkg],{cwd:dest});

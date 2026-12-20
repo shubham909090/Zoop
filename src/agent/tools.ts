@@ -86,11 +86,12 @@ export const TOOLS: ToolSpec[] = [
         title: s('Snapshot the one window whose title contains this text'),
         visualFallback:b('One foreground window only. If controls are unavailable or filters miss, capture all shared displays once. Requires Share screens. Disabled for detected private fields and credential searches.'),
         deep:b('Large or incomplete pages only. Allow a longer native read and resolution budget. Use new refs.'),
+        menu:b('Mac only. Read the app menu bar (File, Edit, Insert...) for this window instead of the window itself. Clicking a menu ref brings the app to the front. Use with query, e.g. "Move To".'),
         ...FILTERS,
       },
       additionalProperties: false,
     },
-    toRequest: (a) => pick('snapshot', a, ['windowId', 'windowIds', 'app', 'title', 'visualFallback', 'deep', 'interactive', 'query', 'role']),
+    toRequest: (a) => pick('snapshot', a, ['windowId', 'windowIds', 'app', 'title', 'visualFallback', 'deep', 'menu', 'interactive', 'query', 'role']),
   },
   {
     name: 'remote_click',

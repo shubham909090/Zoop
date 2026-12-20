@@ -157,6 +157,10 @@ struct Window {
     deep: bool,
     home: Option<TempDir>,
     refs: HashSet<String>,
+    // Refs from the app's menu bar, with their item names from the top. Menus
+    // change their enabled state when the app comes forward, so a click finds
+    // the item again by these names after focus.
+    menu: HashMap<String, Vec<String>>,
     owner: Option<(u64, String)>,
 }
 impl Engine {
@@ -348,6 +352,69 @@ impl Engine {
         }
         Ok(reply["data"].clone())
     }
+    // Menu commands are disabled while their app is in the background: bring the
+    // window forward, then find the same item again by its names and click it.
+    async fn menu_click(
+        &self,
+        home: &Path,
+        id: &str,
+        owner: &(u64, String),
+        wins: &[V],
+        path: &[String],
+        ref_timeout: &str,
+    ) -> Result<V> {
+        // Menus belong to app windows, never to panels.
+        let selector = &format!("--window-id={id}");
+        let foreground = wins
+            .iter()
+            .filter(|w| w["focused"] == true)
+            .collect::<Vec<_>>();
+        ensure!(
+            foreground.len() <= 1 && foreground.iter().all(|w| !protected(w)),
+            "Foreground ambiguous or protected. Nothing clicked."
+        );
+        self.check()?;
+        self.desktop(home, &["focus-window", selector, "--headed"], "")
+            .await?;
+        let after = self.list(home).await?;
+        let target = unique(&after, id)?;
+        ensure!(
+            target["pid"] == owner.0
+                && target["app"] == owner.1
+                && focused(&after, target)
+                && !protected(target),
+            "Target changed during focus. Nothing clicked."
+        );
+        self.check()?;
+        let mut fresh = self
+            .desktop(
+                home,
+                &[
+                    "snapshot",
+                    selector,
+                    "--surface=menubar",
+                    "--max-depth=30",
+                    "--timeout-ms=8000",
+                ],
+                "",
+            )
+            .await?;
+        ensure!(
+            fresh["app"] == owner.1 && fresh["identity_unproven"] != true,
+            "Unproven window identity"
+        );
+        prune_menu(&mut fresh["tree"], &owner.1);
+        let mut now = HashMap::new();
+        menu_paths(&fresh["tree"], &mut vec![], &mut now);
+        let found: Vec<_> = now.iter().filter(|(_, p)| p.as_slice() == path).collect();
+        ensure!(
+            found.len() == 1,
+            "Menu item changed. Read the menu again (STALE_REF)"
+        );
+        let item = found[0].0.clone();
+        self.check()?;
+        self.desktop(home, &["click", &item, ref_timeout], "").await
+    }
     async fn desktop(&self, home: &Path, args: &[&str], input: &str) -> Result<V> {
         let mut cmd = Command::new(&self.binary);
         cmd.args(args)
@@ -523,16 +590,30 @@ impl Engine {
             }
             #[cfg(unix)]
             {
-                let paths: Vec<_> = [
+                // Safari is a link into the sealed system volume (/System/Cryptexes) since
+                // macOS 13; follow a link only when it lands there.
+                let mut paths: Vec<_> = [
                     "/Applications",
                     "/System/Applications",
                     "/System/Applications/Utilities",
                 ]
                 .iter()
                 .map(|d| Path::new(d).join(format!("{name}.app")))
-                .filter(|p| p.symlink_metadata().is_ok_and(|m| m.is_dir()))
+                .filter_map(|p| {
+                    let link = p.symlink_metadata().ok()?.is_symlink();
+                    let real = p.canonicalize().ok()?;
+                    (real.is_dir() && (!link || real.starts_with("/System/"))).then_some(real)
+                })
                 .collect();
-                ensure!(paths.len() == 1, "Choose one installed app");
+                paths.dedup();
+                ensure!(
+                    !paths.is_empty(),
+                    "No installed app matched. Use its full application name."
+                );
+                ensure!(
+                    paths.len() == 1,
+                    "Several installations match. Ask the owner to open the intended copy."
+                );
                 let mut c = Command::new("/usr/bin/open");
                 c.arg(&paths[0]).env_clear().envs(environment());
                 let v = self.process(c, "", true).await?;
@@ -722,6 +803,12 @@ impl Engine {
         }
         if op == "snapshot" {
             w.refs.clear();
+            w.menu.clear();
+            let menu = r["menu"] == true;
+            ensure!(
+                !menu || (cfg!(target_os = "macos") && panel.is_none()),
+                "Menus are available for Mac app windows only"
+            );
             let timeout = if r["deep"] == true {
                 "--timeout-ms=12000"
             } else {
@@ -730,32 +817,34 @@ impl Engine {
             let started = Instant::now();
             let mut retried = false;
             loop {
-                let d = self
-                    .desktop(
-                        &home,
-                        &[
-                            "snapshot",
-                            &selector,
-                            "--max-depth=30",
-                            if retried {
-                                "--timeout-ms=1600"
-                            } else {
-                                timeout
-                            },
-                        ],
-                        "",
-                    )
-                    .await?;
+                let mut args = vec!["snapshot", &selector, "--max-depth=30"];
+                if menu {
+                    args.push("--surface=menubar");
+                }
+                args.push(if retried {
+                    "--timeout-ms=1600"
+                } else {
+                    timeout
+                });
+                let mut d = self.desktop(&home, &args, "").await?;
+                if menu {
+                    prune_menu(&mut d["tree"], &owner.1);
+                }
                 let sid = string(&d["snapshot_id"]);
                 ensure!(
                     (3..=64).contains(&sid.len())
                         && sid
                             .bytes()
                             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
-                        && d["window"]["id"] == id
-                        && d["window"].get("pid").is_none_or(|pid| pid == owner.0),
+                        && if menu {
+                            d["app"] == owner.1 && d["identity_unproven"] != true
+                        } else {
+                            d["window"]["id"] == id
+                                && d["window"].get("pid").is_none_or(|pid| pid == owner.0)
+                        },
                     "Unproven window identity"
                 );
+
                 if panel.is_some() {
                     ensure!(
                         d["app"] == owner.1
@@ -797,6 +886,12 @@ impl Engine {
                         interactive: r["interactive"] == true,
                     },
                 );
+                if menu {
+                    let mut items = HashMap::new();
+                    menu_paths(&d["tree"], &mut vec![], &mut items);
+                    items.retain(|r, _| w.refs.contains(r));
+                    w.menu = items;
+                }
                 w.deep =
                     r["deep"] == true || (d["complete"] != true && browser(string(&win["app"])));
                 let owner_input = owner_input || sensitive_search;
@@ -811,7 +906,10 @@ impl Engine {
                 {
                     let mut guard = self.fallback.lock().unwrap();
                     self.check()?;
-                    guard.observe(&id, owner_input, complete);
+                    // A menu bar says nothing about the window's own content.
+                    if !menu {
+                        guard.observe(&id, owner_input, complete);
+                    }
                 }
                 // A backend may reuse a ref for two accessible items. Never dispatch
                 // an action to either, even if the caller filtered out one label.
@@ -1042,6 +1140,13 @@ impl Engine {
                 }
                 args.push(ref_timeout);
                 self.desktop(&home, &args, "").await?
+            }
+            "click" if w.menu.contains_key(reference) => {
+                let path = w.menu[reference].clone();
+                // A menu command can open a dialog or change every menu. Read again.
+                w.refs.clear();
+                w.menu.clear();
+                Box::pin(self.menu_click(&home, &id, &owner, &wins, &path, ref_timeout)).await?
             }
             "click" | "rightClick" => {
                 pointer(vec![
@@ -1327,6 +1432,13 @@ fn focused(wins: &[V], target: &V) -> bool {
 }
 pub fn protected(w: &V) -> bool {
     let app = string(&w["app"]).to_lowercase();
+    // System Settings names its window after the open pane. Everyday panes are usable;
+    // anything else (Privacy & Security, Users, Passwords, Sharing, Login Items...) stays
+    // with the owner, so an agent can never grant itself access.
+    let pane = string(&w["title"]).to_lowercase().replace('\u{2011}', "-");
+    if app == "system settings" && !SETTINGS_PANES.contains(&pane.as_str()) {
+        return true;
+    }
     matches!(
         app.trim_end_matches(".exe"),
         "securityagent"
@@ -1337,7 +1449,6 @@ pub fn protected(w: &V) -> bool {
             | "consent"
             | "logonui"
             | "windows security"
-            | "system settings"
             | "keychain access"
             | "passwords"
     ) || [
@@ -1351,6 +1462,87 @@ pub fn protected(w: &V) -> bool {
     .iter()
     .any(|n| string(&w["title"]).to_lowercase().contains(n))
 }
+// The Apple menu (Shut Down, Log Out, Force Quit...) and session-ending commands stay
+// with the owner. Quitting an app goes through the confirmed window quit.
+fn menu_paths(n: &V, path: &mut Vec<String>, out: &mut HashMap<String, Vec<String>>) {
+    let name = string(&n["name"]);
+    if !name.is_empty() {
+        path.push(name.to_string());
+    }
+    if let Some(r) = n["ref_id"].as_str()
+        && !name.is_empty()
+    {
+        out.insert(r.to_string(), path.clone());
+    }
+    for c in n["children"].as_array().into_iter().flatten() {
+        menu_paths(c, path, out);
+    }
+    if !name.is_empty() {
+        path.pop();
+    }
+}
+// In the app's own menu, any item naming the app (About, Hide, Quit in every
+// language: "Quit TextEdit", "TextEdit beenden") is dropped too.
+fn prune_menu(tree: &mut V, app: &str) {
+    if let Some(items) = tree["children"].as_array_mut() {
+        if let Some(own) = items.iter_mut().find(|n| n["name"] == app) {
+            for menu in own["children"].as_array_mut().into_iter().flatten() {
+                if let Some(entries) = menu["children"].as_array_mut() {
+                    entries.retain(|e| !string(&e["name"]).contains(app));
+                }
+            }
+        }
+        items.retain(|n| {
+            let name = string(&n["name"]);
+            !(name == "Apple"
+                || string(&n["native_id"]["value"]) == "NSAlternateQuitMenuItem"
+                || [
+                    "Quit",
+                    "Log Out",
+                    "Shut Down",
+                    "Restart",
+                    "Force Quit",
+                    "Empty Trash",
+                    "Erase",
+                ]
+                .iter()
+                .any(|p| name.starts_with(p)))
+        });
+        for n in items {
+            prune_menu(n, app);
+        }
+    }
+}
+const SETTINGS_PANES: &[&str] = &[
+    "system settings",
+    "general",
+    "about",
+    "storage",
+    "wi-fi",
+    "bluetooth",
+    "network",
+    "appearance",
+    "displays",
+    "sound",
+    "focus",
+    "notifications",
+    "battery",
+    "wallpaper",
+    "screen saver",
+    "desktop & dock",
+    "control center",
+    "menu bar",
+    "keyboard",
+    "trackpad",
+    "mouse",
+    "date & time",
+    "language & region",
+    "spotlight",
+    "siri",
+    "apple intelligence & siri",
+    "printers & scanners",
+    "airdrop & handoff",
+];
 fn browser(app: &str) -> bool {
     matches!(
         app.to_lowercase().trim_end_matches(".exe"),
@@ -1537,6 +1729,45 @@ fn flatten_filtered(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn menu_hides_system_and_quit_items() {
+        let item = |n: &str, r: &str| json!({"name":n,"ref_id":r,"role":"menuitem"});
+        let mut tree = json!({"children":[
+            {"name":"Apple","children":[{"children":[item("Shut Down…","@s:e1")]}]},
+            {"name":"TextEdit","children":[{"children":[
+                item("Über TextEdit","@s:e2"), item("Einstellungen …","@s:e3"),
+                item("TextEdit beenden","@s:e4"),
+                {"name":"Beenden und alle Fenster schließen","ref_id":"@s:e5",
+                 "native_id":{"kind":"ax_identifier","value":"NSAlternateQuitMenuItem"}}]}]},
+            {"name":"File","children":[{"children":[{"name":"Move To…","ref_id":"@s:e6","children":[]}]}]}
+        ]});
+        prune_menu(&mut tree, "TextEdit");
+        let mut paths = HashMap::new();
+        menu_paths(&tree, &mut vec![], &mut paths);
+        let mut refs: Vec<_> = paths.keys().cloned().collect();
+        refs.sort();
+        assert_eq!(refs, ["@s:e3", "@s:e6"]);
+        assert_eq!(paths["@s:e6"], ["File", "Move To…"]);
+    }
+    #[test]
+    fn settings_everyday_panes_only() {
+        let w = |t: &str| json!({"app":"System Settings","title":t});
+        for t in ["Wi\u{2011}Fi", "General", "Appearance", "System Settings"] {
+            assert!(!protected(&w(t)), "{t}");
+        }
+        for t in [
+            "Privacy & Security",
+            "Device Control and Data Access",
+            "Accessibility",
+            "Users & Groups",
+            "Sharing",
+            "Login Items",
+            "",
+        ] {
+            assert!(protected(&w(t)), "{t}");
+        }
+        assert!(protected(&json!({"app":"SecurityAgent","title":""})));
+    }
     #[test]
     fn filter_before_cap_and_keep_sensitive_marker() {
         let mut nodes = vec![json!({"role":"text","name":"filler"}); 650];

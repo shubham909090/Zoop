@@ -184,7 +184,7 @@ fn parse_command(args: &[String]) -> Result<V> {
                 .map_or((&arg[2..], None), |(k, v)| (k, Some(v)));
             let allowed = match cmd.as_str() {
                 "windows" => "app title group",
-                "snapshot" => "app title interactive query role deep visual-fallback",
+                "snapshot" => "app title interactive query role deep menu visual-fallback",
                 _ => "verify expect interactive query role",
             };
             ensure!(
@@ -197,7 +197,7 @@ fn parse_command(args: &[String]) -> Result<V> {
                 r["savePhoto"] = json!(true);
                 continue;
             }
-            r[key] = if matches!(key, "group" | "interactive" | "verify" | "deep") {
+            r[key] = if matches!(key, "group" | "interactive" | "verify" | "deep" | "menu") {
                 ensure!(v.is_none());
                 json!(true)
             } else {

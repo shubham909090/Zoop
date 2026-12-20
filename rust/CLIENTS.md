@@ -1,4 +1,4 @@
-# Zoop clients for 0.7.0-dev.8
+# Zoop clients for 0.7.0-dev.9
 
 Use disposable profiles for these unsigned Lab builds. Keep the original Electron configuration. Give Lab its own profile. The native console client and SDK use the local desktop’s authenticated endpoint. Installing a client grants no access.
 
@@ -20,7 +20,7 @@ zoop --user-data-dir="/absolute/disposable/profile" session
 
 Give the desktop the same first argument when launching a test profile. All new clients accept an absolute PAIRKITE_PROFILE environment variable. The first native profile flag takes precedence. Otherwise discovery requires a single endpoint among Zoop, Zoop Lab, Pairkite and WindowHarbor under Application Support or roaming AppData. With multiple profiles, explicitly select one. Never share a live Electron data directory with Rust. A stopped or stale endpoint needs a desktop restart. Inspect state after any uncertain delivery. Inputs are never retried by discovery.
 
-The released Node client needs Node 22 or newer and an explicit PAIRKITE_PROFILE for Lab. To install just the Node desktop bridge and SDK offline, use an empty project and run `npm install --offline --omit=optional --ignore-scripts --no-audit --no-fund /absolute/path/pairkite-cli-0.7.0-dev.8.tgz`. Run the aliases under node_modules/.bin. Use `await require('@pairkite/cli').run('session')` in an async function. Native clients require no Node runtime. To use the Rust SDK, extract zoop-client-rust.tar.gz, add a path dependency on zoop-client and call `zoop_client::call(&zoop_client::discover()?, serde_json::json!({"kind":"session"})).await?` from a Tokio runtime with I/O and time enabled. Building the SDK offline needs the locked crates cached or vendored.
+The released Node client needs Node 22 or newer and an explicit PAIRKITE_PROFILE for Lab. To install just the Node desktop bridge and SDK offline, use an empty project and run `npm install --offline --omit=optional --ignore-scripts --no-audit --no-fund /absolute/path/pairkite-cli-0.7.0-dev.9.tgz`. Run the aliases under node_modules/.bin. Use `await require('@pairkite/cli').run('session')` in an async function. Native clients require no Node runtime. To use the Rust SDK, extract zoop-client-rust.tar.gz, add a path dependency on zoop-client and call `zoop_client::call(&zoop_client::discover()?, serde_json::json!({"kind":"session"})).await?` from a Tokio runtime with I/O and time enabled. Building the SDK offline needs the locked crates cached or vendored.
 
 ## Agent use
 

@@ -489,7 +489,8 @@ export class AgentWorkspace {
     const visual=optFlag(raw,'visualFallback');
     if(visual && raw.windowIds!==undefined)throw Error('Visual fallback needs one foreground window.');
     const filter = readFilter(raw);
-    const search = {...(filter.role?{role:filter.role}:{}),...(filter.interactive?{interactive:true}:{}),...(filter.query?{query:filter.query}:{}), ...(optFlag(raw,'deep')?{deep:true}:{})};
+    const search = {...(filter.role?{role:filter.role}:{}),...(filter.interactive?{interactive:true}:{}),...(filter.query?{query:filter.query}:{}), ...(optFlag(raw,'deep')?{deep:true}:{}), ...(optFlag(raw,'menu')?{menu:true}:{})};
+    if(visual && search.menu)throw Error('Visual fallback reads a window, not its menu bar.');
     const byName = raw.app !== undefined || raw.title !== undefined;
     const forms = [raw.windowId !== undefined, raw.windowIds !== undefined, byName].filter(Boolean).length;
     if (forms !== 1) throw new Error('Give exactly one of windowId, windowIds, or app/title.');
