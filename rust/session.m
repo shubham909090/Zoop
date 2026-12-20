@@ -77,6 +77,18 @@ int zoop_can_type(unsigned int pid, unsigned int wid) {
         for (int i = 0; i < 40 && win && CFGetTypeID((__bridge CFTypeRef)win)==AXUIElementGetTypeID() &&
              ![zoop_attr((__bridge AXUIElementRef)win,kAXRoleAttribute) isEqual:(id)kAXWindowRole]; i++)
             win = zoop_attr((__bridge AXUIElementRef)win,kAXParentAttribute);
+        // An inline editor (Finder's rename box) hangs off no window: use the window
+        // its own app reports as focused. The checks below still pin that window.
+        if ((!win || CFGetTypeID((__bridge CFTypeRef)win)!=AXUIElementGetTypeID()) && actual==(pid_t)pid) {
+            win = zoop_attr(elem,kAXTopLevelUIElementAttribute);
+            if (!win || CFGetTypeID((__bridge CFTypeRef)win)!=AXUIElementGetTypeID() ||
+                ![zoop_attr((__bridge AXUIElementRef)win,kAXRoleAttribute) isEqual:(id)kAXWindowRole]) {
+                AXUIElementRef app = AXUIElementCreateApplication(actual);
+                AXUIElementSetMessagingTimeout(app, 0.4);
+                win = zoop_attr(app,kAXFocusedWindowAttribute) ?: zoop_attr(app,kAXMainWindowAttribute);
+                CFRelease(app);
+            }
+        }
         if (!win || CFGetTypeID((__bridge CFTypeRef)win)!=AXUIElementGetTypeID())
             REFUSE("focused %s has no window (pid %s)", role.UTF8String, actual==(pid_t)pid ? "same" : "other");
         AXUIElementRef window = (__bridge AXUIElementRef)win;
