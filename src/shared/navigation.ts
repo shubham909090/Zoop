@@ -71,7 +71,7 @@ export function navigation(r: Record<string, unknown>): Navigation {
       if(r.force!==undefined)throw Error('Force is not supported.');
       const key = field('key').toLowerCase().replace(/(^|\+)enter$/, '$1return');
       if(key.endsWith('+q') && key.split('+').includes('cmd'))throw Error('For a requested Mac app quit use window quit <windowId> "<exact app name>". Never force quit.');
-      if (!/^(?:(?:ctrl|cmd|alt|shift|option)\+){0,3}(?:[a-z0-9]|f(?:[1-9]|1[0-2])|return|escape|tab|space|backspace|delete|up|down|left|right|home|end|pageup|pagedown)$/.test(key))
+      if (!/^(?:(?:ctrl|cmd|alt|shift|option)\+){0,3}(?:[a-z0-9\[\],./;'=`\\-]|f(?:[1-9]|1[0-2])|return|escape|tab|space|backspace|delete|up|down|left|right|home|end|pageup|pagedown)$/.test(key))
         throw new Error('Give a single shortcut such as ctrl+f, cmd+f or escape.');
       return { op: 'press', windowId: field('windowId'), key };
     }

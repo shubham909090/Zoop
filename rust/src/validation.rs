@@ -12,7 +12,7 @@ pub fn quit_shortcut(key: &str) -> bool {
 }
 pub fn valid_key(key: &str) -> bool {
     static KEY: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
-        Regex::new(r"^(?:(?:ctrl|cmd|alt|shift|option)\+){0,3}(?:[a-z0-9]|f(?:[1-9]|1[0-2])|return|escape|tab|space|backspace|delete|up|down|left|right|home|end|pageup|pagedown)$").unwrap()
+        Regex::new(r"^(?:(?:ctrl|cmd|alt|shift|option)\+){0,3}(?:[a-z0-9\[\],./;'=`\\-]|f(?:[1-9]|1[0-2])|return|escape|tab|space|backspace|delete|up|down|left|right|home|end|pageup|pagedown)$").unwrap()
     });
     !quit_shortcut(key) && KEY.is_match(key)
 }

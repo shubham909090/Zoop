@@ -1223,8 +1223,15 @@ impl Engine {
                     let why = system::keyboard_refusal();
                     // An open popover leaves nothing focused: Escape can only close it, and
                     // the backend sends a key to the app only while it owns the foreground.
-                    let closes_popup =
-                        popup && key.eq_ignore_ascii_case("escape") && why == "no focused element";
+                    // The popover is this app's unreadable window, in front or behind its
+                    // own focused document window.
+                    let surface = wins
+                        .iter()
+                        .any(|v| v["pid"] == owner.0 && v["accessible"] == false && !protected(v));
+                    let closes_popup = key.eq_ignore_ascii_case("escape")
+                        && why == "no focused element"
+                        && (front.is_empty() || surface)
+                        && front.iter().all(|v| v["pid"] == owner.0 && !protected(v));
                     if closes_popup {
                         self.check()?;
                         w.refs.clear();
@@ -1856,6 +1863,23 @@ fn flatten_filtered(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn punctuation_shortcuts_are_keys() {
+        for k in [
+            "cmd+[",
+            "cmd+]",
+            "cmd+,",
+            "cmd+shift+.",
+            "ctrl+-",
+            "cmd+=",
+            "cmd+`",
+        ] {
+            assert!(valid_key(k), "{k}");
+        }
+        for k in ["cmd+q", "cmd+[]", "cmd+ab", "cmd+\"\"", "cmd+<"] {
+            assert!(!valid_key(k), "{k}");
+        }
+    }
     #[test]
     fn menu_hides_system_and_quit_items() {
         let item = |n: &str, r: &str| json!({"name":n,"ref_id":r,"role":"menuitem"});
