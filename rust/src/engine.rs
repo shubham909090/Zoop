@@ -1169,7 +1169,16 @@ impl Engine {
                 }
                 self.check()?;
                 w.refs.clear();
-                self.desktop(&home, &["press", key, &selector], "").await?
+                // With a popover in front, naming the window makes the backend raise it,
+                // which closes the popover. Naming the app sends the key to its focus
+                // (verified above to sit in this window) and lets Escape close the popover.
+                let app_selector = format!("--app={}", owner.1);
+                let target = if popup && !focused(&wins, win) {
+                    &app_selector
+                } else {
+                    &selector
+                };
+                self.desktop(&home, &["press", key, target], "").await?
             }
             "control" => {
                 ensure!(
