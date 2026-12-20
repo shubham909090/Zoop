@@ -1165,6 +1165,18 @@ impl Engine {
                 .await??
                 {
                     let why = system::keyboard_refusal();
+                    // An open popover leaves nothing focused: Escape can only close it, and
+                    // the backend sends a key to the app only while it owns the foreground.
+                    let closes_popup =
+                        popup && key.eq_ignore_ascii_case("escape") && why == "no focused element";
+                    if closes_popup {
+                        self.check()?;
+                        w.refs.clear();
+                        let d = self
+                            .desktop(&home, &["press", key, &format!("--app={}", owner.1)], "")
+                            .await?;
+                        return Ok(input_result(&d, &id, ""));
+                    }
                     let why = if why.is_empty() {
                         String::new()
                     } else {
