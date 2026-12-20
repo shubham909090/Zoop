@@ -175,7 +175,10 @@ impl Engine {
                         view = current;
                         ensure!(view["complete"] == true, "Incomplete accessibility tree");
                     }
-                    Err(e) if e.to_string().contains("Window unavailable.") => {
+                    Err(e)
+                        if e.to_string().contains("Window unavailable.")
+                            || e.to_string().contains("WINDOW_NOT_FOUND") =>
+                    {
                         let inventory = self.one(&json!({"op":"windows"})).await?;
                         if inventory["windows"]
                             .as_array()
