@@ -350,7 +350,11 @@ pub async fn host(app: &App, r: &V, epoch: u64, engine: &engine::Engine) -> Resu
     } else {
         None
     };
-    state.lock().unwrap().share_local(app)?;
+    // Only a still photo starts sharing on its own; clips and recordings stay
+    // behind the owner's own Share screens and Allow recording choices.
+    if action == "photo" {
+        state.lock().unwrap().share_local(app)?;
+    }
     for _ in 0..40 {
         if state.lock().unwrap().capture.ready {
             break;

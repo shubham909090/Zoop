@@ -1204,7 +1204,8 @@ async fn dispatch(window: tauri::WebviewWindow, ch: &str, a: &V) -> Result<V> {
             c.sync_screen(app)?
         }
         "visual:stop" => {
-            if role == Role::Local && c.capture.ready {
+            // Also while sharing is still starting (armed, not yet ready).
+            if role == Role::Local && (c.capture.ready || !c.capture.layout.is_null()) {
                 c.s.screen_stopped = true;
             }
             c.recorder.finish(app, true);

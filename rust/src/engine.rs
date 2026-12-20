@@ -856,9 +856,18 @@ impl Engine {
             };
             let started = Instant::now();
             let mut retried = false;
+            let mut shallow = false;
             loop {
                 // Web pages nest deeply (a Trello card title sits ~40 levels down).
-                let mut args = vec!["snapshot", &selector, "--max-depth=60"];
+                let mut args = vec![
+                    "snapshot",
+                    &selector,
+                    if shallow {
+                        "--max-depth=30"
+                    } else {
+                        "--max-depth=60"
+                    },
+                ];
                 if menu {
                     args.push("--surface=menubar");
                 } else if popover {
@@ -869,8 +878,23 @@ impl Engine {
                 } else {
                     timeout
                 });
+                let too_large = |e: &anyhow::Error| {
+                    e.downcast_ref::<InputRefusal>()
+                        .is_some_and(|x| x.0["code"] == "TREE_TOO_LARGE")
+                };
                 let mut d = match self.desktop(&home, &args, "").await {
                     Ok(d) => d,
+                    // A whole read that is too large deep may still fit shallower,
+                    // as before. A search goes deep instead (below).
+                    Err(e)
+                        if !shallow
+                            && too_large(&e)
+                            && string(&r["query"]).is_empty()
+                            && string(&r["role"]).is_empty() =>
+                    {
+                        shallow = true;
+                        continue;
+                    }
                     Err(e)
                         if !menu
                             && !popover
