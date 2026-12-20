@@ -350,9 +350,20 @@ pub async fn host(app: &App, r: &V, epoch: u64, engine: &engine::Engine) -> Resu
     } else {
         None
     };
+    state.lock().unwrap().share_local(app)?;
+    for _ in 0..40 {
+        if state.lock().unwrap().capture.ready {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
     {
         let c = state.lock().unwrap();
-        ensure!(c.epoch == epoch && c.capture.ready, "Share screens first");
+        ensure!(c.epoch == epoch, "Session changed. Do not replay.");
+        ensure!(
+            c.capture.ready,
+            "Share screens is off. Ask the owner to turn it on in Zoop."
+        );
     }
     engine.check_photo(r)?;
     let windows = if matches!(action, "point" | "gesture" | "photo") {

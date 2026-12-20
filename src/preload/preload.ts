@@ -139,6 +139,7 @@ const api = {
     onTake:(fn:(r:any)=>void)=>on('visual:take',fn),
     onHold:(fn:(held:boolean)=>void)=>on('visual:hold',fn),
     onEnded:(fn:()=>void)=>on('visual:ended',fn),
+    onAuto:(fn:()=>void)=>on('visual:auto',fn),
     onRunning:(fn:(text:string)=>void)=>on('host:running',fn),
   },
   banner: {

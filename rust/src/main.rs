@@ -231,6 +231,8 @@ struct Session {
     collapsed: bool,
     /// An "Always allow" local session: no bar, no pause on owner input, no window.
     quiet: bool,
+    /// The owner turned Share screens off during this local session.
+    screen_stopped: bool,
     running: std::collections::BTreeMap<u64, &'static str>,
 }
 impl Session {
@@ -324,6 +326,25 @@ impl Core {
         next.fallback = self.s.fallback.clone();
         self.engine = Arc::new(next);
         emit(app, "reset", V::Null)
+    }
+    /// The owner's own agent: the Screen Recording permission is the consent, so
+    /// a photo needs no Share screens click each session, unless the owner turned
+    /// sharing off in this one. Ask the window to start sharing.
+    fn share_local(&mut self, app: &App) -> Result<()> {
+        if self.s.role != Role::Local
+            || self.capture.ready
+            || self.s.screen_stopped
+            || self.s.authorize(Role::Local, "visual").is_err()
+        {
+            return Ok(());
+        }
+        let missing = missing_permissions(true, true);
+        if !missing.is_empty() {
+            return Err(permission_error(&missing, true, true));
+        }
+        // The window starts sharing exactly as the owner's Share screens click does.
+        emit(app, "visual:auto", V::Null);
+        Ok(())
     }
     fn sync_screen(&mut self, app: &App) -> Result<()> {
         self.s.screen = json!(self.capture.state());
@@ -1183,6 +1204,9 @@ async fn dispatch(window: tauri::WebviewWindow, ch: &str, a: &V) -> Result<V> {
             c.sync_screen(app)?
         }
         "visual:stop" => {
+            if role == Role::Local && c.capture.ready {
+                c.s.screen_stopped = true;
+            }
             c.recorder.finish(app, true);
             c.capture.stop(app);
             if matches!(role, Role::Host | Role::Local) {

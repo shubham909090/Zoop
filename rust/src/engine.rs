@@ -857,7 +857,8 @@ impl Engine {
             let started = Instant::now();
             let mut retried = false;
             loop {
-                let mut args = vec!["snapshot", &selector, "--max-depth=30"];
+                // Web pages nest deeply (a Trello card title sits ~40 levels down).
+                let mut args = vec!["snapshot", &selector, "--max-depth=60"];
                 if menu {
                     args.push("--surface=menubar");
                 } else if popover {
@@ -1865,7 +1866,7 @@ fn flatten_filtered(
 ) -> bool {
     let query = filter.query;
     // A truncated subtree cannot prove absence of private controls.
-    if depth > 32 {
+    if depth > 62 {
         return true;
     }
     let role = clip(&n["role"]);
