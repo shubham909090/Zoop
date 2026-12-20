@@ -878,19 +878,37 @@ impl Engine {
                             "This window is too large to read whole. Search it instead: `snapshot {id} --query <words you expect in the text or control>`, optionally with `--role <link|button|textfield|statictext|...>`. Never copy the page with Cmd+A/Cmd+C or use AppleScript. (TREE_TOO_LARGE)"
                         );
                         let text = format!("--text={query}");
-                        let kind = format!("--role={role}");
-                        let mut find = vec!["find", &selector, "--limit=80", timeout];
-                        if !query.is_empty() {
-                            find.push(&text);
-                        }
-                        if !role.is_empty() {
-                            find.push(&kind);
-                        }
-                        let f = self.desktop(&home, &find, "").await?;
+                        let search = async |role: &str| {
+                            let kind = format!("--role={role}");
+                            let mut find = vec!["find", &selector, "--limit=80", timeout];
+                            if !query.is_empty() {
+                                find.push(&text);
+                            }
+                            if !role.is_empty() {
+                                find.push(&kind);
+                            }
+                            self.desktop(&home, &find, "").await
+                        };
+                        let mut note = "Search results from a very large window, not the whole window. Use only refs from this read.";
+                        let f = match search(role).await {
+                            // Unreadable link labels stop a page-wide text search;
+                            // plain page text can still be searched in full.
+                            Err(e)
+                                if role.is_empty()
+                                    && e.downcast_ref::<InputRefusal>().is_some_and(|x| {
+                                        x.0["details"]["kind"] == "locator_incomplete"
+                                    }) =>
+                            {
+                                note = "Very large window: only its plain text was searched (some labels could not be read). For a link, button or field, add --role link|button|textfield.";
+                                search("statictext").await?
+                            }
+                            other => other?,
+                        };
                         json!({
                             "snapshot_id": f["snapshot_id"],
                             "window": f.get("window").cloned().unwrap_or(json!({"id": id})),
                             "complete": false,
+                            "note": note,
                             "tree": {"role": "window", "children": f["matches"]},
                         })
                     }
@@ -1030,7 +1048,7 @@ impl Engine {
                     }
                 }
                 return Ok(
-                    json!({"ok":true,"batchVerify":true,"ownerInputRequired":owner_input,"contentMissing":thin,"readRetried":retried,"next":if owner_input{"Let the owner take control for private input. Do not capture or type credentials."}else if thin{"Check the exact window and refresh a scoped snapshot. Only use a fresh photo with approved screen sharing. Never guess a target."}else{"Use only refs from this snapshot."},"windowId":id,"snapshotId":sid,"title":win["title"],"app":win["app"],"complete":!thin&&d["complete"]==true&&controls.len()<600,"identityUnproven":d["identity_unproven"]==true,"controls":controls}),
+                    json!({"ok":true,"batchVerify":true,"ownerInputRequired":owner_input,"contentMissing":thin,"readRetried":retried,"next":if let Some(n)=d["note"].as_str().filter(|_| !owner_input && !thin){n}else if owner_input{"Let the owner take control for private input. Do not capture or type credentials."}else if thin{"Check the exact window and refresh a scoped snapshot. Only use a fresh photo with approved screen sharing. Never guess a target."}else{"Use only refs from this snapshot."},"windowId":id,"snapshotId":sid,"title":win["title"],"app":win["app"],"complete":!thin&&d["complete"]==true&&controls.len()<600,"identityUnproven":d["identity_unproven"]==true,"controls":controls}),
                 );
             }
         }
@@ -2135,7 +2153,9 @@ case "$1" in
 list-windows) echo '{"ok":true,"data":[{"id":"w-1","app_name":"Fixture","pid":987654,"state":{"is_focused":true}}]}' ;;
 snapshot) echo '{"ok":false,"error":{"code":"TREE_TOO_LARGE","message":"RefMap serialized to 1922057 bytes"}}' ;;
 find)
-  case "$*" in *--window-id=w-1*--text=Elevation*) ;; *) exit 1 ;; esac
+  case "$*" in *--window-id=w-1*--text=Elevation*--role=statictext*) ;;
+    *--text=Elevation*) echo '{"ok":false,"error":{"code":"TIMEOUT","details":{"kind":"locator_incomplete"}}}'; exit 0 ;;
+    *) exit 1 ;; esac
   echo '{"ok":true,"data":{"snapshot_id":"snapF","total_matches":1,"matches":[{"role":"statictext","name":"Elevation 8,848.86 m","ref_id":"@snapF:e7"}]}}' ;;
 *) exit 1 ;;
 esac
@@ -2148,6 +2168,7 @@ esac
         .await?;
     assert_eq!(found["controls"][0]["ref"], "@snapF:e7");
     assert_eq!(found["complete"], false);
+    assert!(string(&found["next"]).contains("plain text"));
     let whole = e.run(&json!({"op":"snapshot","windowId":"w-1"})).await;
     assert!(format!("{:#}", whole.unwrap_err()).contains("--query"));
     Ok(())
