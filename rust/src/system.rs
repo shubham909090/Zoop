@@ -206,11 +206,17 @@ fn pieces(text: &str) -> Vec<String> {
     out
 }
 /// Type one line into the keyboard focus of `pid` (just proven by
-/// keyboard_target), piece by piece. Before every piece the session must still
+/// keyboard_target), piece by piece. `ready` repeats those checks once focus
+/// is marked. Before every piece the session must still
 /// be ours (`go`) and focus must still be the element it started in, so a
 /// takeover or a click elsewhere stops the rest. Returns the characters typed
 /// and why it stopped early.
-pub fn type_text(pid: u32, text: &str, go: impl Fn() -> bool) -> (usize, Option<&'static str>) {
+pub fn type_text(
+    pid: u32,
+    text: &str,
+    ready: impl Fn() -> bool,
+    go: impl Fn() -> bool,
+) -> (usize, Option<&'static str>) {
     #[cfg(target_os = "macos")]
     let (same, post) = {
         unsafe extern "C" {
@@ -247,13 +253,17 @@ pub fn type_text(pid: u32, text: &str, go: impl Fn() -> bool) -> (usize, Option<
             windows::type_text,
         )
     };
+    // The checks run after the mark, so focus cannot move between them unseen.
+    if !ready() {
+        return (0, Some("keyboard focus moved"));
+    }
     let mut typed = 0;
     for p in pieces(text) {
-        if !go() {
-            return (typed, Some("the session changed"));
-        }
         if !same() {
             return (typed, Some("keyboard focus moved"));
+        }
+        if !go() {
+            return (typed, Some("the session changed"));
         }
         if !post(&p) {
             return (typed, Some("the system refused the keys"));

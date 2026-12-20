@@ -183,7 +183,9 @@ const char *zoop_focused_input(void) {
         NSMutableArray *labels = [NSMutableArray new];
         for (NSString *name in @[(id)kAXTitleAttribute,(id)kAXPlaceholderValueAttribute,(id)kAXIdentifierAttribute,(id)kAXDescriptionAttribute]) {
             id v = zoop_attr(elem,(__bridge CFStringRef)name);
-            if ([v isKindOfClass:NSString.class] && [v length]) [labels addObject:v];
+            // Cap each label, so one long label cannot push a private one out of the buffer.
+            if ([v isKindOfClass:NSString.class] && [v length])
+                [labels addObject:[v substringWithRange:[v rangeOfComposedCharacterSequencesForRange:NSMakeRange(0, MIN([v length], (NSUInteger)256))]]];
         }
         id title = zoop_attr(elem,kAXTitleUIElementAttribute);
         if (title && CFGetTypeID((__bridge CFTypeRef)title)==AXUIElementGetTypeID()) {

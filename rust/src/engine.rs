@@ -1296,18 +1296,24 @@ impl Engine {
                     let (t, total) = (t.to_owned(), t.chars().count());
                     let rx = self.cancel.subscribe();
                     let go = move || system::safe() && !*rx.borrow();
+                    let ready = move || {
+                        check(pid, wid)
+                            && system::focused_input()
+                                .is_some_and(|l| !l.lines().any(private_search))
+                    };
                     let (typed, why) =
-                        tokio::task::spawn_blocking(move || system::type_text(pid, &t, go)).await?;
+                        tokio::task::spawn_blocking(move || system::type_text(pid, &t, ready, go))
+                            .await?;
                     if let Some(why) = why {
                         ensure!(typed > 0, "Nothing typed: {why}. Inspect the field.");
-                        let mut r = input_result(
-                            &json!({"disposition":{"delivery":"delivery_uncertain"}}),
-                            &id,
-                            "",
+                        // Some text went in: not done, not safely retryable.
+                        let note = format!(
+                            "Typing stopped after {typed} of {total} characters: {why}. Read the field before typing more. Do not replay. (INTERRUPTED)"
                         );
-                        r["note"] = json!(format!(
-                            "Typing stopped after {typed} of {total} characters: {why}. Read the field before typing more. Do not replay."
-                        ));
+                        let mut r =
+                            input_result(&json!({"disposition":{"delivery":"unknown"}}), &id, "");
+                        r["ok"] = json!(false);
+                        r["error"] = json!({"code":"INTERRUPTED","message":note});
                         return Ok(r);
                     }
                     return Ok(input_result(
@@ -1490,7 +1496,11 @@ impl Engine {
                 "unknown" | "delivery_uncertain"
             ) && i + 1 < steps.len()
             {
-                return Err(failure(anyhow!("Uncertain delivery. Check state."), true));
+                let why = result["error"]["message"].as_str().unwrap_or_default();
+                return Err(failure(
+                    anyhow!("Uncertain delivery. Check state. {why}"),
+                    true,
+                ));
             }
             if s["op"] == "snapshot" && !wait.is_empty() {
                 for delay in [90, 240] {
