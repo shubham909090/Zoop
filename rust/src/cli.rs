@@ -195,7 +195,7 @@ fn parse_command(args: &[String]) -> Result<V> {
                 .map_or((&arg[2..], None), |(k, v)| (k, Some(v)));
             let allowed = match cmd.as_str() {
                 "windows" => "app title group",
-                "snapshot" => "app title interactive query role deep menu visual-fallback",
+                "snapshot" => "app title interactive query role deep menu popover visual-fallback",
                 _ => "verify expect interactive query role",
             };
             ensure!(
@@ -208,7 +208,10 @@ fn parse_command(args: &[String]) -> Result<V> {
                 r["savePhoto"] = json!(true);
                 continue;
             }
-            r[key] = if matches!(key, "group" | "interactive" | "verify" | "deep" | "menu") {
+            r[key] = if matches!(
+                key,
+                "group" | "interactive" | "verify" | "deep" | "menu" | "popover"
+            ) {
                 ensure!(v.is_none());
                 json!(true)
             } else {
@@ -655,6 +658,25 @@ async fn rpc(p: &V, m: V) -> V {
     };
     json!({"jsonrpc":"2.0","id":id,"result":result})
 }
+/// Agents parse stdout as JSON: a failure is one JSON document with a stable code.
+/// Structured errors (candidates, delivery state) pass through whole.
+pub fn error_json(e: &anyhow::Error) -> String {
+    let text = format!("{e:#}");
+    let message = text.split("\n\n").next().unwrap_or_default().trim();
+    let error = match serde_json::from_str::<V>(message) {
+        Ok(v) if v["code"].is_string() => v,
+        _ => {
+            let code = message
+                .strip_suffix(')')
+                .and_then(|m| m.rsplit_once('('))
+                .map(|(_, c)| c)
+                .filter(|c| c.len() > 2 && c.bytes().all(|b| b.is_ascii_uppercase() || b == b'_'))
+                .unwrap_or("FAILED");
+            json!({"code":code,"message":message})
+        }
+    };
+    serde_json::to_string_pretty(&json!({"ok":false,"error":error})).unwrap_or_default()
+}
 pub async fn run(args: &[String]) -> Result<()> {
     let p = protocol();
     if args.first().is_some_and(|v| {
@@ -732,7 +754,7 @@ pub async fn run(args: &[String]) -> Result<()> {
                     "{}",
                     json!({"version":VERSION,"running":false,"reason":e.to_string(),"next":"Open Zoop or select PAIRKITE_PROFILE."})
                 );
-                return Err(e);
+                std::process::exit(1)
             }
         },
         _ => {

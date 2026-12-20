@@ -49,36 +49,57 @@ static id zoop_attr(AXUIElementRef element, CFStringRef name) {
     if (AXUIElementCopyAttributeValue(element, name, &result) != kAXErrorSuccess) return nil;
     return CFBridgingRelease(result);
 }
+// Private but stable since 10.x; every window manager (yabai, AltTab, Hammerspoon) uses it.
+extern AXError _AXUIElementGetWindow(AXUIElementRef, CGWindowID *);
+// Why the last keyboard check refused, in plain words, so a refusal explains itself.
+static char zoop_refusal[200];
+const char *zoop_type_refusal(void) { return zoop_refusal; }
+#define REFUSE(...) do { snprintf(zoop_refusal, sizeof zoop_refusal, __VA_ARGS__); return 0; } while (0)
 int zoop_can_type(unsigned int pid, unsigned int wid) {
     @autoreleasepool {
-        if (!AXIsProcessTrusted() || !pid || !wid) return 0;
+        zoop_refusal[0] = 0;
+        if (!AXIsProcessTrusted() || !pid || !wid) REFUSE("no Accessibility access");
         AXUIElementRef sys = AXUIElementCreateSystemWide();
         AXUIElementSetMessagingTimeout(sys, 0.4);
         id focused = zoop_attr(sys,kAXFocusedUIElementAttribute);
         CFRelease(sys);
-        if (!focused || CFGetTypeID((__bridge CFTypeRef)focused)!=AXUIElementGetTypeID()) return 0;
+        if (!focused || CFGetTypeID((__bridge CFTypeRef)focused)!=AXUIElementGetTypeID()) REFUSE("no focused element");
         AXUIElementRef elem = (__bridge AXUIElementRef)focused;
         pid_t actual = 0;
-        if (AXUIElementGetPid(elem,&actual)!=kAXErrorSuccess || actual!=(pid_t)pid) return 0;
+        if (AXUIElementGetPid(elem,&actual)!=kAXErrorSuccess) REFUSE("focused element has no process");
         NSString *role = zoop_attr(elem,kAXRoleAttribute);
         NSString *sub = zoop_attr(elem,kAXSubroleAttribute);
-        if (!role || [sub isEqual:@"AXSecureTextField"] || [role isEqual:@"AXSecureTextField"]) return 0;
-        id win = zoop_attr(elem,kAXWindowAttribute);
-        if (!win || CFGetTypeID((__bridge CFTypeRef)win)!=AXUIElementGetTypeID()) return 0;
+        if (!role) REFUSE("focused element has no role");
+        if ([sub isEqual:@"AXSecureTextField"] || [role isEqual:@"AXSecureTextField"]) REFUSE("focus is in a password field");
+        // The focused element's real window. A sheet (Save panel) or popover may report
+        // itself, or nothing, as its window: climb parents to the AXWindow.
+        id win = zoop_attr(elem,kAXWindowAttribute) ?: focused;
+        for (int i = 0; i < 40 && win && CFGetTypeID((__bridge CFTypeRef)win)==AXUIElementGetTypeID() &&
+             ![zoop_attr((__bridge AXUIElementRef)win,kAXRoleAttribute) isEqual:(id)kAXWindowRole]; i++)
+            win = zoop_attr((__bridge AXUIElementRef)win,kAXParentAttribute);
+        if (!win || CFGetTypeID((__bridge CFTypeRef)win)!=AXUIElementGetTypeID())
+            REFUSE("focused %s has no window (pid %s)", role.UTF8String, actual==(pid_t)pid ? "same" : "other");
         AXUIElementRef window = (__bridge AXUIElementRef)win;
-        // Focus in the target's own sheet, popover or dialog (a Save panel, a chart
-        // picker) is still this app: Escape, Return and Cmd+Shift+G must reach it.
-        // A plain document window must be the exact target and on top.
-        BOOL plain = ![zoop_attr(window,kAXModalAttribute) boolValue] &&
-            [zoop_attr(window,kAXSubroleAttribute) isEqual:@"AXStandardWindow"];
+        pid_t owner = 0;
+        AXUIElementGetPid(window,&owner);
+        // Save and Open panels are drawn by a system service inside the app's window:
+        // what counts is the window the focus sits in.
+        if (owner!=(pid_t)pid) REFUSE("focus is in another app (%s)", actual==(pid_t)pid ? "same element pid" : "other element pid");
+        NSString *wsub = zoop_attr(window,kAXSubroleAttribute);
+        // Only an explicit dialog or panel of the same app may differ from the target.
+        BOOL dialog = [zoop_attr(window,kAXModalAttribute) boolValue] ||
+            [wsub isEqual:@"AXDialog"] || [wsub isEqual:@"AXSystemDialog"] || [wsub isEqual:@"AXFloatingWindow"];
+        CGWindowID own = 0;
+        if (!dialog && (_AXUIElementGetWindow(window,&own)!=kAXErrorSuccess || own!=wid))
+            REFUSE("focus is in window w-%u, not w-%u", own, wid);
+        if (NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier!=(pid_t)pid) REFUSE("the app is not in front");
         NSArray *rows = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly|kCGWindowListExcludeDesktopElements,kCGNullWindowID));
         for (NSDictionary *item in rows) {
             if ([item[(id)kCGWindowLayer] intValue]!=0) continue;
-            return (!plain || [item[(id)kCGWindowNumber] unsignedIntValue]==wid) &&
-                   [item[(id)kCGWindowOwnerPID] unsignedIntValue]==pid &&
-                   NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier==(pid_t)pid;
+            if ([item[(id)kCGWindowOwnerPID] unsignedIntValue]==pid) return 1;
+            REFUSE("another app's window (%s) is on top", [item[(id)kCGWindowOwnerName] UTF8String] ?: "unknown");
         }
-        return 0;
+        REFUSE("no window on screen");
     }
 }
 

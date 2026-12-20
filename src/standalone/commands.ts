@@ -158,6 +158,7 @@ async function local(raw?:string) {
   const site=raw===undefined?'':testSite(raw);
   const web=new WebLanes();
   const dir = folder('here');
+  terminal();
   await exclusive(dir, async () => {
     let binDir: string;
     try {
@@ -217,17 +218,20 @@ function hostApp() {
 async function macAccess(binary: string, extra: Record<string, string>) {
   if (process.platform !== 'darwin') return;
   const env = { ...process.env, ...extra };
+  // A broken install is not a missing permission: report it instead of sending the owner to Settings.
   const granted = () => {
-    try {
-      const out = JSON.parse(execFileSync(binary, ['status'], { env, encoding: 'utf8', timeout: 15000 })) as { data?: { permissions?: { accessibility?: unknown } } };
-      return out.data?.permissions?.accessibility === 'granted';
-    } catch { return false; }
+    let text: string;
+    try { text = execFileSync(binary, ['status'], { env, encoding: 'utf8', timeout: 5000 }); }
+    catch (e) { throw Error('The desktop engine could not run: ' + (e instanceof Error ? e.message : String(e)) + '. Reinstall the Zoop CLI.'); }
+    const state = (JSON.parse(text) as { data?: { permissions?: { accessibility?: unknown } } }).data?.permissions?.accessibility;
+    if (typeof state !== 'string') throw Error('The desktop engine did not report Accessibility. Reinstall the Zoop CLI.');
+    return state === 'granted';
   };
   if (granted()) return;
   const app = hostApp();
   const major = Number(execFileSync('/usr/bin/sw_vers', ['-productVersion'], { encoding: 'utf8' }).split('.')[0]);
   const page = major >= 27 ? 'Device Control and Data Access' : 'Accessibility';
-  try { execFileSync(binary, ['permissions', '--request'], { env, stdio: 'ignore', timeout: 15000 }); } catch { /* the page below still works */ }
+  try { execFileSync(binary, ['permissions', '--request'], { env, stdio: 'ignore', timeout: 5000 }); } catch { /* the page below still works */ }
   execFileSync('/usr/bin/open', ['x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility']);
   console.error(`macOS needs Accessibility for ${app} (zoop here works through it).
 I opened System Settings → Privacy & Security → ${page}. Turn on ${app} there. Waiting up to 2 minutes...

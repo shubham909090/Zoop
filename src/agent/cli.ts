@@ -53,6 +53,8 @@ export const CLI_USAGE = `Zoop agent CLI
         --deep for partial pages     allow extra time to identify controls
         --menu  (Mac) the app's menu bar (File, Edit, Insert...) instead of the
                 window; clicking a menu item brings that app to the front
+        --popover  (Mac) the popover this window opened (a chart or color
+                picker, a toolbar drop-down) when the window read misses it
         --visual-fallback: save an all-display photo if one foreground window lacks matching controls (Share screens required)
         snapshot filters: --interactive (only controls with refs)
                           --query TEXT  --role ROLE
@@ -74,10 +76,10 @@ export const CLI_USAGE = `Zoop agent CLI
 `;
 
 const VALUE_OPTIONS = new Set(['app', 'title', 'query', 'role', 'expect']);
-const FLAG_OPTIONS = new Set(['group', 'interactive', 'verify', 'deep','visual-fallback','menu']);
+const FLAG_OPTIONS = new Set(['group', 'interactive', 'verify', 'deep','visual-fallback','menu','popover']);
 const ALLOWED: Record<string, string[]> = {
   windows: ['app', 'title', 'group'],
-  snapshot: ['visual-fallback','app', 'title', 'deep', 'interactive', 'query', 'role', 'menu'],
+  snapshot: ['visual-fallback','app', 'title', 'deep', 'interactive', 'query', 'role', 'menu', 'popover'],
   click: ['verify', 'expect', 'interactive', 'query', 'role'],
   'set-value': ['verify', 'expect', 'interactive', 'query', 'role'],
 };

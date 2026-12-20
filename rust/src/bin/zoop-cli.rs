@@ -100,22 +100,7 @@ fn start() -> Result<()> {
 }
 fn main() {
     if let Err(e) = start() {
-        // Agents parse stdout as JSON: errors are JSON too, with a stable code.
-        let text = format!("{e:#}");
-        let message = text.split("\n\n").next().unwrap_or_default().trim();
-        let code = message
-            .strip_suffix(')')
-            .and_then(|m| m.rsplit_once('('))
-            .map(|(_, c)| c)
-            .filter(|c| c.len() > 2 && c.bytes().all(|b| b.is_ascii_uppercase() || b == b'_'))
-            .unwrap_or("FAILED");
-        println!(
-            "{}",
-            serde_json::to_string_pretty(
-                &serde_json::json!({"ok":false,"error":{"code":code,"message":message}})
-            )
-            .unwrap_or_default()
-        );
+        println!("{}", cli::error_json(&e));
         std::process::exit(1)
     }
 }

@@ -555,31 +555,12 @@ async fn agent(app: App, raw: &V) -> Result<V> {
         emit(&app, "host:device", c.s.grants.clone());
         let mut status = c.s.status(true);
         drop(c);
-        // First setup, or macOS dropped a grant after an update: ask for everything
-        // local control needs at once, instead of failing commands one by one.
-        let mut missing = vec![];
-        if !accessible() {
-            #[cfg(target_os = "macos")]
-            unsafe {
-                unsafe extern "C" {
-                    fn zoop_request_access();
-                }
-                zoop_request_access();
-            }
-            status["accessibility"] = json!(false);
-            missing.push("Accessibility");
-        }
-        #[cfg(target_os = "macos")]
-        if !capture::screen_access() {
-            request_screen()?;
-            status["screenRecording"] = json!(false);
-            missing.push("Screen Recording");
-        }
+        // First setup, or macOS dropped the grant after an update: ask for control now,
+        // through the same once-a-minute request. Screen Recording waits for a first photo.
+        let missing = missing_permissions(false, true);
         if !missing.is_empty() {
-            status["next"] = json!(format!(
-                "macOS is asking the owner to allow Zoop in {}. This is needed once. Wait until they confirm, then continue.",
-                missing.join(" and ")
-            ));
+            status["accessibility"] = json!(false);
+            status["next"] = json!(permission_error(&missing, true, true).to_string());
         }
         return Ok(status);
     }
@@ -587,20 +568,27 @@ async fn agent(app: App, raw: &V) -> Result<V> {
         let wait_ms = raw["waitMs"].as_u64().unwrap_or(0).min(120_000);
         let until = std::time::Instant::now() + std::time::Duration::from_millis(wait_ms);
         // Checking and waiting never open anything; only a blocked action does.
+        // Control needs Accessibility; Screen Recording only matters for photos.
         let mut missing = missing_permissions(true, false);
-        while !missing.is_empty() && std::time::Instant::now() < until {
+        while missing.contains(&"Accessibility") && std::time::Instant::now() < until {
             tokio::time::sleep(std::time::Duration::from_millis(700)).await;
             missing = missing_permissions(true, false);
         }
+        let ready = !missing.contains(&"Accessibility");
+        if !ready && wait_ms > 0 {
+            return Err(permission_error(&["Accessibility"], true, false));
+        }
         return Ok(json!({
-            "ok": missing.is_empty(),
+            "ok": ready,
             "app": APP_NAME,
-            "accessibility": !missing.contains(&"Accessibility"),
+            "accessibility": ready,
             "screenRecording": !missing.contains(&"Screen Recording"),
             "next": if missing.is_empty() {
                 "All set. Continue the task.".to_string()
+            } else if ready {
+                "Control works. Photos also need Screen Recording: ask the owner only when a photo is needed.".to_string()
             } else {
-                permission_error(&missing, true).to_string()
+                permission_error(&["Accessibility"], true, false).to_string()
             },
         }));
     }
@@ -893,7 +881,8 @@ async fn step(app: &App, ch: &str, a: &V) -> Result<V> {
         None
     };
     let started = std::time::Instant::now();
-    if remote.is_none() && op != "web" {
+    // Status, the browser lanes and approved shell work need no desktop control.
+    if remote.is_none() && !matches!(op, "web" | "status" | "terminal" | "shell") {
         let local = state.lock().unwrap().s.role == Role::Local;
         let missing = missing_permissions(op == "visual", true);
         if !missing.is_empty() {
@@ -902,7 +891,7 @@ async fn step(app: &App, ch: &str, a: &V) -> Result<V> {
                 c.s.running.remove(&id);
                 let _ = c.banner(app);
             }
-            return Err(permission_error(&missing, local));
+            return Err(permission_error(&missing, local, true));
         }
     }
     let v = if let Some(p) = remote {
@@ -1761,7 +1750,7 @@ fn settings_page(permission: &str) -> String {
     };
     format!("Privacy & Security → {page}")
 }
-fn permission_error(missing: &[&str], local: bool) -> anyhow::Error {
+fn permission_error(missing: &[&str], local: bool, opened: bool) -> anyhow::Error {
     let list = missing.join(" and ");
     if local {
         let restart = if missing.contains(&"Screen Recording") {
@@ -1771,11 +1760,16 @@ fn permission_error(missing: &[&str], local: bool) -> anyhow::Error {
         } else {
             String::new()
         };
+        let page = settings_page(missing[0]);
+        let place = if opened {
+            format!("I opened System Settings → {page}")
+        } else {
+            format!("It is in System Settings → {page}")
+        };
         anyhow!(
-            "{APP_NAME} needs {list} on this Mac. I opened System Settings → {}. Stop and ask the owner \
-             to turn on {APP_NAME} there (needed once).{restart} Then run `zoop local permissions --wait` and \
-             continue. Never work around this with AppleScript, screenshots or other tools. (PERMISSION_NEEDED)",
-            settings_page(missing[0])
+            "{APP_NAME} needs {list} on this Mac. {place}. Stop and ask the owner to turn on {APP_NAME} \
+             there (needed once).{restart} Then run `zoop local permissions --wait` and continue. Never work \
+             around this with AppleScript, screenshots or other tools. (PERMISSION_NEEDED)"
         )
     } else {
         anyhow!(
@@ -2052,7 +2046,11 @@ fn start() -> Result<()> {
 }
 fn main() {
     if let Err(e) = start() {
-        eprintln!("{e:#}");
+        if std::env::args().any(|a| a == "--cli") {
+            println!("{}", cli::error_json(&e));
+        } else {
+            eprintln!("{e:#}");
+        }
         std::process::exit(1)
     }
 }
@@ -2060,6 +2058,25 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn cli_errors_are_one_json_document() {
+        let v: V = serde_json::from_str(&cli::error_json(&anyhow!(
+            "Zoop Lab needs Accessibility. (PERMISSION_NEEDED)\n\nusage"
+        )))
+        .unwrap();
+        assert_eq!(v["error"]["code"], "PERMISSION_NEEDED");
+        assert!(!v["error"]["message"].as_str().unwrap().contains("usage"));
+        let v: V = serde_json::from_str(&cli::error_json(&anyhow!(
+            r#"{{"code":"NO_MATCHING_WINDOW","apps":["Notes"]}}"#
+        )))
+        .unwrap();
+        assert_eq!(v["error"]["apps"][0], "Notes");
+        let v: V = serde_json::from_str(&cli::error_json(&anyhow!("plain"))).unwrap();
+        assert_eq!(
+            (v["ok"].clone(), v["error"]["code"].clone()),
+            (json!(false), json!("FAILED"))
+        );
+    }
     #[test]
     fn peer_names() {
         assert_eq!(

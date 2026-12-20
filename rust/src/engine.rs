@@ -825,9 +825,11 @@ impl Engine {
             w.refs.clear();
             w.menu.clear();
             let menu = r["menu"] == true;
+            let popover = r["popover"] == true;
             ensure!(
-                !menu || (cfg!(target_os = "macos") && panel.is_none()),
-                "Menus are available for Mac app windows only"
+                !(menu || popover)
+                    || (cfg!(target_os = "macos") && panel.is_none() && !(menu && popover)),
+                "Menus and popovers are available for Mac app windows only, one at a time"
             );
             let timeout = if r["deep"] == true {
                 "--timeout-ms=12000"
@@ -840,6 +842,8 @@ impl Engine {
                 let mut args = vec!["snapshot", &selector, "--max-depth=30"];
                 if menu {
                     args.push("--surface=menubar");
+                } else if popover {
+                    args.push("--surface=popover");
                 }
                 args.push(if retried {
                     "--timeout-ms=1600"
@@ -856,7 +860,7 @@ impl Engine {
                         && sid
                             .bytes()
                             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
-                        && if menu {
+                        && if menu || popover {
                             d["app"] == owner.1 && d["identity_unproven"] != true
                         } else {
                             d["window"]["id"] == id
@@ -926,8 +930,8 @@ impl Engine {
                 {
                     let mut guard = self.fallback.lock().unwrap();
                     self.check()?;
-                    // A menu bar says nothing about the window's own content.
-                    if !menu {
+                    // A menu bar or popover is not the whole window: it cannot clear a block.
+                    if !menu && !popover {
                         guard.observe(&id, owner_input, complete);
                     }
                 }
@@ -1137,14 +1141,22 @@ impl Engine {
                 let check = self.keyboard;
                 #[cfg(not(test))]
                 let check = system::keyboard_target;
-                ensure!(
-                    tokio::time::timeout(
-                        Duration::from_secs(2),
-                        tokio::task::spawn_blocking(move || check(pid, wid))
+                if !tokio::time::timeout(
+                    Duration::from_secs(2),
+                    tokio::task::spawn_blocking(move || check(pid, wid)),
+                )
+                .await??
+                {
+                    let why = system::keyboard_refusal();
+                    let why = if why.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" ({why})")
+                    };
+                    bail!(
+                        "Keyboard focus or field safety unverified{why}. No key sent. Leave private entry and approvals to the owner."
                     )
-                    .await??,
-                    "Keyboard focus or field safety unverified. No key sent. Leave private entry and approvals to the owner."
-                );
+                }
                 self.check()?;
                 w.refs.clear();
                 self.desktop(&home, &["press", key, &selector], "").await?
