@@ -599,6 +599,12 @@ impl Engine {
                     Path::new("/System/Applications"),
                     Path::new("/System/Applications/Utilities"),
                     &home.join("Applications"),
+                    // Finder lives with the system's core services; nothing else there is opened.
+                    Path::new(if name == "Finder" {
+                        "/System/Library/CoreServices"
+                    } else {
+                        "/Applications"
+                    }),
                 ]
                 .iter()
                 .map(|d| d.join(format!("{name}.app")))
@@ -608,6 +614,7 @@ impl Engine {
                     (real.is_dir() && (!link || real.starts_with("/System/"))).then_some(real)
                 })
                 .collect();
+                paths.sort();
                 paths.dedup();
                 ensure!(
                     !paths.is_empty(),
