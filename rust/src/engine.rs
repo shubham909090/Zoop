@@ -861,7 +861,41 @@ impl Engine {
                 } else {
                     timeout
                 });
-                let mut d = self.desktop(&home, &args, "").await?;
+                let mut d = match self.desktop(&home, &args, "").await {
+                    Ok(d) => d,
+                    Err(e)
+                        if !menu
+                            && !popover
+                            && panel.is_none()
+                            && e.downcast_ref::<InputRefusal>()
+                                .is_some_and(|x| x.0["code"] == "TREE_TOO_LARGE") =>
+                    {
+                        // A huge page (a long web article) cannot be read whole.
+                        // Search it in place instead of building the full tree.
+                        let (query, role) = (string(&r["query"]), string(&r["role"]));
+                        ensure!(
+                            !query.is_empty() || !role.is_empty(),
+                            "This window is too large to read whole. Search it instead: `snapshot {id} --query <words you expect in the text or control>`, optionally with `--role <link|button|textfield|statictext|...>`. Never copy the page with Cmd+A/Cmd+C or use AppleScript. (TREE_TOO_LARGE)"
+                        );
+                        let text = format!("--text={query}");
+                        let kind = format!("--role={role}");
+                        let mut find = vec!["find", &selector, "--limit=80", timeout];
+                        if !query.is_empty() {
+                            find.push(&text);
+                        }
+                        if !role.is_empty() {
+                            find.push(&kind);
+                        }
+                        let f = self.desktop(&home, &find, "").await?;
+                        json!({
+                            "snapshot_id": f["snapshot_id"],
+                            "window": f.get("window").cloned().unwrap_or(json!({"id": id})),
+                            "complete": false,
+                            "tree": {"role": "window", "children": f["matches"]},
+                        })
+                    }
+                    Err(e) => return Err(e),
+                };
                 if menu {
                     prune_menu(&mut d["tree"], &owner.1);
                 }
@@ -2085,6 +2119,37 @@ async fn shell_backpressure() -> Result<()> {
     engine.revoke();
     ensure!(t.elapsed() < Duration::from_secs(2));
     ensure!(engine.check().is_err());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn huge_window_is_searched_not_read_whole() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir()?;
+    let script = root.path().join("desktop");
+    fs::write(
+        &script,
+        r#"#!/bin/sh
+case "$1" in
+list-windows) echo '{"ok":true,"data":[{"id":"w-1","app_name":"Fixture","pid":987654,"state":{"is_focused":true}}]}' ;;
+snapshot) echo '{"ok":false,"error":{"code":"TREE_TOO_LARGE","message":"RefMap serialized to 1922057 bytes"}}' ;;
+find)
+  case "$*" in *--window-id=w-1*--text=Elevation*) ;; *) exit 1 ;; esac
+  echo '{"ok":true,"data":{"snapshot_id":"snapF","total_matches":1,"matches":[{"role":"statictext","name":"Elevation 8,848.86 m","ref_id":"@snapF:e7"}]}}' ;;
+*) exit 1 ;;
+esac
+"#,
+    )?;
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o700))?;
+    let e = Engine::new(script);
+    let found = e
+        .run(&json!({"op":"snapshot","windowId":"w-1","query":"Elevation"}))
+        .await?;
+    assert_eq!(found["controls"][0]["ref"], "@snapF:e7");
+    assert_eq!(found["complete"], false);
+    let whole = e.run(&json!({"op":"snapshot","windowId":"w-1"})).await;
+    assert!(format!("{:#}", whole.unwrap_err()).contains("--query"));
     Ok(())
 }
 
