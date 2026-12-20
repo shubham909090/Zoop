@@ -2079,6 +2079,26 @@ mod tests {
             (v["error"]["code"].clone(), v["candidates"].is_object()),
             (json!("STALE_REF"), true)
         );
+        let v: V = serde_json::from_str(&cli::error_json(&anyhow!(
+            r#"{{"ok":false,"delivered":true,"completed":1,"error":{{"message":"Read failed (TREE_TOO_LARGE)"}}}}"#
+        )))
+        .unwrap();
+        assert_eq!(
+            (
+                v["error"]["code"].clone(),
+                v["completed"].clone(),
+                v["delivered"].clone()
+            ),
+            (json!("TREE_TOO_LARGE"), json!(1), json!(true))
+        );
+        let v: V = serde_json::from_str(&cli::error_json(&anyhow!(
+            r#"{{"ok":false,"step":2,"observed":"No match"}}"#
+        )))
+        .unwrap();
+        assert_eq!(
+            (v["error"]["code"].clone(), v["step"].clone()),
+            (json!("STOPPED"), json!(2))
+        );
         let v: V = serde_json::from_str(&cli::error_json(&anyhow!("plain"))).unwrap();
         assert_eq!(
             (v["ok"].clone(), v["error"]["code"].clone()),

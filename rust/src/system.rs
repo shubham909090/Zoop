@@ -192,6 +192,20 @@ pub fn poll(app: &App, c: &mut Core) {
 // Called on a blocking worker immediately before handing a shortcut to the
 // native backend. Absence of accessibility evidence always denies the key.
 /// Why the last keyboard check refused (Mac), for the error the agent reads.
+/// Labels of the focused text input (never its value), one per line.
+pub fn focused_input() -> String {
+    #[cfg(target_os = "macos")]
+    {
+        unsafe extern "C" {
+            fn zoop_focused_input() -> *const std::ffi::c_char;
+        }
+        unsafe { std::ffi::CStr::from_ptr(zoop_focused_input()) }
+            .to_string_lossy()
+            .into_owned()
+    }
+    #[cfg(not(target_os = "macos"))]
+    String::new()
+}
 pub fn keyboard_refusal() -> String {
     #[cfg(target_os = "macos")]
     {

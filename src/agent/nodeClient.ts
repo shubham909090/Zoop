@@ -165,7 +165,14 @@ export function errorJson(text: string) {
   try {
     const e = JSON.parse(message) as { code?: unknown; ok?: unknown; error?: { code?: unknown } } | null;
     if (e && typeof e === 'object' && typeof e.code === 'string') return { ok: false, error: e };
-    if (e && typeof e === 'object' && e.ok === false && typeof e.error?.code === 'string') return e;
+    if (e && typeof e === 'object' && e.ok === false) {
+      // Delivery state and completed steps pass through, always with a code.
+      if (typeof e.error?.code === 'string') return e;
+      const r = e as { error?: { message?: unknown }; observed?: unknown };
+      const text = typeof r.error?.message === 'string' ? r.error.message : typeof r.observed === 'string' ? r.observed : 'Stopped';
+      const code = /\(([A-Z][A-Z_]+)\)\s*$/.exec(text)?.[1] ?? 'STOPPED';
+      return { ...e, error: { code, message: text } };
+    }
   } catch { /* prose */ }
   const code = /\(([A-Z][A-Z_]+)\)\s*$/.exec(message)?.[1] ?? 'FAILED';
   return { ok: false, error: { code, message: message.trim() }, ...(rest.length ? { help: 'zoop help' } : {}) };

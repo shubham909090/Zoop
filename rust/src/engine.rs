@@ -412,6 +412,13 @@ impl Engine {
             "Menu item changed. Read the menu again (STALE_REF)"
         );
         let item = found[0].0.clone();
+        // A menu command (Paste, AutoFill, Emoji) acts on the focused field, which
+        // the menu read never sees: keep private entry with the owner.
+        let labels = tokio::task::spawn_blocking(system::focused_input).await?;
+        ensure!(
+            !labels.lines().any(private_search),
+            "A private field (password or code) has keyboard focus. Nothing clicked. Hand control to the owner. (OWNER_INPUT_REQUIRED)"
+        );
         self.check()?;
         self.desktop(home, &["click", &item, ref_timeout], "").await
     }
@@ -1048,7 +1055,7 @@ impl Engine {
                     }
                 }
                 return Ok(
-                    json!({"ok":true,"batchVerify":true,"ownerInputRequired":owner_input,"contentMissing":thin,"readRetried":retried,"next":if let Some(n)=d["note"].as_str().filter(|_| !owner_input && !thin){n}else if owner_input{"Let the owner take control for private input. Do not capture or type credentials."}else if thin{"Check the exact window and refresh a scoped snapshot. Only use a fresh photo with approved screen sharing. Never guess a target."}else{"Use only refs from this snapshot."},"windowId":id,"snapshotId":sid,"title":win["title"],"app":win["app"],"complete":!thin&&d["complete"]==true&&controls.len()<600,"identityUnproven":d["identity_unproven"]==true,"controls":controls}),
+                    json!({"ok":true,"batchVerify":true,"ownerInputRequired":owner_input,"contentMissing":thin,"readRetried":retried,"searched":d["note"].is_string(),"next":if let Some(n)=d["note"].as_str().filter(|_| !owner_input && !thin){n}else if owner_input{"Let the owner take control for private input. Do not capture or type credentials."}else if thin{"Check the exact window and refresh a scoped snapshot. Only use a fresh photo with approved screen sharing. Never guess a target."}else{"Use only refs from this snapshot."},"windowId":id,"snapshotId":sid,"title":win["title"],"app":win["app"],"complete":!thin&&d["complete"]==true&&controls.len()<600,"identityUnproven":d["identity_unproven"]==true,"controls":controls}),
                 );
             }
         }
@@ -1228,9 +1235,17 @@ impl Engine {
                     let surface = wins
                         .iter()
                         .any(|v| v["pid"] == owner.0 && v["accessible"] == false && !protected(v));
+                    // Escape by app reaches whichever surface the app has open, so the
+                    // popover must belong to this window: the focused one, or the app's
+                    // only readable window.
+                    let readable = wins
+                        .iter()
+                        .filter(|v| v["pid"] == owner.0 && v["accessible"] != false)
+                        .count();
                     let closes_popup = key.eq_ignore_ascii_case("escape")
                         && why == "no focused element"
-                        && (front.is_empty() || surface)
+                        && surface
+                        && (focused(&wins, win) || readable == 1)
                         && front.iter().all(|v| v["pid"] == owner.0 && !protected(v));
                     if closes_popup {
                         self.check()?;

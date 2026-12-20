@@ -660,23 +660,34 @@ async fn rpc(p: &V, m: V) -> V {
 }
 /// Agents parse stdout as JSON: a failure is one JSON document with a stable code.
 /// Structured errors (candidates, delivery state) pass through whole.
+fn trailing_code(message: &str) -> Option<&str> {
+    message
+        .trim_end()
+        .strip_suffix(')')
+        .and_then(|m| m.rsplit_once('('))
+        .map(|(_, c)| c)
+        .filter(|c| c.len() > 2 && c.bytes().all(|b| b.is_ascii_uppercase() || b == b'_'))
+}
 pub fn error_json(e: &anyhow::Error) -> String {
     let text = format!("{e:#}");
     let message = text.split("\n\n").next().unwrap_or_default().trim();
     let error = match serde_json::from_str::<V>(message) {
-        Ok(v) if v["ok"] == false && v["error"]["code"].is_string() => {
+        // Structured failures (delivery state, completed steps) pass through
+        // whole, always with a code agents can branch on.
+        Ok(mut v) if v["ok"] == false => {
+            if !v["error"]["code"].is_string() {
+                let text = v["error"]["message"]
+                    .as_str()
+                    .or(v["observed"].as_str())
+                    .unwrap_or("Stopped")
+                    .to_string();
+                let code = trailing_code(&text).unwrap_or("STOPPED").to_string();
+                v["error"] = json!({"code":code,"message":text});
+            }
             return serde_json::to_string_pretty(&v).unwrap_or_default();
         }
         Ok(v) if v["code"].is_string() => v,
-        _ => {
-            let code = message
-                .strip_suffix(')')
-                .and_then(|m| m.rsplit_once('('))
-                .map(|(_, c)| c)
-                .filter(|c| c.len() > 2 && c.bytes().all(|b| b.is_ascii_uppercase() || b == b'_'))
-                .unwrap_or("FAILED");
-            json!({"code":code,"message":message})
-        }
+        _ => json!({"code":trailing_code(message).unwrap_or("FAILED"),"message":message}),
     };
     serde_json::to_string_pretty(&json!({"ok":false,"error":error})).unwrap_or_default()
 }

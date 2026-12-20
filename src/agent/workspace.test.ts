@@ -458,6 +458,9 @@ test('one foreground snapshot uses a photo only when requested and needed, respe
     assert.match((result as any).visualUnavailable,/take control/);
   }
   assert.equal(photos,0);
+  const huge=fakeHost({snapshot:()=>({ok:true,searched:true,contentMissing:true,controls:[]})});
+  assert.match((await ws.run(fallback,huge.send,photo) as any).visualUnavailable,/too large/);
+  assert.equal(photos,0);
   assert.equal((await ws.run(fallback,send,photo) as any).mode,'visual');
   assert.equal(photos,1);
   const wrong=await ws.run(fallback,send,()=>photo('w-2')) as any;

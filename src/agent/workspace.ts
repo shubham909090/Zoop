@@ -566,6 +566,8 @@ export class AgentWorkspace {
       read={ok:false,note:'The browser did not expose its page controls.'};
     }
     if (!visual || !photo || typeof windowId!=='string' || !isObj(read))return read;
+    // A search of a very large window never saw its other fields: a photo could show private input.
+    if(read.searched===true)return {...read,visualUnavailable:'This window is too large to check for private fields, so no photo. Search with other words or a role.'};
     if(read.ownerInputRequired===true || privateSearch(filter.query) || privateSearch(filter.role)){
       if(read.ok===false)throw refusal('OWNER_INPUT_REQUIRED',ownerHint,{windowId,ownerInputRequired:true});
       return {...read,ownerInputRequired:true,visualUnavailable:ownerHint,next:ownerHint};

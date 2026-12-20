@@ -103,6 +103,41 @@ int zoop_can_type(unsigned int pid, unsigned int wid) {
     }
 }
 
+// The labels of the focused text input, never its value; empty when focus is
+// not in a text input. A password field reports "password".
+static char zoop_labels[600];
+const char *zoop_focused_input(void) {
+    @autoreleasepool {
+        zoop_labels[0] = 0;
+        if (!AXIsProcessTrusted()) return zoop_labels;
+        AXUIElementRef sys = AXUIElementCreateSystemWide();
+        AXUIElementSetMessagingTimeout(sys, 0.4);
+        id focused = zoop_attr(sys,kAXFocusedUIElementAttribute);
+        CFRelease(sys);
+        if (!focused || CFGetTypeID((__bridge CFTypeRef)focused)!=AXUIElementGetTypeID()) return zoop_labels;
+        AXUIElementRef elem = (__bridge AXUIElementRef)focused;
+        NSString *role = zoop_attr(elem,kAXRoleAttribute);
+        NSString *sub = zoop_attr(elem,kAXSubroleAttribute);
+        if ([sub isEqual:@"AXSecureTextField"] || [role isEqual:@"AXSecureTextField"]) {
+            snprintf(zoop_labels, sizeof zoop_labels, "password");
+            return zoop_labels;
+        }
+        if (![@[@"AXTextField",@"AXTextArea",@"AXComboBox"] containsObject:role ?: @""]) return zoop_labels;
+        NSMutableArray *labels = [NSMutableArray new];
+        for (NSString *name in @[(id)kAXTitleAttribute,(id)kAXDescriptionAttribute,(id)kAXPlaceholderValueAttribute,(id)kAXIdentifierAttribute]) {
+            id v = zoop_attr(elem,(__bridge CFStringRef)name);
+            if ([v isKindOfClass:NSString.class] && [v length]) [labels addObject:v];
+        }
+        id title = zoop_attr(elem,kAXTitleUIElementAttribute);
+        if (title && CFGetTypeID((__bridge CFTypeRef)title)==AXUIElementGetTypeID()) {
+            id v = zoop_attr((__bridge AXUIElementRef)title,kAXValueAttribute) ?: zoop_attr((__bridge AXUIElementRef)title,kAXTitleAttribute);
+            if ([v isKindOfClass:NSString.class] && [v length]) [labels addObject:v];
+        }
+        snprintf(zoop_labels, sizeof zoop_labels, "%s", [[labels componentsJoinedByString:@"\n"] UTF8String] ?: "");
+        return zoop_labels;
+    }
+}
+
 // Main-thread only. No WebView, input handling or activation.
 void zoop_overlay(int active, int refresh) {
     static NSMutableArray<NSPanel *> *panels;

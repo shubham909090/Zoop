@@ -210,7 +210,10 @@ impl Engine {
                 json!({"ok":false,"step":completed+1,"completed":completed,"expected":expected,"observed":e.to_string().chars().take(300).collect::<String>(),"snapshot":compact(view),"snapshotBeforeAction":acting,"next":"Inspect state. Do not replay this flow."}),
             );
         }
-        let initial = before.remove(string(&view["windowId"])).unwrap_or_default();
+        // A menu-only flow never read the document first: no baseline to compare.
+        let initial = before.remove(string(&view["windowId"]));
+        let baseline = initial.is_some();
+        let initial = initial.unwrap_or_default();
         let old = labels(&initial);
         let changed = view["controls"]
             .as_array()
@@ -230,7 +233,7 @@ impl Engine {
             .collect::<Vec<_>>();
         let current = labels(&view);
         Ok(
-            json!({"ok":true,"completed":completed,"hostMs":start.elapsed().as_millis(),"delta":{"changed":changed,"added":current.difference(&old).take(12).collect::<Vec<_>>(),"removed":old.difference(&current).take(12).collect::<Vec<_>>(),"windowClosed":view.is_null()},"snapshot":compact(view)}),
+            json!({"ok":true,"completed":completed,"hostMs":start.elapsed().as_millis(),"delta":if baseline {json!({"changed":changed,"added":current.difference(&old).take(12).collect::<Vec<_>>(),"removed":old.difference(&current).take(12).collect::<Vec<_>>(),"windowClosed":view.is_null()})} else {json!({"windowClosed":view.is_null()})},"snapshot":compact(view)}),
         )
     }
 }

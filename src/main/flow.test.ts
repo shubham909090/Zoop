@@ -83,6 +83,7 @@ test('preflight, scope and ambiguity stop before delivery', async () => {
   await assert.rejects(flow(first, { op: 'terminal', command: 'ignored' }));
   await assert.rejects(flow(...Array(13).fill(first)));
   await assert.rejects(flow({ ...first, timeoutMs: 5000 }));
+  await assert.rejects(flow({ ...first, menu: true }), /menu steps/);
   for (const expect of [{ value: 'dirty' }, { app: 'Other' }, { title: 'Other' }]) {
     const r = await flow({ ...first, expect });
     assert.equal(r.step, 1);

@@ -29,6 +29,9 @@ export async function runFlow(
   stale: () => boolean,
   onTimeout: () => void,
 ) {
+  // This host reads only document windows: a menu step would click a same-named document control.
+  if (flow.steps.some((s) => s.menu))
+    throw Error('This Zoop host cannot run menu steps. Read the menu with snapshot --menu and click its ref. (UNSUPPORTED)');
   const start = performance.now(),
     end = start + 15000;
   const before = new Map<string, View>();
