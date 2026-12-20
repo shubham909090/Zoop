@@ -192,20 +192,72 @@ pub fn poll(app: &App, c: &mut Core) {
 // Called on a blocking worker immediately before handing a shortcut to the
 // native backend. Absence of accessibility evidence always denies the key.
 /// Why the last keyboard check refused (Mac), for the error the agent reads.
-/// Type text into the keyboard focus of `pid` (just proven by keyboard_target).
-pub fn type_text(pid: u32, text: &str) -> bool {
+/// Short pieces of one line (at most 16 UTF-16 units each).
+fn pieces(text: &str) -> Vec<String> {
+    let mut out = vec![String::new()];
+    for c in text.chars() {
+        let last = out.last_mut().expect("non-empty");
+        if last.encode_utf16().count() + c.len_utf16() > 16 {
+            out.push(String::new());
+        }
+        out.last_mut().expect("non-empty").push(c);
+    }
+    out.retain(|p| !p.is_empty());
+    out
+}
+/// Type one line into the keyboard focus of `pid` (just proven by
+/// keyboard_target), piece by piece. Before every piece the session must still
+/// be ours (`go`) and focus must still be the element it started in, so a
+/// takeover or a click elsewhere stops the rest. Returns the characters typed
+/// and why it stopped early.
+pub fn type_text(pid: u32, text: &str, go: impl Fn() -> bool) -> (usize, Option<&'static str>) {
     #[cfg(target_os = "macos")]
-    {
+    let (same, post) = {
         unsafe extern "C" {
             fn zoop_type_text(pid: u32, text: *const std::ffi::c_char) -> i32;
+            fn zoop_focus_mark() -> *const std::ffi::c_void;
+            fn zoop_focus_same(mark: *const std::ffi::c_void) -> i32;
+            fn zoop_focus_release(mark: *const std::ffi::c_void);
         }
-        std::ffi::CString::new(text).is_ok_and(|t| unsafe { zoop_type_text(pid, t.as_ptr()) } == 1)
-    }
+        struct Mark(*const std::ffi::c_void);
+        impl Drop for Mark {
+            fn drop(&mut self) {
+                unsafe { zoop_focus_release(self.0) }
+            }
+        }
+        let mark = Mark(unsafe { zoop_focus_mark() });
+        (
+            move || unsafe { zoop_focus_same(mark.0) } == 1,
+            move |p: &str| {
+                std::ffi::CString::new(p)
+                    .is_ok_and(|t| unsafe { zoop_type_text(pid, t.as_ptr()) } == 1)
+            },
+        )
+    };
     #[cfg(windows)]
-    {
+    let (same, post) = {
         let _ = pid;
-        unlocked() && windows::type_text(text)
+        let focus = windows::Focus::new();
+        (
+            move || unlocked() && focus.as_ref().is_some_and(|f| f.same()),
+            windows::type_text,
+        )
+    };
+    let mut typed = 0;
+    for p in pieces(text) {
+        if !go() {
+            return (typed, Some("the session changed"));
+        }
+        if !same() {
+            return (typed, Some("keyboard focus moved"));
+        }
+        if !post(&p) {
+            return (typed, Some("the system refused the keys"));
+        }
+        typed += p.chars().count();
+        std::thread::sleep(std::time::Duration::from_millis(8));
     }
+    (typed, None)
 }
 /// Labels of the focused text input (never its value), one per line; None when
 /// the keyboard focus is not a text input (a file list, a button).
@@ -281,4 +333,17 @@ pub async fn project(app: &App) -> Result<Option<PathBuf>> {
         let _ = tx.send(result);
     })?;
     rx.await?
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn typing_goes_in_short_pieces() {
+        let p = super::pieces("ab界😀cdefghijklmnopq");
+        assert!(p.iter().all(|x| x.encode_utf16().count() <= 16));
+        assert_eq!(p.concat(), "ab界😀cdefghijklmnopq");
+        let marks = format!("e{}", "\u{301}".repeat(64));
+        assert_eq!(super::pieces(&marks).concat(), marks);
+        assert!(super::pieces("").is_empty());
+    }
 }

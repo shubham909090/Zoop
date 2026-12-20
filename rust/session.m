@@ -115,36 +115,54 @@ int zoop_can_type(unsigned int pid, unsigned int wid) {
     }
 }
 
-// Type text into the keyboard focus of one process, as Unicode keyboard events
-// (no key codes, so any layout and any character). The caller has just proven
-// where that focus is. Returns 0 if an event could not be made.
+// Post one short piece of text (at most 20 UTF-16 units) to the keyboard focus
+// of one process as a Unicode keyboard event: no key codes, so any layout and
+// any character. The caller checks focus before every piece. 0 on failure.
 int zoop_type_text(unsigned int pid, const char *utf8) {
     @autoreleasepool {
         NSString *text = [NSString stringWithUTF8String:utf8 ?: ""];
-        if (!text || !pid || !AXIsProcessTrusted()) return 0;
-        NSUInteger at = 0, n = text.length;
-        while (at < n) {
-            NSRange r = [text rangeOfComposedCharacterSequencesForRange:NSMakeRange(at, MIN((NSUInteger)16, n - at))];
-            unichar buf[64];
-            NSUInteger len = MIN(r.length, (NSUInteger)64);
-            [text getCharacters:buf range:NSMakeRange(r.location, len)];
-            for (int down = 1; down >= 0; down--) {
-                CGEventRef e = CGEventCreateKeyboardEvent(NULL, 0, down);
-                if (!e) return 0;
-                CGEventKeyboardSetUnicodeString(e, len, buf);
-                CGEventPostToPid((pid_t)pid, e);
-                CFRelease(e);
-            }
-            at = r.location + len;
-            usleep(8000);
+        if (!text || !text.length || text.length > 20 || !pid || !AXIsProcessTrusted()) return 0;
+        unichar buf[20];
+        [text getCharacters:buf range:NSMakeRange(0, text.length)];
+        for (int down = 1; down >= 0; down--) {
+            CGEventRef e = CGEventCreateKeyboardEvent(NULL, 0, down);
+            if (!e) return 0;
+            CGEventKeyboardSetUnicodeString(e, text.length, buf);
+            CGEventPostToPid((pid_t)pid, e);
+            CFRelease(e);
         }
         return 1;
     }
 }
 
+// The focused element, retained (NULL if none), so typing can stop the moment
+// focus moves elsewhere. Release with zoop_focus_release.
+const void *zoop_focus_mark(void) {
+    @autoreleasepool {
+        if (!AXIsProcessTrusted()) return NULL;
+        AXUIElementRef sys = AXUIElementCreateSystemWide();
+        AXUIElementSetMessagingTimeout(sys, 0.4);
+        id focused = zoop_attr(sys,kAXFocusedUIElementAttribute);
+        CFRelease(sys);
+        if (!focused || CFGetTypeID((__bridge CFTypeRef)focused)!=AXUIElementGetTypeID()) return NULL;
+        return CFBridgingRetain(focused);
+    }
+}
+int zoop_focus_same(const void *mark) {
+    @autoreleasepool {
+        if (!mark) return 0;
+        AXUIElementRef sys = AXUIElementCreateSystemWide();
+        AXUIElementSetMessagingTimeout(sys, 0.4);
+        id focused = zoop_attr(sys,kAXFocusedUIElementAttribute);
+        CFRelease(sys);
+        return focused && CFEqual((__bridge CFTypeRef)focused, (CFTypeRef)mark);
+    }
+}
+void zoop_focus_release(const void *mark) { if (mark) CFRelease((CFTypeRef)mark); }
+
 // The labels of the focused text input, never its value (possibly empty); NULL
 // when focus is not in a text input. A password field reports "password".
-static char zoop_labels[600];
+static char zoop_labels[4096];
 const char *zoop_focused_input(void) {
     @autoreleasepool {
         zoop_labels[0] = 0;
@@ -163,7 +181,7 @@ const char *zoop_focused_input(void) {
         }
         if (![@[@"AXTextField",@"AXTextArea",@"AXComboBox"] containsObject:role ?: @""]) return NULL;
         NSMutableArray *labels = [NSMutableArray new];
-        for (NSString *name in @[(id)kAXTitleAttribute,(id)kAXDescriptionAttribute,(id)kAXPlaceholderValueAttribute,(id)kAXIdentifierAttribute]) {
+        for (NSString *name in @[(id)kAXTitleAttribute,(id)kAXPlaceholderValueAttribute,(id)kAXIdentifierAttribute,(id)kAXDescriptionAttribute]) {
             id v = zoop_attr(elem,(__bridge CFStringRef)name);
             if ([v isKindOfClass:NSString.class] && [v length]) [labels addObject:v];
         }

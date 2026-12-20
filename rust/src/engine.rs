@@ -129,7 +129,7 @@ impl PhotoGuard {
 }
 fn private_search(value: &str) -> bool {
     static SECRET: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
-        Regex::new(r"(?i)\b(pass(word|phrase|code)s?|verification[ _-]?code|security[ _-]?code|one[ _-]?time[ _-]?(code|password)|(2fa|mfa|auth(entication)?)[ _-]?code|otp|pin|\d+[ -]?digits?[ _-]?codes?|(?:six|four|eight)[ -]?digits?|(?:sms|text|email|login|sign[ _-]?in|confirmation|access|recovery|backup|two[ _-]?factor|2[ _-]?step)[ _-]?codes?|two[ _-]?factor|cvv|cvc|card[ _-]?number|(?:api|access|auth|secret)[ _-]?(?:key|token)s?|secret)\b|^(code|(ax)?(protected|secure[ _-]?text([ _-]?field)?|password([ _-]?(field|text|box))?))$").unwrap()
+        Regex::new(r"(?i)\b(pass(word|phrase|code)s?|verification[ _-]?code|security[ _-]?code|one[ _-]?time[ _-]?(code|password)|(2fa|mfa|auth(entication)?)[ _-]?code|otp|pin|\d+[ -]?digits?[ _-]?codes?|(?:six|four|eight)[ -]?digits?|(?:sms|text|email|login|sign[ _-]?in|confirmation|access|recovery|backup|two[ _-]?factor|2[ _-]?step)[ _-]?codes?|two[ _-]?factor|cvv|cvc|card[ _-]?number|(?:api|access|auth|secret)[ _-]?(?:key|token)s?|secret)\b|^((?:(?:enter|type|your|the)\s+)*code\s*[:*]?|(ax)?(protected|secure[ _-]?text([ _-]?field)?|password([ _-]?(field|text|box))?))$").unwrap()
     });
     SECRET.is_match(value.trim())
 }
@@ -1293,11 +1293,23 @@ impl Engine {
                 if let Some(t) = text {
                     self.check()?;
                     w.refs.clear();
-                    let t = t.to_owned();
-                    ensure!(
-                        tokio::task::spawn_blocking(move || system::type_text(pid, &t)).await?,
-                        "Typing failed before any text was sent. Inspect the field."
-                    );
+                    let (t, total) = (t.to_owned(), t.chars().count());
+                    let rx = self.cancel.subscribe();
+                    let go = move || system::safe() && !*rx.borrow();
+                    let (typed, why) =
+                        tokio::task::spawn_blocking(move || system::type_text(pid, &t, go)).await?;
+                    if let Some(why) = why {
+                        ensure!(typed > 0, "Nothing typed: {why}. Inspect the field.");
+                        let mut r = input_result(
+                            &json!({"disposition":{"delivery":"delivery_uncertain"}}),
+                            &id,
+                            "",
+                        );
+                        r["note"] = json!(format!(
+                            "Typing stopped after {typed} of {total} characters: {why}. Read the field before typing more. Do not replay."
+                        ));
+                        return Ok(r);
+                    }
                     return Ok(input_result(
                         &json!({"disposition":{"delivery":"delivered_unverified"}}),
                         &id,
@@ -2050,6 +2062,8 @@ mod tests {
             "Two-factor",
             "CVV",
             "API key",
+            "Enter code",
+            "Code:",
         ] {
             assert!(private_search(q));
         }

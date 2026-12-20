@@ -193,11 +193,53 @@ pub fn type_text(text: &str) -> bool {
         .encode_utf16()
         .flat_map(|u| [key(u, false), key(u, true)])
         .collect();
-    inputs.chunks(32).all(|chunk| {
-        let sent = unsafe { SendInput(chunk, std::mem::size_of::<INPUT>() as i32) };
-        std::thread::sleep(std::time::Duration::from_millis(8));
-        sent as usize == chunk.len()
-    })
+    let sent = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
+    sent as usize == inputs.len()
+}
+
+struct Apartment;
+impl Drop for Apartment {
+    fn drop(&mut self) {
+        unsafe { ::windows::Win32::System::Com::CoUninitialize() }
+    }
+}
+/// The element that had keyboard focus when typing began.
+pub struct Focus {
+    ui: ::windows::Win32::UI::Accessibility::IUIAutomation,
+    start: ::windows::Win32::UI::Accessibility::IUIAutomationElement,
+    _com: Apartment,
+}
+impl Focus {
+    pub fn new() -> Option<Self> {
+        use ::windows::Win32::System::Com::{
+            CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
+        };
+        unsafe {
+            CoInitializeEx(None, COINIT_MULTITHREADED).ok().ok()?;
+            let com = Apartment;
+            let ui: ::windows::Win32::UI::Accessibility::IUIAutomation = CoCreateInstance(
+                &::windows::Win32::UI::Accessibility::CUIAutomation,
+                None,
+                CLSCTX_INPROC_SERVER,
+            )
+            .ok()?;
+            let start = ui.GetFocusedElement().ok()?;
+            Some(Focus {
+                ui,
+                start,
+                _com: com,
+            })
+        }
+    }
+    /// Focus is still on the starting element (any app switch or click elsewhere fails).
+    pub fn same(&self) -> bool {
+        unsafe {
+            self.ui
+                .GetFocusedElement()
+                .and_then(|now| self.ui.CompareElements(&self.start, &now))
+                .is_ok_and(|b| b.as_bool())
+        }
+    }
 }
 
 /// Name and automation id of the focused text input (never its value); None
@@ -205,15 +247,8 @@ pub fn type_text(text: &str) -> bool {
 pub fn focused_input() -> Result<Option<String>> {
     use ::windows::Win32::System::Com::{
         CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
-        CoUninitialize,
     };
     use ::windows::Win32::UI::Accessibility::{CUIAutomation, IUIAutomation};
-    struct Apartment;
-    impl Drop for Apartment {
-        fn drop(&mut self) {
-            unsafe { CoUninitialize() }
-        }
-    }
     unsafe {
         CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
         let _com = Apartment;
@@ -238,7 +273,6 @@ pub fn keyboard_target(pid: u32, wid: usize) -> Result<bool> {
     use ::windows::Win32::{
         System::Com::{
             CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
-            CoUninitialize,
         },
         UI::{
             Accessibility::{CUIAutomation, IUIAutomation},
@@ -247,12 +281,6 @@ pub fn keyboard_target(pid: u32, wid: usize) -> Result<bool> {
             },
         },
     };
-    struct Apartment;
-    impl Drop for Apartment {
-        fn drop(&mut self) {
-            unsafe { CoUninitialize() }
-        }
-    }
     unsafe {
         CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
         let _com = Apartment;
