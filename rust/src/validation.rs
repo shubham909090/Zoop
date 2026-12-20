@@ -124,6 +124,8 @@ pub fn flow_steps(r: &V) -> Result<&Vec<V>> {
                     "value" => op == "setValue" && string(v).encode_utf16().count() <= 4096,
                     "timeoutMs" => v.as_u64().is_some_and(|n| n <= 3000),
                     "gone" => op == "waitFor" && v.is_boolean(),
+                    // Mac app menus: the item is found by name in the menu bar.
+                    "menu" => op == "click" && locator && v.is_boolean(),
                     "expect" =>
                         v.as_object()
                             .is_some_and(|o| o.iter().all(|(k, x)| match k.as_str() {

@@ -11,6 +11,7 @@ export type FlowStep = {
   value?: string;
   key?: string;
   gone?: boolean;
+  menu?: boolean;
   timeoutMs?: number;
   expect?: { app?: string; title?: string; value?: string };
 };
@@ -48,6 +49,9 @@ export function parseFlow(steps: unknown): Flow {
           break;
         case 'gone':
           if (s.op !== 'waitFor' || typeof v !== 'boolean') return bad();
+          break;
+        case 'menu':
+          if (s.op !== 'click' || typeof v !== 'boolean' || !(s.name || s.text)) return bad();
           break;
         case 'timeoutMs':
           if (typeof v !== 'number' || !Number.isInteger(v) || v < 0 || v > 3000) return bad();

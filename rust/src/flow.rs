@@ -64,8 +64,10 @@ fn locate(s: &V, v: &V) -> Result<Option<V>> {
     Ok(result.cloned())
 }
 impl Engine {
-    async fn flow_read(&self, id: &V) -> Result<V> {
-        let v = self.one(&json!({"op":"snapshot","windowId":id})).await?;
+    async fn flow_read(&self, id: &V, menu: bool) -> Result<V> {
+        let v = self
+            .one(&json!({"op":"snapshot","windowId":id,"menu":menu}))
+            .await?;
         let guard = self.fallback.lock().unwrap();
         ensure!(
             v["windowId"] == *id
@@ -119,10 +121,13 @@ impl Engine {
                     } else if window_only && s["gone"] == true {
                         Some(V::Null)
                     } else {
-                        view = self.flow_read(&id).await?;
-                        before
-                            .entry(string(&id).to_owned())
-                            .or_insert_with(|| view.clone());
+                        let menu = s["menu"] == true;
+                        view = self.flow_read(&id, menu).await?;
+                        if !menu {
+                            before
+                                .entry(string(&id).to_owned())
+                                .or_insert_with(|| view.clone());
+                        }
                         locate(s, &view)?
                     };
                     if target.is_some() != (s["gone"] == true) {
@@ -165,7 +170,7 @@ impl Engine {
             if steps.last().unwrap()["op"] != "waitFor" {
                 let id = view["windowId"].clone();
                 view = V::Null;
-                match self.flow_read(&id).await {
+                match self.flow_read(&id, false).await {
                     Ok(current) => {
                         view = current;
                         ensure!(view["complete"] == true, "Incomplete accessibility tree");
@@ -237,4 +242,14 @@ fn refuses_ambiguity_and_checks_value() {
     v["controls"] = json!([{"name":"Open","value":"different"}]);
     assert!(locate(&s, &v).is_err());
     assert!(crate::validation::flow_steps(&json!({"steps":[s,{"op":"terminal"}]})).is_err());
+    let menu = |step: V| crate::validation::flow_steps(&json!({ "steps": [step] })).is_ok();
+    assert!(menu(
+        json!({"op":"click","windowId":"w-1","name":"Delete Note","menu":true})
+    ));
+    assert!(!menu(
+        json!({"op":"press","windowId":"w-1","key":"escape","menu":true})
+    ));
+    assert!(!menu(
+        json!({"op":"click","windowId":"w-1","name":"Delete Note","menu":"yes"})
+    ));
 }
