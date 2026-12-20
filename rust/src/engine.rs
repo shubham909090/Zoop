@@ -129,7 +129,7 @@ impl PhotoGuard {
 }
 fn private_search(value: &str) -> bool {
     static SECRET: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
-        Regex::new(r"(?i)\b(pass(word|phrase|code)s?|verification[ _-]?code|security[ _-]?code|one[ _-]?time[ _-]?(code|password)|(2fa|mfa|auth(entication)?)[ _-]?code|otp|pin)\b|^(code|(ax)?(protected|secure[ _-]?text([ _-]?field)?|password([ _-]?(field|text|box))?))$").unwrap()
+        Regex::new(r"(?i)\b(pass(word|phrase|code)s?|verification[ _-]?code|security[ _-]?code|one[ _-]?time[ _-]?(code|password)|(2fa|mfa|auth(entication)?)[ _-]?code|otp|pin|\d+[ -]?digits?[ _-]?codes?|(?:six|four|eight)[ -]?digits?|(?:sms|text|email|login|sign[ _-]?in|confirmation|access|recovery|backup|two[ _-]?factor|2[ _-]?step)[ _-]?codes?|two[ _-]?factor|cvv|cvc|card[ _-]?number|(?:api|access|auth|secret)[ _-]?(?:key|token)s?|secret)\b|^(code|(ax)?(protected|secure[ _-]?text([ _-]?field)?|password([ _-]?(field|text|box))?))$").unwrap()
     });
     SECRET.is_match(value.trim())
 }
@@ -1178,19 +1178,29 @@ impl Engine {
                 bail!("Window state unconfirmed. Do not replay.")
             }
             "press" => {
+                // `text` types into the keyboard focus; `key` sends one shortcut.
+                // Both need the same proof of where the focus is.
+                let text = r["text"].as_str();
                 let key = string(&r["key"]);
-                ensure!(valid_key(key), "Unsupported shortcut");
+                ensure!(
+                    match text {
+                        Some(t) => crate::validation::valid_text(t) && key.is_empty(),
+                        None => valid_key(key),
+                    },
+                    "Unsupported shortcut"
+                );
                 ensure!(!owner.1.is_empty() && win["minimized"] != true);
                 // A popover or panel of this app in front (no document window focused, or
                 // only its own unreadable surface): focusing the document would close it.
                 // The native check below still requires the focus to sit in this exact
                 // window or the app's dialog, with the app in front.
                 let front: Vec<_> = wins.iter().filter(|w| w["focused"] == true).collect();
-                let popup = match front.as_slice() {
-                    [] => true,
-                    [w] => w["pid"] == owner.0 && w["accessible"] == false && !protected(w),
-                    _ => false,
-                };
+                let popup = text.is_none()
+                    && match front.as_slice() {
+                        [] => true,
+                        [w] => w["pid"] == owner.0 && w["accessible"] == false && !protected(w),
+                        _ => false,
+                    };
                 if !focused(&wins, win) && !popup {
                     let mut foreground = wins.iter().filter(|w| w["focused"] == true);
                     ensure!(
@@ -1263,6 +1273,30 @@ impl Engine {
                         "Keyboard focus or field safety unverified{why}. No key sent. Leave private entry and approvals to the owner."
                     )
                 }
+                // A private field (code, card, key) keeps text, digits, paste and Return
+                // with the owner; only Escape and Tab may move away from it.
+                let leaves = text.is_none() && matches!(key, "escape" | "tab" | "shift+tab");
+                if !leaves {
+                    let labels = tokio::task::spawn_blocking(system::focused_input).await?;
+                    ensure!(
+                        !labels.lines().any(private_search),
+                        "A private field (password or code) has keyboard focus. Nothing sent. Hand control to the owner. (OWNER_INPUT_REQUIRED)"
+                    );
+                }
+                if let Some(t) = text {
+                    self.check()?;
+                    w.refs.clear();
+                    let t = t.to_owned();
+                    ensure!(
+                        tokio::task::spawn_blocking(move || system::type_text(pid, &t)).await?,
+                        "Typing failed before any text was sent. Inspect the field."
+                    );
+                    return Ok(input_result(
+                        &json!({"disposition":{"delivery":"delivered_unverified"}}),
+                        &id,
+                        "",
+                    ));
+                }
                 self.check()?;
                 w.refs.clear();
                 // With a popover in front, naming the window makes the backend raise it,
@@ -1312,60 +1346,12 @@ impl Engine {
             "setValue" => {
                 let text = r["text"].as_str().context("Invalid text")?;
                 ensure!(text.len() <= 131072 && !text.contains('\0'));
-                if r["type"] != true {
-                    self.desktop(
-                        &home,
-                        &["set-value", reference, "--stdin", ref_timeout],
-                        text,
-                    )
-                    .await?
-                } else {
-                    // Typing goes to the keyboard focus (rename boxes, fields that ignore a
-                    // written value), so it needs the same proof as a key press: this app in
-                    // front, focus in this exact window, no password or private field.
-                    ensure!(
-                        !protected(win),
-                        "Protected prompt. Hand control to the owner."
-                    );
-                    let pid = u32::try_from(owner.0)?;
-                    let wid = id
-                        .strip_prefix("w-")
-                        .context("Invalid window")?
-                        .parse::<usize>()?;
-                    #[cfg(test)]
-                    let check = self.keyboard;
-                    #[cfg(not(test))]
-                    let check = system::keyboard_target;
-                    let ready = tokio::time::timeout(
-                        Duration::from_secs(2),
-                        tokio::task::spawn_blocking(move || check(pid, wid)),
-                    )
-                    .await??;
-                    if !ready {
-                        let why = system::keyboard_refusal();
-                        bail!(
-                            "Typing needs {} in front with the field focused{}. Bring the window forward (window focus), click the field, then type again. No text sent.",
-                            owner.1,
-                            if why.is_empty() {
-                                String::new()
-                            } else {
-                                format!(" ({why})")
-                            }
-                        )
-                    }
-                    let labels = tokio::task::spawn_blocking(system::focused_input).await?;
-                    ensure!(
-                        !labels.lines().any(private_search),
-                        "A private field (password or code) has keyboard focus. No text sent. Hand control to the owner. (OWNER_INPUT_REQUIRED)"
-                    );
-                    self.check()?;
-                    self.desktop(
-                        &home,
-                        &["type", reference, "--stdin", "--headed", ref_timeout],
-                        text,
-                    )
-                    .await?
-                }
+                self.desktop(
+                    &home,
+                    &["set-value", reference, "--stdin", ref_timeout],
+                    text,
+                )
+                .await?
             }
             "scroll" => {
                 let dir = string(&r["direction"]);
@@ -2052,10 +2038,23 @@ mod tests {
             "code",
             "AXSecureTextField",
             "mfa code",
+            "Enter 6-digit code",
+            "SMS code",
+            "Two-factor",
+            "CVV",
+            "API key",
         ] {
             assert!(private_search(q));
         }
-        assert!(!private_search("Code editor"));
+        for q in [
+            "Code editor",
+            "Postal code",
+            "Promo code",
+            "Country code",
+            "Keynote",
+        ] {
+            assert!(!private_search(q), "{q}");
+        }
         for i in 1..=128 {
             e.fallback
                 .lock()

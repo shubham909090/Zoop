@@ -299,9 +299,9 @@ export class HostSession {
             next:'Read budget expired. Inspect the final snapshot. Do not replay.'}};
         }
         const group:string[]=[];
-        if (step.op==='press' && isTabNavigation(step.key)) {
+        if (step.op==='press' && 'key' in step && isTabNavigation(step.key)) {
           for (const next of request.steps.slice(index)) {
-            if (next.op!=='press' || next.windowId!==step.windowId || !isTabNavigation(next.key)) break;
+            if (next.op!=='press' || !('key' in next) || next.windowId!==step.windowId || !isTabNavigation(next.key)) break;
             group.push(next.key);
           }
         }

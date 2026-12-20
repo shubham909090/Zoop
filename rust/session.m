@@ -115,6 +115,33 @@ int zoop_can_type(unsigned int pid, unsigned int wid) {
     }
 }
 
+// Type text into the keyboard focus of one process, as Unicode keyboard events
+// (no key codes, so any layout and any character). The caller has just proven
+// where that focus is. Returns 0 if an event could not be made.
+int zoop_type_text(unsigned int pid, const char *utf8) {
+    @autoreleasepool {
+        NSString *text = [NSString stringWithUTF8String:utf8 ?: ""];
+        if (!text || !pid || !AXIsProcessTrusted()) return 0;
+        NSUInteger at = 0, n = text.length;
+        while (at < n) {
+            NSRange r = [text rangeOfComposedCharacterSequencesForRange:NSMakeRange(at, MIN((NSUInteger)16, n - at))];
+            unichar buf[64];
+            NSUInteger len = MIN(r.length, (NSUInteger)64);
+            [text getCharacters:buf range:NSMakeRange(r.location, len)];
+            for (int down = 1; down >= 0; down--) {
+                CGEventRef e = CGEventCreateKeyboardEvent(NULL, 0, down);
+                if (!e) return 0;
+                CGEventKeyboardSetUnicodeString(e, len, buf);
+                CGEventPostToPid((pid_t)pid, e);
+                CFRelease(e);
+            }
+            at = r.location + len;
+            usleep(8000);
+        }
+        return 1;
+    }
+}
+
 // The labels of the focused text input, never its value; empty when focus is
 // not in a text input. A password field reports "password".
 static char zoop_labels[600];

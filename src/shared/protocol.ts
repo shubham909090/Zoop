@@ -20,7 +20,7 @@ type SingleRequest = WebRequest | Navigation | ShellRequest | VisualRequest
   | { op: 'windows' }
   | { op: 'snapshot'; windowId: string; query?:string; deep?:boolean; role?:string; interactive?:boolean; menu?:boolean; popover?:boolean }
   | { op: 'click'; ref: string }
-  | { op: 'setValue'; ref: string; text: string; type?: boolean }
+  | { op: 'setValue'; ref: string; text: string }
   | { op: 'terminal'; command: string };
 
 const batchOps = ['window','press','click','control','rightClick','scroll','setValue','snapshot','windows'] as const;
@@ -106,7 +106,7 @@ export function parseEngineRequest(input: unknown): EngineRequest {
     case 'click':
       return { op: 'click', ref: str(r.ref, 'ref', LIMITS.id) };
     case 'setValue':
-      return { op: 'setValue', ref: str(r.ref, 'ref', LIMITS.id), text: str(r.text, 'text', LIMITS.text, true), ...(r.type===true?{type:true}:{}) };
+      return { op: 'setValue', ref: str(r.ref, 'ref', LIMITS.id), text: str(r.text, 'text', LIMITS.text, true) };
     case 'terminal':
       return { op: 'terminal', command: str(r.command, 'command', LIMITS.command) };
     default:

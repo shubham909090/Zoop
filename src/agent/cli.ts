@@ -34,6 +34,7 @@ export const CLI_USAGE = `Zoop agent CLI
   --cli batch click REF wait-for w-1 "Ready"   repeat reads only, never actions
   --cli batch '<JSON array>' [--wait-for TEXT]   same queue, optional final snapshot
   --cli press <windowId> <combo>    send a shortcut to one app instance
+  --cli type <windowId> <text>      type into the focused field (rename boxes, fields set-value can't fill)
   --cli scroll <ref> <direction> [amount]   up/down/left/right, 1–30
   --cli control toggle|check|uncheck|expand|collapse|select REF [OPTION]   native control\n  --cli right-click <ref>           open a control's context menu
   --cli guide                       how to use Pairkite safely (markdown; offline)
@@ -60,7 +61,7 @@ export const CLI_USAGE = `Zoop agent CLI
                           --query TEXT  --role ROLE
   --cli click [--verify] [--expect TEXT] <ref>
                                     press an element                   (interact)
-  --cli set-value [--verify] [--expect TEXT] [--type] <ref> <text>
+  --cli set-value [--verify] [--expect TEXT] <ref> <text>
                                     set an element's text              (interact)
         --verify: act once, then return a fresh snapshot of its window
         (snapshot filters apply); --expect TEXT also reports verified
@@ -76,12 +77,12 @@ export const CLI_USAGE = `Zoop agent CLI
 `;
 
 const VALUE_OPTIONS = new Set(['app', 'title', 'query', 'role', 'expect']);
-const FLAG_OPTIONS = new Set(['group', 'interactive', 'verify', 'deep','visual-fallback','menu','popover','type']);
+const FLAG_OPTIONS = new Set(['group', 'interactive', 'verify', 'deep','visual-fallback','menu','popover']);
 const ALLOWED: Record<string, string[]> = {
   windows: ['app', 'title', 'group'],
   snapshot: ['visual-fallback','app', 'title', 'deep', 'interactive', 'query', 'role', 'menu', 'popover'],
   click: ['verify', 'expect', 'interactive', 'query', 'role'],
-  'set-value': ['verify', 'expect', 'interactive', 'query', 'role', 'type'],
+  'set-value': ['verify', 'expect', 'interactive', 'query', 'role'],
 };
 
 /** Splits options from positionals. With `leadingOnly`, options end at the first positional (text stays verbatim). */
@@ -130,6 +131,7 @@ function shortBatch(args: string[]): LocalRequest {
       case 'focus': case 'restore': case 'minimize':
         steps.push({op:'window', action:op, windowId:take()}); break;
       case 'press': steps.push({op, windowId:take(), key:take()}); break;
+      case 'type': steps.push({op:'press', windowId:take(), text:take()}); break;
       case 'control': {
         const action=take(),ref=take();
         steps.push({op,action,ref,...(action==='select'?{option:take()}:{})});
@@ -269,6 +271,9 @@ function parseCommand(args:string[]):CliCommand {
       if(rest[1].toLowerCase().endsWith('+q') && rest[1].toLowerCase().split('+').includes('cmd'))
         throw Error('Use window quit with the exact app name. Never force.');
       return {kind:'engine',request:{op:'press',windowId:rest[0],key:rest[1]}};
+    case 'type':
+      need(2);
+      return {kind:'engine',request:parseEngineRequest({op:'press',windowId:rest[0],text:rest.slice(1).join(' ')})};
     case 'control': {
       if(rest.length!==(rest[0]==='select'?3:2))throw Error('Use control ACTION REF [OPTION]');
       return {kind:'engine',request:parseEngineRequest({op:'control',action:rest[0],ref:rest[1],option:rest[2]})};

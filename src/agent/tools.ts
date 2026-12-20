@@ -117,11 +117,11 @@ export const TOOLS: ToolSpec[] = [
       'pass verify/expect as for remote_click. Never use it to type into a terminal app when "terminal" is not granted.',
     inputSchema: {
       type: 'object',
-      properties: { ref: s('Element ref from remote_snapshot'), text: s('New text value'), type: b('Type the text at the caret like a keyboard instead of replacing the value (rename boxes, fields that ignore a written value)'), ...VERIFY },
+      properties: { ref: s('Element ref from remote_snapshot'), text: s('New text value'), ...VERIFY },
       required: ['ref', 'text'],
       additionalProperties: false,
     },
-    toRequest: (a) => pick('setValue', a, ['ref', 'text', 'type', 'verify', 'expect', 'interactive', 'query', 'role']),
+    toRequest: (a) => pick('setValue', a, ['ref', 'text', 'verify', 'expect', 'interactive', 'query', 'role']),
   },
   {
     name: 'remote_terminal',
@@ -150,9 +150,9 @@ export const TOOLS: ToolSpec[] = [
     toRequest: a => pick('surface', a, ['surface']),
   },
   {
-    name: 'remote_press', description: 'Send one shortcut to the app owning an explicit window. Needs interact. Multiple windows in that process are refused. Snapshot again before repeating.',
-    inputSchema: {type:'object', properties:{windowId:s('ID from remote_windows'),key:s('ctrl+f, cmd+f, escape or return')},required:['windowId','key'],additionalProperties:false},
-    toRequest: a => pick('press', a, ['windowId','key']),
+    name: 'remote_press', description: 'Send one shortcut (key), or type one line of text into the focused field (text), in the app owning an explicit window. Needs interact. Multiple windows in that process are refused. Snapshot again before repeating.',
+    inputSchema: {type:'object', properties:{windowId:s('ID from remote_windows'),key:s('ctrl+f, cmd+f, escape or return'),text:s('Text to type into the focused field (rename boxes, fields set-value cannot fill). Return and tab are separate keys.')},required:['windowId'],additionalProperties:false},
+    toRequest: a => pick('press', a, ['windowId','key','text']),
   },
   {
     name: 'remote_scroll', description: 'Scroll a control from the latest snapshot. Needs interact. Defaults to three units.',

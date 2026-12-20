@@ -192,6 +192,21 @@ pub fn poll(app: &App, c: &mut Core) {
 // Called on a blocking worker immediately before handing a shortcut to the
 // native backend. Absence of accessibility evidence always denies the key.
 /// Why the last keyboard check refused (Mac), for the error the agent reads.
+/// Type text into the keyboard focus of `pid` (just proven by keyboard_target).
+pub fn type_text(pid: u32, text: &str) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        unsafe extern "C" {
+            fn zoop_type_text(pid: u32, text: *const std::ffi::c_char) -> i32;
+        }
+        std::ffi::CString::new(text).is_ok_and(|t| unsafe { zoop_type_text(pid, t.as_ptr()) } == 1)
+    }
+    #[cfg(windows)]
+    {
+        let _ = pid;
+        unlocked() && windows::type_text(text)
+    }
+}
 /// Labels of the focused text input (never its value), one per line.
 pub fn focused_input() -> String {
     #[cfg(target_os = "macos")]
@@ -203,8 +218,11 @@ pub fn focused_input() -> String {
             .to_string_lossy()
             .into_owned()
     }
-    #[cfg(not(target_os = "macos"))]
-    String::new()
+    #[cfg(windows)]
+    {
+        // Unreadable focus counts as private: fail closed.
+        windows::focused_input().unwrap_or_else(|_| "password".into())
+    }
 }
 pub fn keyboard_refusal() -> String {
     #[cfg(target_os = "macos")]

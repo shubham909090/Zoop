@@ -16,6 +16,14 @@ pub fn valid_key(key: &str) -> bool {
     });
     !quit_shortcut(key) && KEY.is_match(key)
 }
+/// Text typed into the keyboard focus: one printable line, bounded. Return and
+/// Tab stay explicit key presses so typing never submits by surprise.
+pub fn valid_text(t: &str) -> bool {
+    !t.is_empty()
+        && t.encode_utf16().count() <= 2000
+        && !t.chars().any(char::is_control)
+        && !HIDDEN.is_match(t)
+}
 pub fn valid_control(v: &V) -> bool {
     match string(&v["action"]) {
         "select" => v["option"].as_str().is_some_and(|s| {
@@ -61,7 +69,12 @@ pub fn validate_batch(r: &V) -> Result<&Vec<V>> {
                         && matches!(string(&s["direction"]), "up" | "down" | "left" | "right")
                         && (1..=30).contains(&s["amount"].as_u64().unwrap_or(0)),
                 "window" => id && matches!(string(&s["action"]), "focus" | "restore" | "minimize"),
-                "press" => id && valid_key(string(&s["key"])),
+                "press" => {
+                    id && match s["text"].as_str() {
+                        Some(t) => valid_text(t) && s.get("key").is_none(),
+                        None => valid_key(string(&s["key"])),
+                    }
+                }
                 "snapshot" =>
                     id && final_read
                         && s.get("query").is_none_or(|q| q

@@ -26,6 +26,7 @@ fn batch(args: &[&str]) -> Result<V> {
                     json!({"op":"window","action":op,"windowId":take()?})
                 }
                 "press" => json!({"op":"press","windowId":take()?,"key":take()?}),
+                "type" => json!({"op":"press","windowId":take()?,"text":take()?}),
                 "control" => {
                     let action = take()?;
                     let mut step = json!({"op":"control","action":action,"ref":take()?});
@@ -59,7 +60,7 @@ fn batch(args: &[&str]) -> Result<V> {
         r["steps"] = json!(steps);
     }
     for s in r["steps"].as_array_mut().context("Missing steps")? {
-        if s["op"] == "press" {
+        if s["op"] == "press" && s["key"].is_string() {
             let mut key = string(&s["key"]).to_ascii_lowercase();
             if key == "enter" || key.ends_with("+enter") {
                 key.truncate(key.len() - 5);
@@ -196,7 +197,6 @@ fn parse_command(args: &[String]) -> Result<V> {
             let allowed = match cmd.as_str() {
                 "windows" => "app title group",
                 "snapshot" => "app title interactive query role deep menu popover visual-fallback",
-                "set-value" => "verify expect interactive query role type",
                 _ => "verify expect interactive query role",
             };
             ensure!(
@@ -211,7 +211,7 @@ fn parse_command(args: &[String]) -> Result<V> {
             }
             r[key] = if matches!(
                 key,
-                "group" | "interactive" | "verify" | "deep" | "menu" | "popover" | "type"
+                "group" | "interactive" | "verify" | "deep" | "menu" | "popover"
             ) {
                 ensure!(v.is_none());
                 json!(true)
@@ -238,6 +238,7 @@ fn parse_command(args: &[String]) -> Result<V> {
             a.len() == 3 && !a[2].starts_with("--") && !a[2].trim().is_empty()
         }
         "window" | "press" => a.len() == 2 && !a.iter().any(|arg| arg.starts_with("--")),
+        "type" => a.len() >= 2,
         "scroll" => (2..=3).contains(&a.len()),
         "snapshot" => {
             a.len() <= 5
@@ -367,6 +368,11 @@ fn parse_command(args: &[String]) -> Result<V> {
             }
             r["windowId"] = json!(get(1)?);
             cmd
+        }
+        "type" => {
+            r["windowId"] = json!(get(0)?);
+            r["text"] = json!(a[1..].join(" "));
+            "press"
         }
         "press" => {
             r["windowId"] = json!(get(0)?);
@@ -842,14 +848,13 @@ fn verbatim() {
         parse(&["local", "set-value", "--verify", "@aaa:e1", "--abc"].map(String::from)).unwrap();
     assert_eq!(r["command"]["request"]["text"], "--abc");
     assert_eq!(r["command"]["request"]["verify"], true);
-    let r = parse(&["local", "set-value", "--type", "@aaa:e1", "Trip", "Plan"].map(String::from))
-        .unwrap();
+    let r = parse(&["local", "type", "w-1", "Trip", "Plan"].map(String::from)).unwrap();
     assert_eq!(
         (
-            r["command"]["request"]["type"].clone(),
+            r["command"]["request"]["op"].clone(),
             r["command"]["request"]["text"].clone()
         ),
-        (json!(true), json!("Trip Plan"))
+        (json!("press"), json!("Trip Plan"))
     );
 }
 #[test]

@@ -167,6 +167,68 @@ pub fn launch(path: PathBuf, name: &str) -> Result<V> {
     Ok(json!({"ok":true,"app":name}))
 }
 
+/// Unicode keyboard input to the foreground focus (proven by keyboard_target).
+pub fn type_text(text: &str) -> bool {
+    use ::windows::Win32::UI::Input::KeyboardAndMouse::{
+        INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, SendInput,
+        VIRTUAL_KEY,
+    };
+    let key = |unit: u16, up: bool| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: VIRTUAL_KEY(0),
+                wScan: unit,
+                dwFlags: if up {
+                    KEYEVENTF_UNICODE | KEYEVENTF_KEYUP
+                } else {
+                    KEYEVENTF_UNICODE
+                },
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    };
+    let inputs: Vec<INPUT> = text
+        .encode_utf16()
+        .flat_map(|u| [key(u, false), key(u, true)])
+        .collect();
+    inputs.chunks(32).all(|chunk| {
+        let sent = unsafe { SendInput(chunk, std::mem::size_of::<INPUT>() as i32) };
+        std::thread::sleep(std::time::Duration::from_millis(8));
+        sent as usize == chunk.len()
+    })
+}
+
+/// Name and automation id of the focused element (never its value).
+pub fn focused_input() -> Result<String> {
+    use ::windows::Win32::System::Com::{
+        CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
+        CoUninitialize,
+    };
+    use ::windows::Win32::UI::Accessibility::{CUIAutomation, IUIAutomation};
+    struct Apartment;
+    impl Drop for Apartment {
+        fn drop(&mut self) {
+            unsafe { CoUninitialize() }
+        }
+    }
+    unsafe {
+        CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
+        let _com = Apartment;
+        let ui: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
+        let focused = ui.GetFocusedElement()?;
+        if focused.CurrentIsPassword()?.as_bool() {
+            return Ok("password".into());
+        }
+        Ok(format!(
+            "{}\n{}",
+            focused.CurrentName().unwrap_or_default(),
+            focused.CurrentAutomationId().unwrap_or_default()
+        ))
+    }
+}
+
 pub fn keyboard_target(pid: u32, wid: usize) -> Result<bool> {
     use ::windows::Win32::{
         System::Com::{

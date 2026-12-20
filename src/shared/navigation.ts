@@ -10,7 +10,8 @@ export type Navigation =
   | { op: 'surface'; surface: string }
   | { op: 'rightClick'; ref: string }
   | { op: 'scroll'; ref: string; direction: string; amount: number }
-  | { op: 'press'; windowId: string; key: string };
+  | { op: 'press'; windowId: string; key: string }
+  | { op: 'press'; windowId: string; text: string };
 
 // Only group navigation that doesn't type, submit, close a tab or open another window.
 export function isTabNavigation(key: string): boolean {
@@ -69,6 +70,13 @@ export function navigation(r: Record<string, unknown>): Navigation {
     }
     case 'press': {
       if(r.force!==undefined)throw Error('Force is not supported.');
+      // Text goes to the proven keyboard focus; Return and Tab stay explicit keys.
+      if(r.text!==undefined){
+        const text=r.text;
+        if(r.key!==undefined || typeof text!=='string' || !text || text.length>2000 || /[\p{C}\p{Zl}\p{Zp}]/u.test(text))
+          throw new Error('Type one line of printable text (up to 2000 characters). Press return or tab separately.');
+        return { op: 'press', windowId: field('windowId'), text };
+      }
       const key = field('key').toLowerCase().replace(/(^|\+)enter$/, '$1return');
       if(key.endsWith('+q') && key.split('+').includes('cmd'))throw Error('For a requested Mac app quit use window quit <windowId> "<exact app name>". Never force quit.');
       if (!/^(?:(?:ctrl|cmd|alt|shift|option)\+){0,3}(?:[a-z0-9\[\],./;'=`\\-]|f(?:[1-9]|1[0-2])|return|escape|tab|space|backspace|delete|up|down|left|right|home|end|pageup|pagedown)$/.test(key))

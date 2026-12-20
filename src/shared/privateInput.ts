@@ -2,7 +2,7 @@
 // Test before filtering, so a query cannot turn a hidden field into a photo.
 const privateRole=/^(?:ax)?(?:protected|secure[ _-]?text(?:[ _-]?field)?|password(?:[ _-]?(?:field|text|box))?)$/i;
 const inputRole=/^(?:ax)?(?:text[ _-]?field|edit|textbox|input)$/i;
-const credentials=/\b(?:pass(?:word|phrase|code)s?|verification[ _-]?code|security[ _-]?code|one[ _-]?time[ _-]?(?:code|password)|(?:2fa|mfa|auth(?:entication)?)[ _-]?code|otp|pin)\b/i;
+const credentials=/\b(?:pass(?:word|phrase|code)s?|verification[ _-]?code|security[ _-]?code|one[ _-]?time[ _-]?(?:code|password)|(?:2fa|mfa|auth(?:entication)?)[ _-]?code|otp|pin|\d+[ -]?digits?[ _-]?codes?|(?:six|four|eight)[ -]?digits?|(?:sms|text|email|login|sign[ _-]?in|confirmation|access|recovery|backup|two[ _-]?factor|2[ _-]?step)[ _-]?codes?|two[ _-]?factor|cvv|cvc|card[ _-]?number|(?:api|access|auth|secret)[ _-]?(?:key|token)s?|secret)\b/i;
 
 export function privateSearch(value:unknown):boolean{
   return typeof value==='string' && (credentials.test(value) || privateRole.test(value.trim()) || /^code$/i.test(value.trim()));

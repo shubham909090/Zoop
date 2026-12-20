@@ -942,6 +942,7 @@ export function createEngine(options: EngineOptions): Engine {
       }
       case "press":
         if (!WINDOW_ID_RE.test(req.windowId)) refuse("INVALID_WINDOW_ID", "Use an id from windows.");
+        if (!("key" in req)) refuse("UNSUPPORTED", "Typing text needs the Zoop app. Use set-value on the field.");
         return schedule(req.windowId, true, async home => {
           const listed = await listWindows(home);
           if ("ok" in listed) return listed;
