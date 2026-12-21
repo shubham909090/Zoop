@@ -30,6 +30,7 @@ export const CLI_USAGE = `Zoop agent CLI
   --cli surface <name>              open start-menu, taskbar or notification-center
   --cli web 1..4 open|read|close|click ELEMENT|fill ELEMENT TEXT   isolated Chrome\n  --cli desk <focus-id> [minimize-id...]   organize explicit windows, then list them
   --cli tab <browser-id> <cmd|ctrl> <1-9> [expected text]   switch and inspect in one trip
+  --cli wait-for <windowId> "TEXT" [seconds]   wait (reads only, default 120, max 300) until TEXT shows, e.g. a deploy's "Success"
   --cli flow '<JSON array>'         resolve labels on the device, 1–12 scoped steps\n  --cli batch focus w-1 press w-1 ctrl+l find w-1 Address   one trip, up to 12 steps
   --cli batch click REF wait-for w-1 "Ready"   repeat reads only, never actions
   --cli batch '<JSON array>' [--wait-for TEXT]   same queue, optional final snapshot
@@ -58,7 +59,7 @@ export const CLI_USAGE = `Zoop agent CLI
                 picker, a toolbar drop-down) when the window read misses it
         --visual-fallback: save an all-display photo if one foreground window lacks matching controls (Share screens required)
         snapshot filters: --interactive (only controls with refs)
-                          --query TEXT  --role ROLE
+                          --query TEXT  --role ROLE  --limit N (first N)
   --cli click [--verify] [--expect TEXT] <ref>
                                     press an element                   (interact)
   --cli set-value [--verify] [--expect TEXT] <ref> <text>
@@ -76,13 +77,13 @@ export const CLI_USAGE = `Zoop agent CLI
   --mcp                             run as a stdio MCP server instead
 `;
 
-const VALUE_OPTIONS = new Set(['app', 'title', 'query', 'role', 'expect']);
+const VALUE_OPTIONS = new Set(['app', 'title', 'query', 'role', 'expect', 'limit']);
 const FLAG_OPTIONS = new Set(['group', 'interactive', 'verify', 'deep','visual-fallback','menu','popover']);
 const ALLOWED: Record<string, string[]> = {
   windows: ['app', 'title', 'group'],
-  snapshot: ['visual-fallback','app', 'title', 'deep', 'interactive', 'query', 'role', 'menu', 'popover'],
-  click: ['verify', 'expect', 'interactive', 'query', 'role'],
-  'set-value': ['verify', 'expect', 'interactive', 'query', 'role'],
+  snapshot: ['visual-fallback','app', 'title', 'deep', 'interactive', 'query', 'role', 'limit', 'menu', 'popover'],
+  click: ['verify', 'expect', 'interactive', 'query', 'role', 'limit'],
+  'set-value': ['verify', 'expect', 'interactive', 'query', 'role', 'limit'],
 };
 
 /** Splits options from positionals. With `leadingOnly`, options end at the first positional (text stays verbatim). */
@@ -284,6 +285,12 @@ function parseCommand(args:string[]):CliCommand {
     case 'scroll':
       need(2);
       return {kind:'engine',request:{op:'scroll',ref:rest[0],direction:rest[1],amount:Number(rest[2] ?? 3)}};
+    case 'wait-for': {
+      const [windowId,text,seconds='120']=rest;
+      if((rest.length!==2&&rest.length!==3)||!/^w-\d{1,20}$/.test(windowId)||!text||!/^\d{1,3}$/.test(seconds)||Number(seconds)<1||Number(seconds)>300)
+        throw Error('Use wait-for WINDOW "TEXT" [SECONDS up to 300].');
+      return {kind:'engine',request:{op:'snapshot',windowId,query:text,waitSeconds:Number(seconds)}};
+    }
     case 'guide':
       return { kind: 'guide' };
     case 'admin': {

@@ -321,6 +321,46 @@ pub fn keyboard_target(pid: u32, wid: usize) -> bool {
     }
 }
 
+/// The browser profile shown in a Chromium window's accessibility title
+/// ("Page - Google Chrome – Work"), so agents can pick the right profile from
+/// the window list. Mac only; None for other apps or when the title has none.
+pub fn browser_profile(pid: u32, wid: usize, app: &str) -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        let browser = ["Chrome", "Chromium", "Edge", "Brave", "Vivaldi", "Opera"];
+        if !browser.iter().any(|b| app.contains(b)) {
+            return None;
+        }
+        unsafe extern "C" {
+            fn zoop_window_title(pid: u32, wid: u32, buf: *mut std::ffi::c_char, n: usize) -> i32;
+        }
+        let mut buf = [0 as std::ffi::c_char; 1024];
+        let wid = u32::try_from(wid).ok()?;
+        if unsafe { zoop_window_title(pid, wid, buf.as_mut_ptr(), buf.len()) } != 1 {
+            return None;
+        }
+        let full = unsafe { std::ffi::CStr::from_ptr(buf.as_ptr()) }.to_string_lossy();
+        profile_of(&full, app)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (pid, wid, app);
+        None
+    }
+}
+/// "Page - Google Chrome – Work" → "Work". Only the part after the app name counts.
+#[cfg(any(target_os = "macos", test))]
+fn profile_of(full: &str, app: &str) -> Option<String> {
+    let clean = |s: &str| s.replace('\u{200b}', "");
+    let (full, app) = (clean(full), clean(app));
+    let rest = &full[full.rfind(&format!(" - {app}"))? + app.len() + 3..];
+    let name = rest
+        .strip_prefix(" \u{2013} ")
+        .or_else(|| rest.strip_prefix(" - "))?
+        .trim();
+    (!name.is_empty() && name.chars().count() <= 64).then(|| name.to_owned())
+}
+
 pub fn overlay(app: &App, active: bool, refresh: bool) {
     unsafe extern "C" {
         fn zoop_overlay(active: i32, refresh: i32);
@@ -359,5 +399,27 @@ mod tests {
         let marks = format!("e{}", "\u{301}".repeat(64));
         assert_eq!(super::pieces(&marks).concat(), marks);
         assert!(super::pieces("").is_empty());
+    }
+}
+
+#[cfg(test)]
+mod profile_tests {
+    #[test]
+    fn chrome_profile_comes_from_the_title() {
+        let p = |f: &str, a: &str| super::profile_of(f, a);
+        assert_eq!(
+            p("Trello - Google Chrome \u{2013} Shubham", "Google Chrome").as_deref(),
+            Some("Shubham")
+        );
+        assert_eq!(
+            p(
+                "A - Google Chrome - B - Google Chrome \u{2013} GONE",
+                "Google Chrome"
+            )
+            .as_deref(),
+            Some("GONE")
+        );
+        assert_eq!(p("Trello - Google Chrome", "Google Chrome"), None);
+        assert_eq!(p("Trello", "Google Chrome"), None);
     }
 }

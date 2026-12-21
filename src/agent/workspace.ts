@@ -21,7 +21,7 @@ type Control = { ref?: string; role?: string; name?: string; value?: string; des
 
 export const WORKSPACE_LIMITS = { windowIds: 5, candidates: 20, apps: 30, knownSnapshots: 64, responseChars: 900_000, filterChars: 200 };
 
-const EXTRA_FIELDS = ['visualFallback', 'app', 'title', 'group', 'windowIds', 'interactive', 'query', 'role', 'verify', 'expect'];
+const EXTRA_FIELDS = ['visualFallback', 'app', 'title', 'group', 'windowIds', 'interactive', 'query', 'role', 'limit', 'waitSeconds', 'verify', 'expect'];
 const REF_SNAPSHOT = /^@([A-Za-z0-9_-]{3,64}):e\d{1,7}$/;
 // Engine refusals raised before anything reaches the app (src/engine.ts).
 const NOT_SENT_CODES = new Set(['INVALID_REQUEST', 'INVALID_REF', 'STALE_REF', 'UNKNOWN_REF', 'TEXT_TOO_LARGE', 'DESKTOP_BUSY']);
@@ -88,9 +88,17 @@ interface Filter {
   interactive: boolean;
   query?: string;
   role?: string;
+  limit?: number;
 }
-const readFilter = (r: Obj): Filter => ({ interactive: optFlag(r, 'interactive'), query: optText(r, 'query'), role: optText(r, 'role') });
-const filtering = (f: Filter) => f.interactive || f.query !== undefined || f.role !== undefined;
+function optLimit(r: Obj): number | undefined {
+  const v = r.limit;
+  if (v === undefined) return undefined;
+  const n = typeof v === 'string' && /^\d{1,4}$/.test(v) ? Number(v) : v;
+  if (typeof n !== 'number' || !Number.isInteger(n) || n < 1 || n > 2000) throw new Error('"limit" must be a whole number from 1 to 2000.');
+  return n;
+}
+const readFilter = (r: Obj): Filter => ({ interactive: optFlag(r, 'interactive'), query: optText(r, 'query'), role: optText(r, 'role'), limit: optLimit(r) });
+const filtering = (f: Filter) => f.interactive || f.query !== undefined || f.role !== undefined || f.limit !== undefined;
 
 function matchesText(c: Control, text: string): boolean {
   const normalize = (v:unknown) => lower(v).replace(/\r\n?/g,'\n');
@@ -129,6 +137,12 @@ function shape(result: unknown, filter: Filter, budget: number): unknown {
       .map(({ depth: _depth, ...rest }) => rest);
     out.totalControls = result.controls.length;
     out.shownControls = controls.length;
+  }
+  if (filter.limit !== undefined && controls.length > filter.limit) {
+    out.moreControls = controls.length - filter.limit;
+    controls = controls.slice(0, filter.limit);
+    out.shownControls = controls.length;
+    out.note = [out.note, `Showing the first ${filter.limit} controls. Find others with query or role, or raise limit.`].filter(Boolean).join(' ');
   }
   out.controls = controls;
   let size = JSON.stringify(out).length;
@@ -463,7 +477,7 @@ export class AgentWorkspace {
     const result = await step({ op: 'windows' });
     if (!isObj(result) || result.ok !== true || !Array.isArray(result.windows)) return { failed: result };
     const all = result.windows as Win[];
-    const matched = all.filter((w) => (!app || lower(w.app).includes(app)) && (!title || lower(w.title).includes(title)));
+    const matched = all.filter((w) => (!app || lower(w.app).includes(app)) && (!title || lower(w.title).includes(title) || lower(w.profile).includes(title)));
     return { result, all, matched };
   }
 
@@ -495,6 +509,24 @@ export class AgentWorkspace {
     const byName = raw.app !== undefined || raw.title !== undefined;
     const forms = [raw.windowId !== undefined, raw.windowIds !== undefined, byName].filter(Boolean).length;
     if (forms !== 1) throw new Error('Give exactly one of windowId, windowIds, or app/title.');
+    if (raw.waitSeconds !== undefined) {
+      // Reads only, so a long wait (a deploy, an upload) never blocks other agents' input.
+      const seconds = typeof raw.waitSeconds === 'string' && /^\d{1,3}$/.test(raw.waitSeconds) ? Number(raw.waitSeconds) : raw.waitSeconds;
+      if (typeof seconds !== 'number' || !Number.isInteger(seconds) || seconds < 1 || seconds > 300) throw new Error('"waitSeconds" must be 1 to 300.');
+      if (typeof raw.windowId !== 'string' || !filter.query || visual || search.menu || search.popover) throw new Error('Waiting needs one windowId and query (the text to wait for).');
+      const started = performance.now();
+      for (let pause = 1000; ; pause = Math.min(pause * 1.5, 5000)) {
+        const read = shape(await step({ op: 'snapshot', windowId: raw.windowId, ...search }), filter, WORKSPACE_LIMITS.responseChars);
+        const waited = Math.round((performance.now() - started) / 1000);
+        if (!isObj(read) || read.ok !== true) return read;
+        if (Array.isArray(read.controls) && read.controls.length) return { ...read, found: true, waitedSeconds: waited };
+        // The last read lands on the deadline itself.
+        const left = seconds * 1000 - (performance.now() - started);
+        if (left <= 0)
+          throw refusal('NOT_FOUND', `"${filter.query}" did not appear within ${seconds} s. Read the window to see where it stands.`, { windowId: raw.windowId, waitedSeconds: waited });
+        await new Promise(r => setTimeout(r, Math.min(pause, left)));
+      }
+    }
 
     if (raw.windowIds !== undefined) {
       const ids = raw.windowIds;
@@ -546,8 +578,8 @@ export class AgentWorkspace {
         throw refusal('NO_MATCHING_WINDOW', 'No open window matches. Check the app names below or list windows.', { apps });
       }
       if (matched.length > 1) {
-        const candidates = matched.slice(0, WORKSPACE_LIMITS.candidates).map(({ windowId, app, title, focused, minimized, accessible }) => ({
-          windowId, app, title,
+        const candidates = matched.slice(0, WORKSPACE_LIMITS.candidates).map(({ windowId, app, title, profile, focused, minimized, accessible }) => ({
+          windowId, app, title, ...(typeof profile==='string'?{profile}:{}),
           ...(typeof focused==='boolean'?{focused}:{}),
           ...(typeof minimized==='boolean'?{minimized}:{}),
           ...(typeof accessible==='boolean'?{accessible}:{})
@@ -592,9 +624,9 @@ export class AgentWorkspace {
     const expect = optText(raw, 'expect');
     const verify = optFlag(raw, 'verify') || expect !== undefined;
     const filter = readFilter(raw);
-    const { verify: _v, expect: _e, interactive: _i, query: _q, role: _r, ...plain } = raw;
+    const { verify: _v, expect: _e, interactive: _i, query: _q, role: _r, limit: _l, ...plain } = raw;
     if (!verify) {
-      if (filtering(filter)) throw new Error('interactive, query and role apply to the verify snapshot; add verify: true.');
+      if (filtering(filter)) throw new Error('interactive, query, role and limit apply to the verify snapshot; add verify: true.');
       return step(plain);
     }
     const snapshotId = typeof raw.ref === 'string' ? REF_SNAPSHOT.exec(raw.ref)?.[1] : undefined;

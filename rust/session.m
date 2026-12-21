@@ -115,6 +115,29 @@ int zoop_can_type(unsigned int pid, unsigned int wid) {
     }
 }
 
+// The accessibility title of one window (Chrome adds its profile there,
+// "Page - Google Chrome – Work"). 1 when found.
+int zoop_window_title(unsigned int pid, unsigned int wid, char *buffer, size_t capacity) {
+    @autoreleasepool {
+        if (!AXIsProcessTrusted() || !pid || !wid || !capacity) return 0;
+        AXUIElementRef app = AXUIElementCreateApplication((pid_t)pid);
+        AXUIElementSetMessagingTimeout(app, 0.3);
+        NSArray *wins = zoop_attr(app,kAXWindowsAttribute);
+        CFRelease(app);
+        if (![wins isKindOfClass:NSArray.class]) return 0;
+        for (id w in wins) {
+            CGWindowID own = 0;
+            if (CFGetTypeID((__bridge CFTypeRef)w)!=AXUIElementGetTypeID() ||
+                _AXUIElementGetWindow((__bridge AXUIElementRef)w,&own)!=kAXErrorSuccess || own!=wid) continue;
+            NSString *title = zoop_attr((__bridge AXUIElementRef)w,kAXTitleAttribute);
+            if (![title isKindOfClass:NSString.class]) return 0;
+            snprintf(buffer, capacity, "%s", title.UTF8String ?: "");
+            return 1;
+        }
+        return 0;
+    }
+}
+
 // Post one short piece of text (at most 20 UTF-16 units) to the keyboard focus
 // of one process as a Unicode keyboard event: no key codes, so any layout and
 // any character. The caller checks focus before every piece. 0 on failure.

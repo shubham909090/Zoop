@@ -96,6 +96,39 @@ test('filters keep valid refs and drop depth', async () => {
   assert.deepEqual(q.controls.map((c: any) => c.ref), ['@snap2:e2']);
 });
 
+test('limit keeps the first controls and counts the rest', async () => {
+  const ws = new AgentWorkspace();
+  const { send } = fakeHost();
+  const r = (await ws.run(engine({ op: 'snapshot', windowId: 'w1', limit: 2 }), send)) as any;
+  assert.deepEqual(r.controls.map((c: any) => c.name), ['Send', 'Body of w1']);
+  assert.equal(r.moreControls, 1);
+  await assert.rejects(ws.run(engine({ op: 'snapshot', windowId: 'w1', limit: 0 }), send), /limit/);
+});
+
+test('waitSeconds reads until the text shows, and only reads', async () => {
+  const ws = new AgentWorkspace();
+  let reads = 0;
+  const { sent, send } = fakeHost({ snapshot: (r: any) => ({ ok: true, windowId: r.windowId, snapshotId: `w${++reads}`, complete: true,
+    controls: reads < 2 ? [{ role: 'text', name: 'Deploying' }] : [{ role: 'text', name: 'Success' }] }) });
+  const r = (await ws.run(engine({ op: 'snapshot', windowId: 'w1', query: 'success', waitSeconds: 5 }), send)) as any;
+  assert.equal(r.found, true);
+  assert.deepEqual(sent.map(s => s.op), ['snapshot', 'snapshot']);
+  await assert.rejects(ws.run(engine({ op: 'snapshot', windowId: 'w1', waitSeconds: 5 }), send), /query/);
+  const never = await refused(ws.run(engine({ op: 'snapshot', windowId: 'w1', query: 'nope', waitSeconds: 1 }), send));
+  assert.equal(never.error.code, 'NOT_FOUND');
+});
+
+test('a Chrome profile name finds its window', async () => {
+  const ws = new AgentWorkspace();
+  const { send } = fakeHost({ windows: () => ({ ok: true, windows: [
+    { windowId: 'w7', app: 'Google Chrome', title: 'Coolify', profile: 'GONE', pid: 9 },
+    { windowId: 'w8', app: 'Google Chrome', title: 'Coolify', profile: 'Shubham', pid: 9 }] }) });
+  const r = (await ws.run(engine({ op: 'windows', app: 'chrome', title: 'gone' }), send)) as any;
+  assert.deepEqual(r.windows.map((w: any) => w.windowId), ['w7']);
+  const many = await refused(ws.run(engine({ op: 'snapshot', app: 'chrome' }), send));
+  assert.deepEqual(many.candidates.map((c: any) => c.profile), ['GONE', 'Shubham']);
+});
+
 test('several explicit windows in one call, per-window errors, bounded', async () => {
   const ws = new AgentWorkspace();
   const { sent, send } = fakeHost({

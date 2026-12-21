@@ -4,6 +4,7 @@
 // which never needs a connection or a running window.
 
 import { randomBytes } from 'node:crypto';
+import { compactResult, rawJson } from './compact';
 import { GUIDE_MIME, GUIDE_URI, guideMarkdown, LEGACY_GUIDE_URI } from './guide';
 import { type LocalRequest, SERVER_INSTRUCTIONS, TOOLS } from './tools';
 
@@ -164,7 +165,7 @@ export function createMcpHandler(call: Call, version: string, mode: Mode = 'desk
               isError: false,
             });
           }
-          const text = typeof result === 'string' ? result : JSON.stringify(result, null, 2);
+          const text = typeof result === 'string' ? result : JSON.stringify(rawJson() ? result : compactResult(result), null, 2);
           // A result that reports its own failure ({ ok: false, ... }) is still an error to the client.
           const failed = !!result && typeof result === 'object' && (result as { ok?: unknown }).ok === false;
           return reply({ content: [{ type: 'text', text }], isError: failed });

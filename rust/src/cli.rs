@@ -166,6 +166,17 @@ fn parse_command(args: &[String]) -> Result<V> {
         steps.extend(["focus", id, "windows"]);
         return batch(&steps);
     }
+    if cmd == "wait-for" {
+        ensure!(
+            (2..=3).contains(&rest.len()) && !rest[1].is_empty(),
+            "Use wait-for WINDOW \"TEXT\" [SECONDS up to 300]"
+        );
+        let seconds: u64 = rest.get(2).map_or(Ok(120), |s| s.parse())?;
+        ensure!((1..=300).contains(&seconds), "Wait 1 to 300 seconds");
+        return Ok(
+            json!({"kind":"engine","request":{"op":"snapshot","windowId":rest[0],"query":rest[1],"waitSeconds":seconds}}),
+        );
+    }
     if cmd == "team" {
         let mut args = rest.iter();
         let team = args.next().map_or("status", String::as_str);
@@ -196,8 +207,10 @@ fn parse_command(args: &[String]) -> Result<V> {
                 .map_or((&arg[2..], None), |(k, v)| (k, Some(v)));
             let allowed = match cmd.as_str() {
                 "windows" => "app title group",
-                "snapshot" => "app title interactive query role deep menu popover visual-fallback",
-                _ => "verify expect interactive query role",
+                "snapshot" => {
+                    "app title interactive query role limit deep menu popover visual-fallback"
+                }
+                _ => "verify expect interactive query role limit",
             };
             ensure!(
                 allowed.split_whitespace().any(|k| k == key),
@@ -653,6 +666,7 @@ async fn rpc(p: &V, m: V) -> V {
                 Err(e) => (json!(e.to_string()), true),
             };
             let jpg = v.as_object_mut().and_then(|o| o.remove("jpeg"));
+            let v = compact(v);
             let mut content = vec![
                 json!({"type":"text","text":v.as_str().map(str::to_owned).unwrap_or_else(||v.to_string())}),
             ];
@@ -664,6 +678,81 @@ async fn rpc(p: &V, m: V) -> V {
         _ => return err(-32601, "Method not found"),
     };
     json!({"jsonrpc":"2.0","id":id,"result":result})
+}
+/// One line per control, like src/agent/compact.ts: a page read stays about ten
+/// times smaller than the raw objects. ZOOP_JSON=1 (or a leading --json) keeps them raw.
+fn control_line(c: &serde_json::Map<String, V>) -> String {
+    let text = |k: &str| c.get(k).and_then(V::as_str).filter(|s| !s.is_empty());
+    let (name, desc, value) = (text("name"), text("description"), text("value"));
+    let has = |a: &str| {
+        c.get("actions")
+            .and_then(V::as_array)
+            .is_some_and(|l| l.iter().any(|x| x == a))
+    };
+    let expands = has("Expand") || has("Collapse");
+    let mut parts = vec![];
+    if let Some(r) = c.get("ref").and_then(V::as_str) {
+        parts.push(r.to_owned());
+    }
+    parts.push(text("role").unwrap_or("unknown").to_owned());
+    let quote = |s: &str| V::from(s).to_string();
+    if let Some(n) = name {
+        parts.push(quote(n));
+    }
+    if let Some(d) = desc.filter(|d| Some(*d) != name) {
+        parts.push(format!("desc {}", quote(d)));
+    }
+    if let Some(v) = value.filter(|v| Some(*v) != name) {
+        parts.push(format!("= {}", quote(v)));
+    }
+    for st in c.get("states").and_then(V::as_array).into_iter().flatten() {
+        if let Some(st) = st.as_str().filter(|s| *s != "collapsed" || expands) {
+            parts.push(st.to_owned());
+        }
+    }
+    for (k, v) in c {
+        if !matches!(
+            k.as_str(),
+            "ref" | "role" | "name" | "description" | "value" | "states" | "actions" | "depth"
+        ) && !v.is_null()
+        {
+            parts.push(format!("{k}={v}"));
+        }
+    }
+    parts.join(" ")
+}
+static RAW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub fn compact(v: V) -> V {
+    if RAW.load(std::sync::atomic::Ordering::Relaxed)
+        || std::env::var("ZOOP_JSON").is_ok_and(|s| s == "1")
+    {
+        return v;
+    }
+    fn walk(v: V) -> V {
+        match v {
+            V::Array(a) => V::Array(a.into_iter().map(walk).collect()),
+            V::Object(o) => V::Object(
+                o.into_iter()
+                    .map(|(k, v)| {
+                        let v = match v {
+                            V::Array(a) if k == "controls" && a.iter().all(V::is_object) => {
+                                V::Array(
+                                    a.iter()
+                                        .filter_map(V::as_object)
+                                        .map(|c| V::from(control_line(c)))
+                                        .collect(),
+                                )
+                            }
+                            v => walk(v),
+                        };
+                        (k, v)
+                    })
+                    .collect(),
+            ),
+            v => v,
+        }
+    }
+    walk(v)
 }
 /// Agents parse stdout as JSON: a failure is one JSON document with a stable code.
 /// Structured errors (candidates, delivery state) pass through whole.
@@ -691,7 +780,7 @@ pub fn error_json(e: &anyhow::Error) -> String {
                 let code = trailing_code(&text).unwrap_or("STOPPED").to_string();
                 v["error"] = json!({"code":code,"message":text});
             }
-            return serde_json::to_string_pretty(&v).unwrap_or_default();
+            return serde_json::to_string_pretty(&compact(v)).unwrap_or_default();
         }
         Ok(v) if v["code"].is_string() => v,
         _ => json!({"code":trailing_code(message).unwrap_or("FAILED"),"message":message}),
@@ -699,6 +788,13 @@ pub fn error_json(e: &anyhow::Error) -> String {
     serde_json::to_string_pretty(&json!({"ok":false,"error":error})).unwrap_or_default()
 }
 pub async fn run(args: &[String]) -> Result<()> {
+    // A leading --json keeps snapshot controls as raw objects (for scripts).
+    let args = if args.first().is_some_and(|a| a == "--json") {
+        RAW.store(true, std::sync::atomic::Ordering::Relaxed);
+        &args[1..]
+    } else {
+        args
+    };
     let p = protocol();
     if args.first().is_some_and(|v| {
         matches!(
@@ -792,7 +888,7 @@ pub async fn run(args: &[String]) -> Result<()> {
             if let Some(o) = v.as_object_mut() {
                 o.remove("jpeg");
             }
-            println!("{v:#}")
+            println!("{:#}", compact(v))
         }
     }
     Ok(())
@@ -894,4 +990,37 @@ fn guarded_desktop_shortcuts() -> Result<()> {
     );
     assert!(parse(&["gesture", "drag", &frame, "3", "6"].map(String::from)).is_err());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn controls_print_as_short_lines() {
+        let v = compact(json!({"ok":true,"snapshot":{"controls":[
+            {"ref":"@s1:e5","role":"textfield","name":"Address","description":"Address","value":"trello.com",
+             "states":["collapsed","focused"],"actions":["Click"],"depth":8,"cell":"B2"},
+            {"role":"combobox","name":"Size","states":["collapsed"],"actions":["Expand"]}]}}));
+        assert_eq!(
+            v["snapshot"]["controls"],
+            json!([
+                "@s1:e5 textfield \"Address\" = \"trello.com\" focused cell=\"B2\"",
+                "combobox \"Size\" collapsed"
+            ])
+        );
+    }
+    #[test]
+    fn wait_for_is_one_read_only_request() {
+        let args: Vec<String> = ["wait-for", "w-3", "Success", "200"]
+            .map(String::from)
+            .to_vec();
+        assert_eq!(
+            parse_command(&args).unwrap()["request"],
+            json!({"op":"snapshot","windowId":"w-3","query":"Success","waitSeconds":200})
+        );
+        let bad: Vec<String> = ["wait-for", "w-3", "Success", "900"]
+            .map(String::from)
+            .to_vec();
+        assert!(parse_command(&bad).is_err());
+    }
 }

@@ -83,6 +83,10 @@ fn input_result(d: &V, id: &str, reference: &str) -> V {
     if d["foregroundRequested"] == true {
         result["foregroundRequested"] = json!(true);
     }
+    // Short replies: leave out what says nothing.
+    if let Some(o) = result.as_object_mut() {
+        o.retain(|k, v| !v.is_null() && !(k == "ref" && v == ""));
+    }
     if let Some(label) = methods.last().and_then(|s| s["label"].as_str())
         && label.len() <= 64
         && label.starts_with(|c: char| c.is_ascii_alphabetic())
@@ -664,6 +668,17 @@ impl Engine {
             if op == "windows" {
                 let mut wins = self.read_list().await?;
                 wins.truncate(100);
+                for w in &mut wins {
+                    let (pid, app) = (w["pid"].as_u64(), string(&w["app"]).to_owned());
+                    let wid = string(&w["windowId"])
+                        .strip_prefix("w-")
+                        .and_then(|n| n.parse().ok());
+                    if let (Some(pid), Some(wid)) = (pid.and_then(|p| u32::try_from(p).ok()), wid)
+                        && let Some(profile) = system::browser_profile(pid, wid, &app)
+                    {
+                        w["profile"] = json!(profile);
+                    }
+                }
                 return Ok(json!({"ok":true,"windows":wins}));
             }
             let dir = private_home()?;
@@ -1401,7 +1416,25 @@ impl Engine {
                     &["set-value", reference, "--stdin", ref_timeout],
                     text,
                 )
-                .await?
+                .await
+                .map_err(|e| match e.downcast::<InputRefusal>() {
+                    // Some fields accept keys but not a direct write: say what works instead.
+                    Ok(InputRefusal(mut v)) if v["code"] == "ACTION_FAILED" => {
+                        let first = if v["disposition"]["delivery"] == "not_delivered" {
+                            "Click"
+                        } else {
+                            "Read the field first; only if it is unchanged, click"
+                        };
+                        let m = format!(
+                            "{} This field did not take a direct write. {first} it, then use type {id} <text> (and press {id} return if it commits on Enter).",
+                            string(&v["message"])
+                        );
+                        v["message"] = json!(m);
+                        InputRefusal(v).into()
+                    }
+                    Ok(r) => r.into(),
+                    Err(e) => e,
+                })?
             }
             "scroll" => {
                 let dir = string(&r["direction"]);

@@ -10,6 +10,7 @@ import { installSkill } from './skill';
 import { parseCliArgs, CLI_USAGE, type DeviceRequest } from './cli';
 import { serveStdio } from './mcpServer';
 import { guideMarkdown } from './guide';
+import { compactResult, rawJson } from './compact';
 import type { LocalRequest } from './tools';
 import { version } from '../../package.json';
 
@@ -114,6 +115,11 @@ export async function run(...args: string[]) {
   return data;
 }
 async function main(args: string[]) {
+  // A leading --json keeps snapshot controls as raw objects (for scripts).
+  if (args[0] === '--json') {
+    process.env.ZOOP_JSON = '1';
+    args = args.slice(1);
+  }
   const command = args[0];
   if (['space','vm','join', 'watch', 'here', 'peer', 'archive'].includes(command)) return standalone(args, version);
   if (command === 'skill') {
@@ -151,12 +157,13 @@ async function main(args: string[]) {
   }
   if (command === 'open') return launch(false);
   const result = await run(...args);
-  console.log(typeof result === 'string' ? result : JSON.stringify(result, null, 2));
+  console.log(typeof result === 'string' ? result : JSON.stringify(rawJson() ? result : compactResult(result), null, 2));
 }
 if (require.main === module)
   void main(process.argv.slice(2)).catch((e) => {
     // Agents parse stdout as JSON: errors are JSON too, with a stable code.
-    console.log(JSON.stringify(errorJson(e instanceof Error ? e.message : String(e)), null, 2));
+    const error = errorJson(e instanceof Error ? e.message : String(e));
+    console.log(JSON.stringify(rawJson() ? error : compactResult(error), null, 2));
     process.exitCode = 1;
   });
 export function errorJson(text: string) {
