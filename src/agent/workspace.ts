@@ -138,7 +138,7 @@ function shape(result: unknown, filter: Filter, budget: number): unknown {
   if (filtering(filter)) {
     const role = filter.role?.toLowerCase();
     controls = controls
-      .filter((c) => (!filter.interactive || typeof c.ref === 'string' || result.observed === true) && (!role || lower(c.role).includes(role)) && (!filter.query || matchesText(c, filter.query)))
+      .filter((c) => (!filter.interactive || typeof c.ref === 'string' || (result.observed === true && c.ambiguous !== true)) && (!role || lower(c.role).includes(role)) && (!filter.query || matchesText(c, filter.query)))
       .map(({ depth: _depth, ...rest }) => rest);
     out.totalControls = result.controls.length;
     out.shownControls = controls.length;
@@ -369,6 +369,9 @@ export class AgentWorkspace {
           })};
         }
         if(parsed.op==='snapshot')result=protectRead(result);
+        // Batch and flow reads are not compared: forget what was seen, so the
+        // next look lists everything rather than missing a change in between.
+        if(parsed.op==='batch'||parsed.op==='flow')this.seen.clear();
         if(parsed.op==='flow' && isObj(result)){
           if(isObj(result.snapshot)){
             result.snapshot=protectRead(result.snapshot);
@@ -612,7 +615,8 @@ export class AgentWorkspace {
         }
       };
       await Promise.all(Array.from({length:Math.min(unique.length,3)},readNext));
-      const out: Obj = { ok: true, snapshots, next: changes ? 'Looks only: no refs issued, and your earlier refs for these windows stay as they were.' : 'Each snapshot replaces older refs for its window. Act on refs from these results.' };
+      const looks = changes && snapshots.every(s => isObj(s) && s.observed === true);
+      const out: Obj = { ok: true, snapshots, next: looks ? 'Looks only: no refs issued, and your earlier refs for these windows stay as they were.' : 'Each snapshot replaces older refs for its window. Act on refs from these results.' };
       if (stopped !== undefined) out.next = 'Reading stopped after a connection or session error. Call remote_session before reading or acting again.';
       return out;
     }
@@ -693,7 +697,7 @@ export class AgentWorkspace {
     const kept=sameInOrder(before,rows);
     const shown=(read.controls as unknown[]).filter((_,i)=>!kept.has(i));
     const removed=before.length-kept.size;
-    return {...read,controls:shown,changes:{added:shown.length,removed,unchanged:kept.size},
+    return {...read,controls:shown,...(read.shownControls!==undefined?{shownControls:shown.length}:{}),changes:{added:shown.length,removed,unchanged:kept.size},
       next:shown.length||removed?'Only rows new, changed or moved since your previous read are listed (no refs: this was a look). Refs from your last ordinary read still work as before; take an ordinary read to act on a new control.':
         'Nothing changed since your previous read.'};
   }
@@ -768,7 +772,9 @@ export class AgentWorkspace {
         controls.some(c => [c.name,c.value,c.description].some(v => typeof v==='string' && v.endsWith('…')));
       out.verified = controls.some(c => matchesText(c, expect)) ? true : partial ? null : false;
     }
-    out.snapshot = this.compare(shape(snapshot, filter, WORKSPACE_LIMITS.responseChars - 20_000), false, agent, windowId, scopeOf({ ...filter }));
+    // A search look reads text around its match; this whole-window read does not, so it is not a baseline for one.
+    const shaped = shape(snapshot, filter, WORKSPACE_LIMITS.responseChars - 20_000);
+    out.snapshot = filter.query === undefined ? this.compare(shaped, false, agent, windowId, scopeOf({ ...filter })) : shaped;
     if (failure) {
       out.next = 'Outcome unknown: it may have taken effect. Do not repeat it; check the fresh snapshot or ask the user.';
       throw new WorkspaceError(out);

@@ -1135,9 +1135,12 @@ impl Engine {
                 let mut read = json!({"ok":true,"batchVerify":true,"ownerInputRequired":owner_input,"contentMissing":thin,"readRetried":retried,"searched":d["note"].is_string(),"next":if let Some(n)=d["note"].as_str().filter(|_| !owner_input && !thin){n}else if owner_input{"Let the owner take control for private input. Do not capture or type credentials."}else if thin{"Check the exact window and refresh a scoped snapshot. Only use a fresh photo with approved screen sharing. Never guess a target."}else{"Use only refs from this snapshot."},"windowId":id,"snapshotId":if observe{V::Null}else{json!(sid)},"title":win["title"],"app":win["app"],"complete":!thin&&d["complete"]==true&&controls.len()<600,"identityUnproven":d["identity_unproven"]==true,"controls":controls});
                 if observe {
                     read["observed"] = json!(true);
-                    read["next"] = json!(
-                        "A look: no refs issued. Refs from your last ordinary read are unchanged."
-                    );
+                    // Keep coverage notes and owner handoffs; replace only the refs hint.
+                    if read["next"] == "Use only refs from this snapshot." {
+                        read["next"] = json!(
+                            "A look: no refs issued. Refs from your last ordinary read are unchanged."
+                        );
+                    }
                 }
                 return Ok(read);
             }

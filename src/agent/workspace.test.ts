@@ -684,3 +684,19 @@ test('changes looks without issuing refs and lists only rows new since this agen
   assert.equal(full.controls.length, 3);
   assert.match(full.next, /full read/);
 });
+
+test('after a batch, the next look lists everything instead of comparing', async () => {
+  const ws = new AgentWorkspace();
+  const { send } = fakeHost({
+    snapshot: (r) => ({ ok: true, windowId: r.windowId, snapshotId: r.observe ? null : 's1', complete: true, ...(r.observe ? { observed: true } : {}),
+      controls: [{ ...(r.observe ? {} : { ref: '@s1:e1' }), role: 'button', name: 'Send', depth: 1 }] }),
+    batch: () => ({ ok: true, results: [{ ok: true }] }),
+  });
+  await ws.run(engine({ op: 'snapshot', windowId: 'w1' }), send);
+  const same = (await ws.run(engine({ op: 'snapshot', windowId: 'w1', changes: true }), send)) as any;
+  assert.deepEqual(same.controls, []);
+  await ws.run(engine({ op: 'batch', steps: [{ op: 'click', ref: '@s1:e1' }] }), send);
+  const after = (await ws.run(engine({ op: 'snapshot', windowId: 'w1', changes: true }), send)) as any;
+  assert.equal(after.controls.length, 1);
+  assert.match(after.next, /No earlier read/);
+});
