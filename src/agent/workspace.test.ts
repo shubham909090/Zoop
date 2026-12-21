@@ -624,69 +624,48 @@ test('credential searches cannot trigger photos on empty or failed browser reads
   assert.equal(photos,0);
 });
 
-test('changes lists only new rows; unchanged refs carry to the newer read, changed ones stay stale', async () => {
+test('changes looks without issuing refs and lists only rows new since this agent last saw the window', async () => {
   const ws = new AgentWorkspace();
   let seq = 0;
   let subject = 'Hi';
-  let extraSend = false;
   const { sent, send } = fakeHost({
     snapshot: (r) => {
+      const look = r.observe === true;
       const snap = `snap${++seq}`;
+      const ref = (n: number) => (look ? {} : { ref: `@${snap}:e${n}` });
       const list: any[] = [
-        { ref: `@${snap}:e1`, role: 'button', name: 'Send', depth: 2 },
+        { ...ref(1), role: 'button', name: 'Send', depth: 2 },
         { role: 'text', name: `Body of ${r.windowId}`, depth: 3 },
-        { ref: `@${snap}:e2`, role: 'textfield', name: 'Subject', value: subject, depth: 2 },
+        { ...ref(2), role: 'textfield', name: 'Subject', value: subject, depth: 2 },
       ];
-      if (extraSend) list.push({ ref: `@${snap}:e3`, role: 'button', name: 'Send', depth: 2 });
-      return { ok: true, windowId: r.windowId, title: 't', app: 'a', snapshotId: snap, complete: true, controls: list };
+      return { ok: true, windowId: r.windowId, title: 't', app: 'a', snapshotId: look ? null : snap, complete: true, controls: list, ...(look ? { observed: true } : {}) };
     },
   });
-  // No earlier read: the whole window.
+  // Nothing seen yet: everything is listed.
   const first = (await ws.run(engine({ op: 'snapshot', windowId: 'w1', changes: true }), send)) as any;
+  assert.deepEqual(sent.at(-1), { op: 'snapshot', windowId: 'w1', observe: true });
   assert.equal(first.controls.length, 3);
   assert.equal(first.changes, undefined);
+  await ws.run(engine({ op: 'snapshot', windowId: 'w1' }), send);
   subject = 'Re: Hi';
   const second = (await ws.run(engine({ op: 'snapshot', windowId: 'w1', changes: true }), send)) as any;
-  assert.deepEqual(second.controls.map((c: any) => c.ref), ['@snap2:e2']);
-  assert.deepEqual(second.changes, { unchanged: 2, removed: 1 });
-  // Unchanged Send button: the old ref goes out as the new one, and says so.
-  const click = (await ws.run(engine({ op: 'click', ref: '@snap1:e1' }), send)) as any;
-  assert.deepEqual(sent.at(-1), { op: 'click', ref: '@snap2:e1' });
-  assert.deepEqual(click.refsUpdated, [{ from: '@snap1:e1', to: '@snap2:e1' }]);
-  // The changed field keeps its old (stale) ref: the engine refuses it.
-  await ws.run(engine({ op: 'setValue', ref: '@snap1:e2', text: 'x' }), send);
-  assert.deepEqual(sent.at(-1), { op: 'setValue', ref: '@snap1:e2', text: 'x' });
-  // A second identical button makes the match uncertain: nothing carries.
-  extraSend = true;
-  await ws.run(engine({ op: 'snapshot', windowId: 'w1' }), send);
+  assert.deepEqual(second.controls, [{ role: 'textfield', name: 'Subject', value: 'Re: Hi', depth: 2 }]);
+  assert.deepEqual(second.changes, { added: 1, removed: 1, unchanged: 2 });
+  // The look issued no refs: the ordinary read's refs are sent as they are.
   await ws.run(engine({ op: 'click', ref: '@snap2:e1' }), send);
   assert.deepEqual(sent.at(-1), { op: 'click', ref: '@snap2:e1' });
-  // Inside a batch too.
-  extraSend = false;
-  await ws.run(engine({ op: 'snapshot', windowId: 'w1' }), send);
-  await ws.run(engine({ op: 'snapshot', windowId: 'w1' }), send);
-  await ws.run(engine({ op: 'batch', steps: [{ op: 'click', ref: '@snap4:e1' }] }), send);
-  assert.deepEqual((sent.at(-1) as any).steps, [{ op: 'click', ref: '@snap5:e1' }]);
-});
-
-test('refs never carry across filters, and verify answers with changes', async () => {
-  const ws2 = new AgentWorkspace();
+  const third = (await ws.run(engine({ op: 'snapshot', windowId: 'w1', changes: true }), send)) as any;
+  assert.deepEqual(third.controls, []);
+  assert.match(third.next, /Nothing changed/);
+  // Other filters, limits and agents are compared separately.
+  const other = (await ws.run(engine({ op: 'snapshot', windowId: 'w1', changes: true, limit: 2 }), send)) as any;
+  assert.equal(other.controls.length, 2);
+  assert.equal(other.changes, undefined);
+  await assert.rejects(ws.run(engine({ op: 'snapshot', windowId: 'w1', changes: true, menu: true }), send), /changes/);
+  // An older host ignores the look flag: a full read, said so.
+  const old = new AgentWorkspace();
   const h = fakeHost();
-  await ws2.run(engine({ op: 'snapshot', windowId: 'w1' }), h.send);
-  await ws2.run(engine({ op: 'snapshot', windowId: 'w1', query: 'Send' }), h.send);
-  await ws2.run(engine({ op: 'click', ref: '@snap1:e1' }), h.send);
-  assert.deepEqual(h.sent.at(-1), { op: 'click', ref: '@snap1:e1' });
-  // verify after a whole-window read: nothing changed in this fake, so no rows.
-  const v = (await ws2.run(engine({ op: 'click', ref: '@snap2:e1', verify: true }), h.send)) as any;
-  assert.equal(v.ok, true);
-  assert.ok(Array.isArray(v.snapshot.controls));
-  const ws3 = new AgentWorkspace();
-  const h3 = fakeHost();
-  await ws3.run(engine({ op: 'snapshot', windowId: 'w1' }), h3.send);
-  const v3 = (await ws3.run(engine({ op: 'click', ref: '@snap1:e1', verify: true }), h3.send)) as any;
-  // The fake's Body text and refs are the same rows: nothing new.
-  assert.deepEqual(v3.snapshot.controls, []);
-  assert.deepEqual(v3.snapshot.changes, { unchanged: 3, removed: 0 });
-  assert.match(v3.snapshot.next, /Nothing changed/);
-  await assert.rejects(ws3.run(engine({ op: 'snapshot', windowId: 'w1', changes: true, waitSeconds: 3, query: 'x' }), h3.send), /changes/);
+  const full = (await old.run(engine({ op: 'snapshot', windowId: 'w1', changes: true }), h.send)) as any;
+  assert.equal(full.controls.length, 3);
+  assert.match(full.next, /full read/);
 });

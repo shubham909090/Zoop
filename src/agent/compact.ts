@@ -7,7 +7,7 @@ type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => !!v && typeof v === 'object' && !Array.isArray(v);
 const SKIP = new Set(['ref', 'role', 'name', 'description', 'value', 'states', 'actions', 'depth']);
 
-/** Long texts (chat messages, page paragraphs) are cut in big reads; a narrow read shows them whole. */
+/** Long texts (chat messages, page paragraphs) are cut in big whole-window reads; a filtered read shows them whole. */
 export const CLIP = { controls: 25, chars: 160 };
 const clip = (s: string, max: number) => (s.length > max ? `${s.slice(0, max)}…(+${s.length - max})` : s);
 
@@ -42,7 +42,8 @@ export function compactResult(value: unknown): unknown {
   for (const [k, v] of Object.entries(value)) {
     // Only snapshot controls (a role, no test-browser element handle).
     const snapshot = Array.isArray(v) && v.every(c => isObj(c) && typeof c.role === 'string' && !('element' in c));
-    const max = snapshot && v.length > CLIP.controls ? CLIP.chars : Infinity;
+    // A search or role read (totalControls set) shows whole texts: the match may sit late in them.
+    const max = snapshot && v.length > CLIP.controls && !('totalControls' in value) ? CLIP.chars : Infinity;
     out[k] = k === 'controls' && snapshot ? (v as Obj[]).map(c => controlLine(c, max)) : compactResult(v);
   }
   return out;

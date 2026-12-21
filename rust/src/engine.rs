@@ -862,10 +862,22 @@ impl Engine {
             self.check()?;
         }
         if op == "snapshot" {
-            w.refs.clear();
-            w.menu.clear();
+            // A look (observe) issues no refs: it reads through its own reference
+            // store and leaves this window's refs, menu and depth as they were.
+            let observe = r["observe"] == true;
             let menu = r["menu"] == true;
             let popover = r["popover"] == true;
+            ensure!(
+                !(observe && (menu || popover || panel.is_some())),
+                "Look at a window, not a menu, popover or panel"
+            );
+            let look = if observe { Some(private_home()?) } else { None };
+            let home = look.as_ref().map_or(home.clone(), |l| l.path().to_owned());
+            let mut spare = HashSet::new();
+            if !observe {
+                w.refs.clear();
+                w.menu.clear();
+            }
             ensure!(
                 !(menu || popover)
                     || (cfg!(target_os = "macos") && panel.is_none() && !(menu && popover)),
@@ -1011,7 +1023,7 @@ impl Engine {
                     let again = unique(&after, &id)?;
                     ensure!(again["pid"] == owner.0 && again["app"] == owner.1);
                 }
-                {
+                if !observe {
                     let mut scopes = self.scopes.lock().unwrap();
                     ensure!(
                         scopes.len() < 65536,
@@ -1028,7 +1040,7 @@ impl Engine {
                     &d["tree"],
                     0,
                     &mut controls,
-                    &mut w.refs,
+                    if observe { &mut spare } else { &mut w.refs },
                     if d["identity_unproven"] == true {
                         ""
                     } else {
@@ -1046,8 +1058,10 @@ impl Engine {
                     items.retain(|r, _| w.refs.contains(r));
                     w.menu = items;
                 }
-                w.deep =
-                    r["deep"] == true || (d["complete"] != true && browser(string(&win["app"])));
+                if !observe {
+                    w.deep = r["deep"] == true
+                        || (d["complete"] != true && browser(string(&win["app"])));
+                }
                 let owner_input = owner_input || sensitive_search;
                 let complete = !owner_input
                     && r.get("query").is_none()
@@ -1097,7 +1111,9 @@ impl Engine {
                     // One observation only. Reprove ownership after the delay and
                     // invalidate every ref from the partial response.
                     retried = true;
-                    w.refs.clear();
+                    if !observe {
+                        w.refs.clear();
+                    }
                     tokio::time::sleep(Duration::from_millis(90)).await;
                     self.check()?;
                     let windows = self.read_list().await?;
@@ -1108,15 +1124,22 @@ impl Engine {
                     );
                     continue;
                 }
-                if thin {
-                    w.refs.clear();
+                if thin || observe {
+                    if !observe {
+                        w.refs.clear();
+                    }
                     for c in &mut controls {
                         c.as_object_mut().unwrap().remove("ref");
                     }
                 }
-                return Ok(
-                    json!({"ok":true,"batchVerify":true,"ownerInputRequired":owner_input,"contentMissing":thin,"readRetried":retried,"searched":d["note"].is_string(),"next":if let Some(n)=d["note"].as_str().filter(|_| !owner_input && !thin){n}else if owner_input{"Let the owner take control for private input. Do not capture or type credentials."}else if thin{"Check the exact window and refresh a scoped snapshot. Only use a fresh photo with approved screen sharing. Never guess a target."}else{"Use only refs from this snapshot."},"windowId":id,"snapshotId":sid,"title":win["title"],"app":win["app"],"complete":!thin&&d["complete"]==true&&controls.len()<600,"identityUnproven":d["identity_unproven"]==true,"controls":controls}),
-                );
+                let mut read = json!({"ok":true,"batchVerify":true,"ownerInputRequired":owner_input,"contentMissing":thin,"readRetried":retried,"searched":d["note"].is_string(),"next":if let Some(n)=d["note"].as_str().filter(|_| !owner_input && !thin){n}else if owner_input{"Let the owner take control for private input. Do not capture or type credentials."}else if thin{"Check the exact window and refresh a scoped snapshot. Only use a fresh photo with approved screen sharing. Never guess a target."}else{"Use only refs from this snapshot."},"windowId":id,"snapshotId":if observe{V::Null}else{json!(sid)},"title":win["title"],"app":win["app"],"complete":!thin&&d["complete"]==true&&controls.len()<600,"identityUnproven":d["identity_unproven"]==true,"controls":controls});
+                if observe {
+                    read["observed"] = json!(true);
+                    read["next"] = json!(
+                        "A look: no refs issued. Refs from your last ordinary read are unchanged."
+                    );
+                }
+                return Ok(read);
             }
         }
         // Retain the input and window locks across the foreground check. A
@@ -2432,6 +2455,13 @@ esac
     assert_eq!(a["controls"][0]["ref"], "@snap1A:e1");
     assert_eq!(b["controls"][0]["ref"], "@snap2A:e1");
     e.run(&r1).await?;
+    // A look issues no refs and keeps @snap1B usable (the controls below).
+    let look = e
+        .run(&json!({"op":"snapshot","windowId":"w-1","observe":true}))
+        .await?;
+    assert_eq!(look["observed"], true);
+    assert!(look["snapshotId"].is_null() && look["controls"][0].get("ref").is_none());
+    assert_eq!(look["controls"][0]["name"], "Label");
     assert!(
         e.run(&json!({"op":"click","ref":"@snap1A:e1"}))
             .await

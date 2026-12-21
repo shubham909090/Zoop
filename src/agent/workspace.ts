@@ -3,9 +3,9 @@
 // every step is one ordinary EngineRequest sent through `send`, so the host's
 // grants, stale-ref checks and activity log apply to each step as before.
 //
-// Keep only window ids and short keyed digests of controls: role/name for matching
-// after native ambiguity, whole rows for "what changed" reads and for carrying an
-// unchanged control's ref to a newer read. Never cache field values, images or
+// Keep only window ids and short keyed digests: role/name for matching controls
+// after native ambiguity, and whole rows of each agent's last read per window
+// and filters for "what changed" looks. Never cache field values, images or
 // text between calls.
 // WorkspaceError carries structured recovery details through CLI and MCP.
 
@@ -25,9 +25,6 @@ type Control = { ref?: string; role?: string; name?: string; value?: string; des
 export const WORKSPACE_LIMITS = { windowIds: 5, candidates: 20, apps: 30, knownSnapshots: 64, responseChars: 900_000, filterChars: 200 };
 
 const EXTRA_FIELDS = ['visualFallback', 'app', 'title', 'group', 'windowIds', 'interactive', 'query', 'role', 'limit', 'waitSeconds', 'changes', 'verify', 'expect'];
-const REF_OPS = new Set(['click', 'control', 'rightClick', 'scroll', 'setValue']);
-/** What a read covered: reads compare or carry refs only within the same scope. */
-const scopeOf = (r: Obj) => JSON.stringify([r.query ?? null, r.role ?? null, r.interactive === true, r.menu === true, r.popover === true]);
 const REF_SNAPSHOT = /^@([A-Za-z0-9_-]{3,64}):e\d{1,7}$/;
 // Engine refusals raised before anything reaches the app (src/engine.ts).
 const NOT_SENT_CODES = new Set(['INVALID_REQUEST', 'INVALID_REF', 'STALE_REF', 'UNKNOWN_REF', 'TEXT_TOO_LARGE', 'DESKTOP_BUSY', 'APP_NOT_RESPONDING', 'ELEVATED_WINDOW']);
@@ -178,11 +175,12 @@ export class AgentWorkspace {
   private snapshotWindows = new Map<string, string>();
   private signatures = new Map<string, Map<string,string>>();
   private batchVerify = new Set<string>();
-  /** Per read, in order: the control's ref (if any) and a keyed digest of its whole row. */
-  private rows = new Map<string, {scope: string; list: [string | undefined, string][]}>();
-  /** The newest read of each window. */
-  private latest = new Map<string, string>();
+  /** Keyed digests of the rows each agent last saw of a window with given filters. */
+  private seen = new Map<string, string[]>();
   private key = randomBytes(32);
+  private digest(value: unknown) {
+    return bytesToHex(hmac(sha256,this.key,JSON.stringify(value)).subarray(0,10));
+  }
   private signature(c:Control) {
     return bytesToHex(hmac(sha256,this.key,JSON.stringify([c.role,c.name])).subarray(0,12));
   }
@@ -199,8 +197,7 @@ export class AgentWorkspace {
     this.snapshotWindows.clear();
     this.signatures.clear();
     this.batchVerify.clear();
-    this.rows.clear();
-    this.latest.clear();
+    this.seen.clear();
     this.key=randomBytes(32);
   }
 
@@ -247,74 +244,6 @@ export class AgentWorkspace {
   }
 
   private async execute(raw:Obj,agent:string,use:(ids:string[])=>void,send:Send,photo?: (windowId:string)=>Promise<unknown>):Promise<unknown>{
-    const moved:{from:string;to:string}[]=[];
-    raw=this.carry(raw,agent,moved);
-    const result=await this.dispatch(raw,agent,use,send,photo);
-    return moved.length && isObj(result) ? {...result,refsUpdated:moved} : result;
-  }
-
-  /**
-   * A ref from an older read of a window this agent read again names the same
-   * control in the newer read when its whole row is unchanged and appears as
-   * often in both reads (matched by order). Anything else stays as given, so
-   * the engine refuses it as stale before sending.
-   */
-  private carry(raw:Obj,agent:string,moved:{from:string;to:string}[]):Obj{
-    const one=(step:unknown):unknown=>{
-      if(!isObj(step)||!REF_OPS.has(String(step.op))||typeof step.ref!=='string')return step;
-      const to=this.newer(step.ref,agent);
-      if(!to)return step;
-      moved.push({from:step.ref,to});
-      return {...step,ref:to};
-    };
-    if(raw.op==='batch'&&Array.isArray(raw.steps))return {...raw,steps:raw.steps.map(one)};
-    return one(raw) as Obj;
-  }
-
-  private newer(ref:string,agent:string):string|undefined{
-    const sid=REF_SNAPSHOT.exec(ref)?.[1];
-    const windowId=sid&&this.snapshotWindows.get(sid);
-    const latest=windowId&&this.latest.get(windowId);
-    if(!sid||!latest||latest===sid||this.readers.get(sid)!==agent||this.readers.get(latest)!==agent)return;
-    const old=this.rows.get(sid), now=this.rows.get(latest);
-    if(!old||!now||old.scope!==now.scope)return;
-    const at=old.list.findIndex(([r])=>r===ref);
-    if(at<0)return;
-    const digest=old.list[at][1];
-    const nth=old.list.slice(0,at).filter(([,d])=>d===digest).length;
-    const same=now.list.filter(([,d])=>d===digest);
-    if(same.length!==old.list.filter(([,d])=>d===digest).length)return;
-    return same[nth][0];
-  }
-
-  /** Rows of the newer read that the older one lacked, by position, plus counts. */
-  private changes(base:string|undefined,sid:unknown,agent:string){
-    const old=base&&this.rows.get(base), now=typeof sid==='string'&&this.rows.get(sid);
-    if(!old||!now||base===sid||old.scope!==now.scope||this.readers.get(base)!==agent)return;
-    const left=new Map<string,number>();
-    for(const [,d] of old.list)left.set(d,(left.get(d)??0)+1);
-    const added=new Set<number>();
-    now.list.forEach(([,d],i)=>{
-      const n=left.get(d)??0;
-      if(n>0)left.set(d,n-1); else added.add(i);
-    });
-    let removed=0;
-    for(const n of left.values())removed+=n;
-    return {added,unchanged:now.list.length-added.size,removed};
-  }
-
-  /** Keeps only the new or changed controls of a fresh read, with a short summary. */
-  private onlyChanges(read:unknown,base:string|undefined,agent:string):unknown{
-    if(!isObj(read)||read.ok!==true||!Array.isArray(read.controls)||read.contentMissing===true||read.ownerInputRequired===true||read.identityUnproven===true)return read;
-    const diff=this.changes(base,read.snapshotId,agent);
-    if(!diff)return read;
-    return {...read,controls:read.controls.filter((_,i)=>diff.added.has(i)),
-      changes:{unchanged:diff.unchanged,removed:diff.removed},
-      next:diff.added.size||diff.removed?'Only new or changed controls are listed. Refs from your previous read still work for unchanged ones.':
-        'Nothing changed since your previous read. Its refs still work.'};
-  }
-
-  private async dispatch(raw:Obj,agent:string,use:(ids:string[])=>void,send:Send,photo?: (windowId:string)=>Promise<unknown>):Promise<unknown>{
     // Check all targets synchronously before sending even the first batch step.
     const generation = this.generation;
     const guard=(parsed:EngineRequest)=>{
@@ -470,11 +399,8 @@ export class AgentWorkspace {
         throw error;
       }
       if (generation !== this.generation) throw new SessionChanged();
-      if (request.op === 'batch' && isObj(result) && Array.isArray(result.results) && Array.isArray(request.steps)) {
-        const last=request.steps.at(-1);
-        this.learn(result.results.at(-1),agent,isObj(last)&&last.op==='snapshot'?scopeOf(last):undefined);
-      }
-      this.learn(result,agent,request.op==='snapshot'?scopeOf(request):undefined);
+      if (request.op === 'batch' && isObj(result) && Array.isArray(result.results)) this.learn(result.results.at(-1),agent);
+      this.learn(result,agent);
       return result;
     };
     try {
@@ -520,7 +446,7 @@ export class AgentWorkspace {
         case 'scroll':
         case 'click':
         case 'setValue':
-          return await this.act(raw, agent, step);
+          return await this.act(raw, step);
         default:
           throw new Error(`Op "${String(raw.op)}" takes no extra options.`);
       }
@@ -533,29 +459,19 @@ export class AgentWorkspace {
   }
 
   private forget(id: string): void {
-    const windowId=this.snapshotWindows.get(id);
-    if(windowId&&this.latest.get(windowId)===id)this.latest.delete(windowId);
-    this.rows.delete(id);
     this.snapshotWindows.delete(id);
     this.signatures.delete(id);
     this.readers.delete(id);
     this.batchVerify.delete(id);
   }
 
-  private learn(result: unknown,agent:string,scope?:string): void {
+  private learn(result: unknown,agent:string): void {
     if (!isObj(result) || result.ok !== true || typeof result.snapshotId !== 'string' || typeof result.windowId !== 'string') return;
     const digests=new Map<string,string>();
-    const list:[string|undefined,string][]=[];
-    if(Array.isArray(result.controls))for(const c of result.controls.slice(0,3000)){
-      if(!isObj(c))continue;
-      const ref=typeof c.ref==='string' && c.ref.length<=90 ? c.ref : undefined;
-      if(ref && typeof c.name==='string' && c.name)digests.set(ref,this.signature(c));
-      list.push([ref,bytesToHex(hmac(sha256,this.key,JSON.stringify([controlLine({...c,ref:undefined}),c.depth??null])).subarray(0,10))]);
+    if(Array.isArray(result.controls))for(const c of result.controls.slice(0,1500)){
+      if(isObj(c) && typeof c.ref==='string' && c.ref.length<=90 && typeof c.name==='string' && c.name)
+        digests.set(c.ref,this.signature(c));
     }
-    // Rows are kept only for a known scope of a complete list (all controls learned).
-    if(scope!==undefined && Array.isArray(result.controls) && result.controls.length<=3000)this.rows.set(result.snapshotId,{scope,list});
-    else this.rows.delete(result.snapshotId);
-    this.latest.set(result.windowId,result.snapshotId);
     if(result.batchVerify===true)this.batchVerify.add(result.snapshotId);
     else this.batchVerify.delete(result.snapshotId);
     this.signatures.set(result.snapshotId,digests);
@@ -564,9 +480,6 @@ export class AgentWorkspace {
     this.readers.set(result.snapshotId,agent);
     while (this.snapshotWindows.size > WORKSPACE_LIMITS.knownSnapshots) {
       const oldest=this.snapshotWindows.keys().next().value as string;
-      const windowId=this.snapshotWindows.get(oldest);
-      if(windowId&&this.latest.get(windowId)===oldest)this.latest.delete(windowId);
-      this.rows.delete(oldest);
       this.signatures.delete(oldest);
       this.readers.delete(oldest);
       this.batchVerify.delete(oldest);
@@ -605,7 +518,6 @@ export class AgentWorkspace {
   private async snapshot(raw: Obj, agent: string, step: (r: Obj) => Promise<unknown>, photo?: (windowId:string)=>Promise<unknown>): Promise<unknown> {
     const visual=optFlag(raw,'visualFallback');
     const changes=optFlag(raw,'changes');
-    if(changes && (visual || raw.waitSeconds!==undefined))throw Error('Use changes without visual fallback or waiting.');
     if(visual && raw.windowIds!==undefined)throw Error('Visual fallback needs one foreground window.');
     const filter = readFilter(raw);
     const search = {...(filter.role?{role:filter.role}:{}),...(filter.interactive?{interactive:true}:{}),...(filter.query?{query:filter.query}:{}), ...(optFlag(raw,'deep')?{deep:true}:{}), ...(optFlag(raw,'menu')?{menu:true}:{}), ...(optFlag(raw,'popover')?{popover:true}:{})};
@@ -613,11 +525,10 @@ export class AgentWorkspace {
     // A cut-off list must never look "thin" and trigger a photo.
     if(visual && filter.limit!==undefined)throw Error('Use limit without visual fallback.');
     if(search.menu&&search.popover)throw Error('Choose menu or popover.');
-    // The newest earlier read of the window, before this read replaces it.
+    if(changes && (visual || raw.waitSeconds!==undefined || search.menu || search.popover))throw Error('Use changes on a window read, without visual fallback, waiting, menu or popover.');
     const read1=async (windowId:string, budget:number)=>{
-      const base=this.latest.get(windowId);
-      const fresh=await step({op:'snapshot',windowId,...search});
-      return shape(changes?this.onlyChanges(fresh,base,agent):fresh,filter,budget);
+      const fresh=await step({op:'snapshot',windowId,...search,...(changes?{observe:true}:{})});
+      return this.compare(shape(fresh,filter,budget),changes,agent,windowId,[search,filter.limit??null]);
     };
     const byName = raw.app !== undefined || raw.title !== undefined;
     const forms = [raw.windowId !== undefined, raw.windowIds !== undefined, byName].filter(Boolean).length;
@@ -737,7 +648,40 @@ export class AgentWorkspace {
     }
   }
 
-  private async act(raw: Obj, agent: string, step: (r: Obj) => Promise<unknown>): Promise<unknown> {
+  /**
+   * Remembers what this agent saw of the window (keyed digests only). With
+   * `changes`, the read was a look that issued no refs: list only rows the
+   * agent's previous read with the same filters lacked.
+   */
+  private compare(read:unknown,changes:boolean,agent:string,windowId:string,scope:unknown):unknown{
+    const key=this.digest([agent,windowId,scope]);
+    if(!isObj(read)||read.ok!==true||!Array.isArray(read.controls)||read.contentMissing===true||read.identityUnproven===true){
+      this.seen.delete(key);
+      return read;
+    }
+    const rows=(read.controls as Obj[]).map(c=>this.digest([controlLine({...c,ref:undefined}),c.depth??null]));
+    const before=this.seen.get(key);
+    this.seen.delete(key);
+    this.seen.set(key,rows);
+    while(this.seen.size>WORKSPACE_LIMITS.knownSnapshots)this.seen.delete(this.seen.keys().next().value as string);
+    if(!changes)return read;
+    // An older host ignores the look-only flag: this was an ordinary read.
+    if(read.observed!==true)return {...read,next:'This host cannot look without issuing refs, so this is a full read. Use only refs from it.'};
+    if(!before||read.ownerInputRequired===true)
+      return {...read,next:'No earlier read of this window with these filters to compare, so everything is listed. This look issued no refs; refs from your last ordinary read still work as before.'};
+    const left=new Map<string,number>();
+    for(const d of before)left.set(d,(left.get(d)??0)+1);
+    const added=rows.map(d=>{const n=left.get(d)??0; if(n>0){left.set(d,n-1);return false;} return true;});
+    let removed=0;
+    for(const n of left.values())removed+=n;
+    const shown=(read.controls as unknown[]).filter((_,i)=>added[i]);
+    const {totalControls:_t,shownControls:_s,...rest}=read;
+    return {...rest,controls:shown,changes:{added:shown.length,removed,unchanged:rows.length-shown.length},
+      next:shown.length||removed?'Only rows new or changed since your previous read are listed (no refs: this was a look). Refs from your last ordinary read still work as before; take an ordinary read to act on a new control.':
+        'Nothing changed since your previous read.'};
+  }
+
+  private async act(raw: Obj, step: (r: Obj) => Promise<unknown>): Promise<unknown> {
     const expect = optText(raw, 'expect');
     const verify = optFlag(raw, 'verify') || expect !== undefined;
     const filter = readFilter(raw);
@@ -807,19 +751,18 @@ export class AgentWorkspace {
         controls.some(c => [c.name,c.value,c.description].some(v => typeof v==='string' && v.endsWith('…')));
       out.verified = controls.some(c => matchesText(c, expect)) ? true : partial ? null : false;
     }
-    // Compared with the read this ref came from: only what changed, when that read covered the whole window.
-    out.snapshot = shape(this.onlyChanges(snapshot, snapshotId, agent), filter, WORKSPACE_LIMITS.responseChars - 20_000);
+    out.snapshot = shape(snapshot, filter, WORKSPACE_LIMITS.responseChars - 20_000);
     if (failure) {
       out.next = 'Outcome unknown: it may have taken effect. Do not repeat it; check the fresh snapshot or ask the user.';
       throw new WorkspaceError(out);
     }
     out.next = !snapOk
-      ? 'The host reported the action done, but the fresh snapshot failed, so nothing was checked. Call remote_session, then take a snapshot; earlier refs for this window may be stale.'
+      ? 'The host reported the action done, but the fresh snapshot failed, so nothing was checked. Call remote_session, then take a snapshot; earlier refs for this window are stale.'
       : out.verified === true
         ? 'The expected text is in the fresh snapshot. That shows only that the text is there now, not that this action caused it. Use its refs from now on.'
         : out.verified === false
           ? 'The expected text is not in the fresh snapshot. Do not repeat the action blindly; look at the snapshot (the change may be elsewhere or later) or ask the user.'
-          : 'The host reported the action done; that alone does not show the intended effect. Check the fresh snapshot before the next step.';
+          : 'The host reported the action done; that alone does not show the intended effect. Check the fresh snapshot before the next step; earlier refs for this window are stale.';
     return out;
   }
 }

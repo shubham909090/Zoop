@@ -752,31 +752,39 @@ pub fn compact(v: V) -> V {
     fn walk(v: V) -> V {
         match v {
             V::Array(a) => V::Array(a.into_iter().map(walk).collect()),
-            V::Object(o) => V::Object(
-                o.into_iter()
-                    .map(|(k, v)| {
-                        let v = match v {
-                            // Only snapshot controls (a role, no test-browser element handle).
-                            V::Array(a)
-                                if k == "controls"
-                                    && a.iter().all(|c| {
-                                        c["role"].is_string() && c.get("element").is_none()
-                                    }) =>
-                            {
-                                let max = if a.len() > 25 { 160 } else { usize::MAX };
-                                V::Array(
-                                    a.iter()
-                                        .filter_map(V::as_object)
-                                        .map(|c| V::from(control_line(c, max)))
-                                        .collect(),
-                                )
-                            }
-                            v => walk(v),
-                        };
-                        (k, v)
-                    })
-                    .collect(),
-            ),
+            V::Object(o) => {
+                // A search or role read (totalControls set) shows whole texts.
+                let filtered = o.contains_key("totalControls");
+                V::Object(
+                    o.into_iter()
+                        .map(|(k, v)| {
+                            let v = match v {
+                                // Only snapshot controls (a role, no test-browser element handle).
+                                V::Array(a)
+                                    if k == "controls"
+                                        && a.iter().all(|c| {
+                                            c["role"].is_string() && c.get("element").is_none()
+                                        }) =>
+                                {
+                                    let max = if a.len() > 25 && !filtered {
+                                        160
+                                    } else {
+                                        usize::MAX
+                                    };
+                                    V::Array(
+                                        a.iter()
+                                            .filter_map(V::as_object)
+                                            .map(|c| V::from(control_line(c, max)))
+                                            .collect(),
+                                    )
+                                }
+                                v => walk(v),
+                            };
+                            (k, v)
+                        })
+                        .collect(),
+                )
+            }
             v => v,
         }
     }
@@ -1040,6 +1048,10 @@ mod tests {
             read(30)["controls"][0],
             format!("text \"{}…(+40)\"", "x".repeat(160))
         );
+        let search = compact(
+            json!({"totalControls": 90, "controls": vec![json!({"role":"text","name":long}); 30]}),
+        );
+        assert_eq!(search["controls"][0], format!("text \"{long}\""));
     }
 
     #[test]

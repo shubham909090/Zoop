@@ -60,8 +60,8 @@ export const CLI_USAGE = `Zoop agent CLI
         --visual-fallback: save an all-display photo if one foreground window lacks matching controls (Share screens required)
         snapshot filters: --interactive (only controls with refs)
                           --query TEXT  --role ROLE  --limit N (first N)
-                          --changes (only what is new or changed since your
-                          last read; its refs keep working for the rest)
+                          --changes (a look: only what is new or changed since
+                          your last read; issues no refs, keeps your refs)
   --cli click [--verify] [--expect TEXT] <ref>
                                     press an element                   (interact)
   --cli set-value [--verify] [--expect TEXT] <ref> <text>

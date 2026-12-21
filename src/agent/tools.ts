@@ -88,7 +88,7 @@ export const TOOLS: ToolSpec[] = [
         visualFallback:b('One foreground window only. If controls are unavailable or filters miss, capture all shared displays once. Requires Share screens. Disabled for detected private fields and credential searches.'),
         deep:b('Large or incomplete pages only. Allow a longer native read and resolution budget. Use new refs.'),
         menu:b('Mac only. Read the app menu bar (File, Edit, Insert...) for this window instead of the window itself. Clicking a menu ref brings the app to the front. Use with query, e.g. "Move To".'),
-        changes:{type:'boolean',description:'List only controls that are new or changed since your previous read of this window with the same filters; refs from that read keep working for the rest.'},
+        changes:{type:'boolean',description:'A look: list only controls new or changed since your previous read of this window with the same filters. It issues no refs, and refs from your last ordinary read stay as they were.'},
         waitSeconds:{type:'integer',minimum:1,maximum:300,description:'With windowId and query: keep reading (reads only) until a control matching query appears, up to this many seconds, e.g. a deploy showing "Success". Fails with NOT_FOUND after that.'},
         popover:b('Mac only. Read the popover this window just opened (chart or color picker, toolbar drop-down) when the window read does not show it.'),
         ...FILTERS,

@@ -30,4 +30,7 @@ test('long texts are cut only in big reads', () => {
   const one = (n: number) => compactResult({ controls: Array.from({ length: n }, () => ({ role: 'text', name: long })) }) as any;
   assert.equal(one(3).controls[0], JSON.stringify(long).replace(/^/, 'text '));
   assert.equal(one(30).controls[0], `text ${JSON.stringify('x'.repeat(160) + '…(+40)')}`);
+  // A search shows whole texts: its match may sit late in them.
+  const search = compactResult({ totalControls: 90, controls: Array.from({ length: 30 }, () => ({ role: 'text', name: long })) }) as any;
+  assert.equal(search.controls[0], `text ${JSON.stringify(long)}`);
 });
