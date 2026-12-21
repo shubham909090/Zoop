@@ -69,7 +69,9 @@ for(const before of schema){
      assert.deepEqual(props[key],{...value,description:value.description+' Disabled for detected private fields and credential searches.'});
    }else if(before.name!=='remote_window'||key!=='action')assert.deepEqual(props[key],value);
  }
- assert.deepEqual(next.inputSchema.required,before.inputSchema.required);
+ // remote_press also types a line (text), so key became optional; old calls still send it.
+ if(before.name==='remote_press')assert.deepEqual(next.inputSchema.required,['windowId']);
+ else assert.deepEqual(next.inputSchema.required,before.inputSchema.required);
 }
 const teamCalls=[
  {name:'remote_session',arguments:{team:'claim',agent:'web',resources:['w-1'],task:'Check',waitMs:100}},

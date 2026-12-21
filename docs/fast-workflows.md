@@ -30,6 +30,20 @@ zoop snapshot w-11 --query "Shipping" --deep
 
 Substitute IDs from your session. Reads can run across three windows at once. The last command searches the native result before the 600-control limit. Use deep mode only if a page is incomplete or a control is ambiguous. It gives the native reader more time. Every snapshot replaces that window’s previous references.
 
+## Keep reads small (Zoop Lab 0.7.0-dev.9)
+
+```sh
+zoop local snapshot w-11 --limit 40
+zoop local snapshot w-11 --changes
+zoop local wait-for w-11 "Deployed" 300
+```
+
+Reads print one line per control, such as `@s1:e5 textfield "Address" = "trello.com" focused`. A leading `zoop --json` or `ZOOP_JSON=1` returns the raw objects. `--limit N` returns only the first N controls and counts the rest. Texts over 300 characters end in `…`. `--query` shows the part around the match.
+
+`--changes` (MCP `changes: true`) is a look. It lists only controls that are new, changed or moved since your last read of that window with the same filters. A look issues no references and leaves your existing references usable. Take an ordinary read to act on a new control. After a batch, the next look lists everything.
+
+`wait-for` keeps reading, up to 300 seconds, until the text appears. It never sends input. It fails with `NOT_FOUND` at the deadline and stops early if a sign-in or code prompt appears. On a Mac, `windows` shows each Chrome window's profile, and `--title` also matches the profile name. On Windows, a frozen app returns `APP_NOT_RESPONDING`. An administrator window returns `ELEVATED_WINDOW`. Nothing is sent to either.
+
 ## Run a short plan
 
 With the new CLI, put known steps in one command. This saves a round trip per extra step. Each example below is independent. Use actual window IDs and current refs.
