@@ -24,6 +24,8 @@ type Control = { ref?: string; role?: string; name?: string; value?: string; des
 
 export const WORKSPACE_LIMITS = { windowIds: 5, candidates: 20, apps: 30, knownSnapshots: 64, responseChars: 900_000, filterChars: 200 };
 
+/** What a read covered: what-changed looks compare only reads of the same scope. */
+const scopeOf = (r: Obj) => [r.query ?? null, r.role ?? null, r.interactive === true, r.menu === true, r.popover === true, r.limit ?? null];
 const EXTRA_FIELDS = ['visualFallback', 'app', 'title', 'group', 'windowIds', 'interactive', 'query', 'role', 'limit', 'waitSeconds', 'changes', 'verify', 'expect'];
 const REF_SNAPSHOT = /^@([A-Za-z0-9_-]{3,64}):e\d{1,7}$/;
 // Engine refusals raised before anything reaches the app (src/engine.ts).
@@ -136,7 +138,7 @@ function shape(result: unknown, filter: Filter, budget: number): unknown {
   if (filtering(filter)) {
     const role = filter.role?.toLowerCase();
     controls = controls
-      .filter((c) => (!filter.interactive || typeof c.ref === 'string') && (!role || lower(c.role).includes(role)) && (!filter.query || matchesText(c, filter.query)))
+      .filter((c) => (!filter.interactive || typeof c.ref === 'string' || result.observed === true) && (!role || lower(c.role).includes(role)) && (!filter.query || matchesText(c, filter.query)))
       .map(({ depth: _depth, ...rest }) => rest);
     out.totalControls = result.controls.length;
     out.shownControls = controls.length;
@@ -160,6 +162,23 @@ function shape(result: unknown, filter: Filter, budget: number): unknown {
     out.note = [out.note, 'Response size limit: some controls were left out; narrow with interactive, query or role.'].filter(Boolean).join(' ');
   }
   return out;
+}
+
+/** Indexes of `now` that keep their order relative to `before` (longest common subsequence). */
+function sameInOrder(before: string[], now: string[]): Set<number> {
+  const n = before.length, m = now.length;
+  const kept = new Set<number>();
+  if (n * m > 4_000_000) return kept;
+  const len = new Uint16Array((n + 1) * (m + 1));
+  for (let i = n - 1; i >= 0; i--)
+    for (let j = m - 1; j >= 0; j--)
+      len[i * (m + 1) + j] = before[i] === now[j] ? len[(i + 1) * (m + 1) + j + 1] + 1 : Math.max(len[(i + 1) * (m + 1) + j], len[i * (m + 1) + j + 1]);
+  for (let i = 0, j = 0; i < n && j < m; ) {
+    if (before[i] === now[j]) { kept.add(j); i++; j++; }
+    else if (len[(i + 1) * (m + 1) + j] >= len[i * (m + 1) + j + 1]) i++;
+    else j++;
+  }
+  return kept;
 }
 
 type Win = { windowId: string; app: string; title: string; [k: string]: unknown };
@@ -406,7 +425,8 @@ export class AgentWorkspace {
     try {
       if (!extended) {
         try {
-          return await step(raw);
+          const result = await step(raw);
+          return raw.op === 'snapshot' && typeof raw.windowId === 'string' ? this.compare(result, false, agent, raw.windowId, scopeOf(raw)) : result;
         } catch (error) {
           if (error instanceof SessionChanged || error instanceof TeamBusy || error instanceof WorkspaceError) throw error;
           const failure = failureOf(error);
@@ -446,7 +466,7 @@ export class AgentWorkspace {
         case 'scroll':
         case 'click':
         case 'setValue':
-          return await this.act(raw, step);
+          return await this.act(raw, agent, step);
         default:
           throw new Error(`Op "${String(raw.op)}" takes no extra options.`);
       }
@@ -528,7 +548,7 @@ export class AgentWorkspace {
     if(changes && (visual || raw.waitSeconds!==undefined || search.menu || search.popover))throw Error('Use changes on a window read, without visual fallback, waiting, menu or popover.');
     const read1=async (windowId:string, budget:number)=>{
       const fresh=await step({op:'snapshot',windowId,...search,...(changes?{observe:true}:{})});
-      return this.compare(shape(fresh,filter,budget),changes,agent,windowId,[search,filter.limit??null]);
+      return this.compare(shape(fresh,filter,budget),changes,agent,windowId,scopeOf({...search,limit:filter.limit}));
     };
     const byName = raw.app !== undefined || raw.title !== undefined;
     const forms = [raw.windowId !== undefined, raw.windowIds !== undefined, byName].filter(Boolean).length;
@@ -543,7 +563,8 @@ export class AgentWorkspace {
         const read = shape(await step({ op: 'snapshot', windowId: raw.windowId, ...search }), filter, WORKSPACE_LIMITS.responseChars);
         const waited = Math.round((performance.now() - started) / 1000);
         if (!isObj(read) || read.ok !== true) return read;
-        if (Array.isArray(read.controls) && read.controls.length) return { ...read, found: true, waitedSeconds: waited };
+        if (Array.isArray(read.controls) && read.controls.length)
+          return { ...(this.compare(read, false, agent, raw.windowId, scopeOf({ ...search, limit: filter.limit })) as Obj), found: true, waitedSeconds: waited };
         // A sign-in or code prompt appeared instead: hand it to the owner now, not after the wait.
         if (read.ownerInputRequired === true) return { ...read, found: false, waitedSeconds: waited, next: ownerHint };
         // Misses replace each other: keep the ref table for other agents' reads.
@@ -591,7 +612,7 @@ export class AgentWorkspace {
         }
       };
       await Promise.all(Array.from({length:Math.min(unique.length,3)},readNext));
-      const out: Obj = { ok: true, snapshots, next: 'Each snapshot replaces older refs for its window. Act on refs from these results.' };
+      const out: Obj = { ok: true, snapshots, next: changes ? 'Looks only: no refs issued, and your earlier refs for these windows stay as they were.' : 'Each snapshot replaces older refs for its window. Act on refs from these results.' };
       if (stopped !== undefined) out.next = 'Reading stopped after a connection or session error. Call remote_session before reading or acting again.';
       return out;
     }
@@ -664,24 +685,20 @@ export class AgentWorkspace {
     this.seen.delete(key);
     this.seen.set(key,rows);
     while(this.seen.size>WORKSPACE_LIMITS.knownSnapshots)this.seen.delete(this.seen.keys().next().value as string);
-    if(!changes)return read;
+    // Private input and partial searches keep their own instructions.
+    if(!changes||read.ownerInputRequired===true||read.searched===true)return read;
     // An older host ignores the look-only flag: this was an ordinary read.
     if(read.observed!==true)return {...read,next:'This host cannot look without issuing refs, so this is a full read. Use only refs from it.'};
-    if(!before||read.ownerInputRequired===true)
-      return {...read,next:'No earlier read of this window with these filters to compare, so everything is listed. This look issued no refs; refs from your last ordinary read still work as before.'};
-    const left=new Map<string,number>();
-    for(const d of before)left.set(d,(left.get(d)??0)+1);
-    const added=rows.map(d=>{const n=left.get(d)??0; if(n>0){left.set(d,n-1);return false;} return true;});
-    let removed=0;
-    for(const n of left.values())removed+=n;
-    const shown=(read.controls as unknown[]).filter((_,i)=>added[i]);
-    const {totalControls:_t,shownControls:_s,...rest}=read;
-    return {...rest,controls:shown,changes:{added:shown.length,removed,unchanged:rows.length-shown.length},
-      next:shown.length||removed?'Only rows new or changed since your previous read are listed (no refs: this was a look). Refs from your last ordinary read still work as before; take an ordinary read to act on a new control.':
+    if(!before)return {...read,next:'No earlier read of this window with these filters to compare, so everything is listed. This look issued no refs; refs from your last ordinary read still work as before.'};
+    const kept=sameInOrder(before,rows);
+    const shown=(read.controls as unknown[]).filter((_,i)=>!kept.has(i));
+    const removed=before.length-kept.size;
+    return {...read,controls:shown,changes:{added:shown.length,removed,unchanged:kept.size},
+      next:shown.length||removed?'Only rows new, changed or moved since your previous read are listed (no refs: this was a look). Refs from your last ordinary read still work as before; take an ordinary read to act on a new control.':
         'Nothing changed since your previous read.'};
   }
 
-  private async act(raw: Obj, step: (r: Obj) => Promise<unknown>): Promise<unknown> {
+  private async act(raw: Obj, agent: string, step: (r: Obj) => Promise<unknown>): Promise<unknown> {
     const expect = optText(raw, 'expect');
     const verify = optFlag(raw, 'verify') || expect !== undefined;
     const filter = readFilter(raw);
@@ -751,7 +768,7 @@ export class AgentWorkspace {
         controls.some(c => [c.name,c.value,c.description].some(v => typeof v==='string' && v.endsWith('…')));
       out.verified = controls.some(c => matchesText(c, expect)) ? true : partial ? null : false;
     }
-    out.snapshot = shape(snapshot, filter, WORKSPACE_LIMITS.responseChars - 20_000);
+    out.snapshot = this.compare(shape(snapshot, filter, WORKSPACE_LIMITS.responseChars - 20_000), false, agent, windowId, scopeOf({ ...filter }));
     if (failure) {
       out.next = 'Outcome unknown: it may have taken effect. Do not repeat it; check the fresh snapshot or ask the user.';
       throw new WorkspaceError(out);

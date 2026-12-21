@@ -628,36 +628,51 @@ test('changes looks without issuing refs and lists only rows new since this agen
   const ws = new AgentWorkspace();
   let seq = 0;
   let subject = 'Hi';
+  let order = ['Alice', 'Bob'];
   const { sent, send } = fakeHost({
     snapshot: (r) => {
       const look = r.observe === true;
       const snap = `snap${++seq}`;
-      const ref = (n: number) => (look ? {} : { ref: `@${snap}:e${n}` });
+      let n = 0;
+      const ref = () => ({ ref: `@${snap}:e${++n}` });
       const list: any[] = [
-        { ...ref(1), role: 'button', name: 'Send', depth: 2 },
+        { ...ref(), role: 'button', name: 'Send', depth: 2 },
         { role: 'text', name: `Body of ${r.windowId}`, depth: 3 },
-        { ...ref(2), role: 'textfield', name: 'Subject', value: subject, depth: 2 },
+        { ...ref(), role: 'textfield', name: 'Subject', value: subject, depth: 2 },
+        ...order.map(name => ({ role: 'text', name, depth: 3 })),
       ];
-      return { ok: true, windowId: r.windowId, title: 't', app: 'a', snapshotId: look ? null : snap, complete: true, controls: list, ...(look ? { observed: true } : {}) };
+      // Like the engine: choose actionable rows, then a look drops their refs.
+      const shown = (r.interactive ? list.filter(c => c.ref) : list).map(({ ref: _r, ...c }) => (look ? c : { ...(_r ? { ref: _r } : {}), ...c }));
+      return { ok: true, windowId: r.windowId, title: 't', app: 'a', snapshotId: look ? null : snap, complete: true, controls: shown, ...(look ? { observed: true } : {}) };
     },
   });
-  // Nothing seen yet: everything is listed.
+  // Nothing seen yet: everything is listed, and no refs are issued.
   const first = (await ws.run(engine({ op: 'snapshot', windowId: 'w1', changes: true }), send)) as any;
   assert.deepEqual(sent.at(-1), { op: 'snapshot', windowId: 'w1', observe: true });
-  assert.equal(first.controls.length, 3);
+  assert.equal(first.controls.length, 5);
   assert.equal(first.changes, undefined);
+  // A plain read counts as seen: a later reversal is still reported.
+  subject = 'Approved';
   await ws.run(engine({ op: 'snapshot', windowId: 'w1' }), send);
-  subject = 'Re: Hi';
-  const second = (await ws.run(engine({ op: 'snapshot', windowId: 'w1', changes: true }), send)) as any;
-  assert.deepEqual(second.controls, [{ role: 'textfield', name: 'Subject', value: 'Re: Hi', depth: 2 }]);
-  assert.deepEqual(second.changes, { added: 1, removed: 1, unchanged: 2 });
-  // The look issued no refs: the ordinary read's refs are sent as they are.
+  subject = 'Hi';
+  const back = (await ws.run(engine({ op: 'snapshot', windowId: 'w1', changes: true }), send)) as any;
+  assert.deepEqual(back.controls, [{ role: 'textfield', name: 'Subject', value: 'Hi', depth: 2 }]);
+  assert.deepEqual(back.changes, { added: 1, removed: 1, unchanged: 4 });
+  // The look issued no refs: the plain read's refs are sent as they are.
   await ws.run(engine({ op: 'click', ref: '@snap2:e1' }), send);
   assert.deepEqual(sent.at(-1), { op: 'click', ref: '@snap2:e1' });
-  const third = (await ws.run(engine({ op: 'snapshot', windowId: 'w1', changes: true }), send)) as any;
-  assert.deepEqual(third.controls, []);
-  assert.match(third.next, /Nothing changed/);
-  // Other filters, limits and agents are compared separately.
+  const same = (await ws.run(engine({ op: 'snapshot', windowId: 'w1', changes: true }), send)) as any;
+  assert.deepEqual(same.controls, []);
+  assert.match(same.next, /Nothing changed/);
+  // A new order is a change.
+  order = ['Bob', 'Alice'];
+  const moved = (await ws.run(engine({ op: 'snapshot', windowId: 'w1', changes: true }), send)) as any;
+  assert.equal(moved.controls.length, 1);
+  // Interactive looks keep the engine's actionable rows.
+  await ws.run(engine({ op: 'snapshot', windowId: 'w1', interactive: true }), send);
+  const buttons = (await ws.run(engine({ op: 'snapshot', windowId: 'w1', interactive: true, changes: true }), send)) as any;
+  assert.deepEqual(buttons.changes, { added: 0, removed: 0, unchanged: 2 });
+  // Other limits are compared separately.
   const other = (await ws.run(engine({ op: 'snapshot', windowId: 'w1', changes: true, limit: 2 }), send)) as any;
   assert.equal(other.controls.length, 2);
   assert.equal(other.changes, undefined);

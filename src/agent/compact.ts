@@ -7,13 +7,9 @@ type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => !!v && typeof v === 'object' && !Array.isArray(v);
 const SKIP = new Set(['ref', 'role', 'name', 'description', 'value', 'states', 'actions', 'depth']);
 
-/** Long texts (chat messages, page paragraphs) are cut in big whole-window reads; a filtered read shows them whole. */
-export const CLIP = { controls: 25, chars: 160 };
-const clip = (s: string, max: number) => (s.length > max ? `${s.slice(0, max)}…(+${s.length - max})` : s);
-
 /** `@s1:e5 textfield "Address" = "trello.com" focused` */
-export function controlLine(c: Obj, max = Infinity): string {
-  const text = (v: unknown) => (typeof v === 'string' && v !== '' ? clip(v, max) : undefined);
+export function controlLine(c: Obj): string {
+  const text = (v: unknown) => (typeof v === 'string' && v !== '' ? v : undefined);
   const name = text(c.name);
   const description = text(c.description);
   const value = text(c.value);
@@ -42,9 +38,7 @@ export function compactResult(value: unknown): unknown {
   for (const [k, v] of Object.entries(value)) {
     // Only snapshot controls (a role, no test-browser element handle).
     const snapshot = Array.isArray(v) && v.every(c => isObj(c) && typeof c.role === 'string' && !('element' in c));
-    // A search or role read (totalControls set) shows whole texts: the match may sit late in them.
-    const max = snapshot && v.length > CLIP.controls && !('totalControls' in value) ? CLIP.chars : Infinity;
-    out[k] = k === 'controls' && snapshot ? (v as Obj[]).map(c => controlLine(c, max)) : compactResult(v);
+    out[k] = k === 'controls' && snapshot ? (v as Obj[]).map(controlLine) : compactResult(v);
   }
   return out;
 }

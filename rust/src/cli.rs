@@ -688,16 +688,7 @@ async fn rpc(p: &V, m: V) -> V {
 }
 /// One line per control, like src/agent/compact.ts: a page read stays about ten
 /// times smaller than the raw objects. ZOOP_JSON=1 (or a leading --json) keeps them raw.
-/// Long texts are cut in reads of more than 25 controls (max 160 characters).
-fn control_line(c: &serde_json::Map<String, V>, max: usize) -> String {
-    let clip = |s: &str| {
-        let n = s.chars().count();
-        if n > max {
-            format!("{}…(+{})", s.chars().take(max).collect::<String>(), n - max)
-        } else {
-            s.to_owned()
-        }
-    };
+fn control_line(c: &serde_json::Map<String, V>) -> String {
     let text = |k: &str| c.get(k).and_then(V::as_str).filter(|s| !s.is_empty());
     let (name, desc, value) = (text("name"), text("description"), text("value"));
     let has = |a: &str| {
@@ -713,10 +704,10 @@ fn control_line(c: &serde_json::Map<String, V>, max: usize) -> String {
     parts.push(text("role").unwrap_or("unknown").to_owned());
     let quote = |s: &str| V::from(s).to_string();
     if let Some(n) = name {
-        parts.push(quote(&clip(n)));
+        parts.push(quote(n));
     }
     if let Some(d) = desc.filter(|d| Some(*d) != name) {
-        parts.push(format!("desc {}", quote(&clip(d))));
+        parts.push(format!("desc {}", quote(d)));
     }
     // A field's text always shows, even when it repeats the name: no value means empty.
     let role = text("role").unwrap_or_default().to_ascii_lowercase();
@@ -724,7 +715,7 @@ fn control_line(c: &serde_json::Map<String, V>, max: usize) -> String {
         .iter()
         .any(|r| role.contains(r));
     if let Some(v) = value.filter(|v| editable || Some(*v) != name) {
-        parts.push(format!("= {}", quote(&clip(v))));
+        parts.push(format!("= {}", quote(v)));
     }
     for st in c.get("states").and_then(V::as_array).into_iter().flatten() {
         if let Some(st) = st.as_str().filter(|s| *s != "collapsed" || expands) {
@@ -752,39 +743,30 @@ pub fn compact(v: V) -> V {
     fn walk(v: V) -> V {
         match v {
             V::Array(a) => V::Array(a.into_iter().map(walk).collect()),
-            V::Object(o) => {
-                // A search or role read (totalControls set) shows whole texts.
-                let filtered = o.contains_key("totalControls");
-                V::Object(
-                    o.into_iter()
-                        .map(|(k, v)| {
-                            let v = match v {
-                                // Only snapshot controls (a role, no test-browser element handle).
-                                V::Array(a)
-                                    if k == "controls"
-                                        && a.iter().all(|c| {
-                                            c["role"].is_string() && c.get("element").is_none()
-                                        }) =>
-                                {
-                                    let max = if a.len() > 25 && !filtered {
-                                        160
-                                    } else {
-                                        usize::MAX
-                                    };
-                                    V::Array(
-                                        a.iter()
-                                            .filter_map(V::as_object)
-                                            .map(|c| V::from(control_line(c, max)))
-                                            .collect(),
-                                    )
-                                }
-                                v => walk(v),
-                            };
-                            (k, v)
-                        })
-                        .collect(),
-                )
-            }
+            V::Object(o) => V::Object(
+                o.into_iter()
+                    .map(|(k, v)| {
+                        let v = match v {
+                            // Only snapshot controls (a role, no test-browser element handle).
+                            V::Array(a)
+                                if k == "controls"
+                                    && a.iter().all(|c| {
+                                        c["role"].is_string() && c.get("element").is_none()
+                                    }) =>
+                            {
+                                V::Array(
+                                    a.iter()
+                                        .filter_map(V::as_object)
+                                        .map(|c| V::from(control_line(c)))
+                                        .collect(),
+                                )
+                            }
+                            v => walk(v),
+                        };
+                        (k, v)
+                    })
+                    .collect(),
+            ),
             v => v,
         }
     }
@@ -1038,22 +1020,6 @@ fn guarded_desktop_shortcuts() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn long_texts_are_cut_only_in_big_reads() {
-        let long = "x".repeat(200);
-        let read =
-            |n: usize| compact(json!({"controls": vec![json!({"role":"text","name":long}); n]}));
-        assert_eq!(read(3)["controls"][0], format!("text \"{long}\""));
-        assert_eq!(
-            read(30)["controls"][0],
-            format!("text \"{}…(+40)\"", "x".repeat(160))
-        );
-        let search = compact(
-            json!({"totalControls": 90, "controls": vec![json!({"role":"text","name":long}); 30]}),
-        );
-        assert_eq!(search["controls"][0], format!("text \"{long}\""));
-    }
-
     #[test]
     fn controls_print_as_short_lines() {
         let v = compact(json!({"ok":true,"snapshot":{"controls":[

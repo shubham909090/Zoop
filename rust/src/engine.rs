@@ -1883,10 +1883,14 @@ fn clip(v: &V) -> String {
     string(v).chars().take(300).collect()
 }
 // Preserve the matched part of long accessible text, including non-ASCII content.
+/// A cut end shows "…", so a check never takes a cut text for the whole of it.
 fn excerpt(text: &str, query: &str) -> String {
     let short: String = text.chars().take(300).collect();
-    if short.len() == text.len() || query.is_empty() || short.to_lowercase().contains(query) {
+    if short.len() == text.len() {
         return short;
+    }
+    if query.is_empty() || short.to_lowercase().contains(query) {
+        return format!("{short}…");
     }
     let folded = text.to_lowercase();
     let Some(offset) = folded.find(query) else {
@@ -1902,10 +1906,15 @@ fn excerpt(text: &str, query: &str) -> String {
         .count()
         .saturating_sub(45);
     let part: String = text.chars().skip(start).take(300).collect();
-    if start > 0 {
-        format!("…{part}")
+    let end = if start + part.chars().count() < text.chars().count() {
+        "…"
     } else {
-        part
+        ""
+    };
+    if start > 0 {
+        format!("…{part}{end}")
+    } else {
+        format!("{part}{end}")
     }
 }
 fn duplicate_refs(tree: &V) -> HashSet<&str> {
@@ -2275,7 +2284,10 @@ mod tests {
     fn query_in_long_text() {
         let text = "😀".repeat(999) + "Find me";
         assert!(!excerpt(&text, "").contains("Find me"));
+        assert!(excerpt(&text, "").ends_with('…'));
         assert!(excerpt(&text, "find me").ends_with("Find me"));
+        assert!(excerpt(&("Find me".to_owned() + &"x".repeat(400)), "find me").ends_with('…'));
+        assert_eq!(excerpt("short", ""), "short");
     }
     #[test]
     fn privacy() {
