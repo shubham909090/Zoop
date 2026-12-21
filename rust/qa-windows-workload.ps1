@@ -1,6 +1,7 @@
 # Dot-sourced by qa-windows.ps1 only inside a clean, attended VM.
 function Measure-ZoopWorkload {
     if (!$DisposableVM -or !$Attended) { throw "Requires both VM and attended flags" }
+    $env:ZOOP_JSON = "1"  # raw control objects for the checks below
     $fixtures = @()
     $tag = "Zoop" + [guid]::NewGuid().ToString("N").Substring(0,10)
     $trials = @()

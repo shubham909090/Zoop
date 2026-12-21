@@ -663,7 +663,14 @@ async fn rpc(p: &V, m: V) -> V {
                     let failed = v["ok"] == false;
                     (v, failed)
                 }
-                Err(e) => (json!(e.to_string()), true),
+                // Structured refusals (stale-ref candidates) get the same short controls.
+                Err(e) => (
+                    serde_json::from_str::<V>(&e.to_string())
+                        .ok()
+                        .filter(V::is_object)
+                        .unwrap_or_else(|| json!(e.to_string())),
+                    true,
+                ),
             };
             let jpg = v.as_object_mut().and_then(|o| o.remove("jpeg"));
             let v = compact(v);
@@ -702,7 +709,12 @@ fn control_line(c: &serde_json::Map<String, V>) -> String {
     if let Some(d) = desc.filter(|d| Some(*d) != name) {
         parts.push(format!("desc {}", quote(d)));
     }
-    if let Some(v) = value.filter(|v| Some(*v) != name) {
+    // A field's text always shows, even when it repeats the name: no value means empty.
+    let role = text("role").unwrap_or_default().to_ascii_lowercase();
+    let editable = ["field", "textarea", "combobox"]
+        .iter()
+        .any(|r| role.contains(r));
+    if let Some(v) = value.filter(|v| editable || Some(*v) != name) {
         parts.push(format!("= {}", quote(v)));
     }
     for st in c.get("states").and_then(V::as_array).into_iter().flatten() {
@@ -735,7 +747,13 @@ pub fn compact(v: V) -> V {
                 o.into_iter()
                     .map(|(k, v)| {
                         let v = match v {
-                            V::Array(a) if k == "controls" && a.iter().all(V::is_object) => {
+                            // Only snapshot controls (a role, no test-browser element handle).
+                            V::Array(a)
+                                if k == "controls"
+                                    && a.iter().all(|c| {
+                                        c["role"].is_string() && c.get("element").is_none()
+                                    }) =>
+                            {
                                 V::Array(
                                     a.iter()
                                         .filter_map(V::as_object)
@@ -884,7 +902,14 @@ pub async fn run(args: &[String]) -> Result<()> {
             {
                 start_hidden()?;
             }
+            let waiting = req["request"]["waitSeconds"].is_u64()
+                || req["command"]["request"]["waitSeconds"].is_u64();
             let mut v = ipc::call(req).await?;
+            // An older Zoop app ignores waitSeconds and answers one plain read.
+            ensure!(
+                !waiting || v["found"].is_boolean() || v["ok"] == false,
+                "This Zoop app is too old to wait. Update Zoop, then try again."
+            );
             if let Some(o) = v.as_object_mut() {
                 o.remove("jpeg");
             }
@@ -1008,6 +1033,18 @@ mod tests {
                 "combobox \"Size\" collapsed"
             ])
         );
+    }
+    #[test]
+    fn fields_show_their_text_and_web_controls_stay_objects() {
+        let v = compact(
+            json!({"controls":[{"ref":"@s:e1","role":"textfield","name":"Paris","value":"Paris"}]}),
+        );
+        assert_eq!(
+            v["controls"],
+            json!(["@s:e1 textfield \"Paris\" = \"Paris\""])
+        );
+        let web = json!({"controls":[{"role":"button","name":"Go","element":"b1"}]});
+        assert_eq!(compact(web.clone()), web);
     }
     #[test]
     fn wait_for_is_one_read_only_request() {

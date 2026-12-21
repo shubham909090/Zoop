@@ -170,10 +170,10 @@ export function createMcpHandler(call: Call, version: string, mode: Mode = 'desk
           const failed = !!result && typeof result === 'object' && (result as { ok?: unknown }).ok === false;
           return reply({ content: [{ type: 'text', text }], isError: failed });
         } catch (error) {
-          return reply({
-            content: [{ type: 'text', text: error instanceof Error ? error.message : String(error) }],
-            isError: true,
-          });
+          let text = error instanceof Error ? error.message : String(error);
+          // Structured refusals (stale-ref candidates) get the same short controls.
+          if (!rawJson()) try { const detail: unknown = JSON.parse(text); if (detail && typeof detail === 'object') text = JSON.stringify(compactResult(detail), null, 2); } catch { /* prose */ }
+          return reply({ content: [{ type: 'text', text }], isError: true });
         }
       }
       default:

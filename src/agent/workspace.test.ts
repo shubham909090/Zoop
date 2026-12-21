@@ -118,6 +118,19 @@ test('waitSeconds reads until the text shows, and only reads', async () => {
   assert.equal(never.error.code, 'NOT_FOUND');
 });
 
+test('a wait stops for private input, keeps no misses, and limit never triggers a photo', async () => {
+  const ws = new AgentWorkspace();
+  const { send } = fakeHost({ snapshot: (r: any) => ({ ok: true, windowId: r.windowId, snapshotId: `p${Math.random()}`.replace('.', ''), complete: true, controls: [], ownerInputRequired: true }) });
+  const r = (await ws.run(engine({ op: 'snapshot', windowId: 'w1', query: 'Dashboard', waitSeconds: 30 }), send)) as any;
+  assert.equal(r.found, false);
+  assert.equal(r.ownerInputRequired, true);
+  await assert.rejects(ws.run(engine({ op: 'snapshot', windowId: 'w1', limit: 1, visualFallback: true }), send, async () => ({})), /limit/);
+  const quiet = new AgentWorkspace();
+  const empty = fakeHost({ snapshot: (r: any) => ({ ok: true, windowId: r.windowId, snapshotId: `m${Math.random()}`.replace('.', ''), complete: true, controls: [] }) });
+  await refused(quiet.run(engine({ op: 'snapshot', windowId: 'w1', query: 'x', waitSeconds: 1 }), empty.send));
+  assert.equal((quiet as any).snapshotWindows.size, 0);
+});
+
 test('a Chrome profile name finds its window', async () => {
   const ws = new AgentWorkspace();
   const { send } = fakeHost({ windows: () => ({ ok: true, windows: [

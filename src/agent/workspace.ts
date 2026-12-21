@@ -449,6 +449,13 @@ export class AgentWorkspace {
     }
   }
 
+  private forget(id: string): void {
+    this.snapshotWindows.delete(id);
+    this.signatures.delete(id);
+    this.readers.delete(id);
+    this.batchVerify.delete(id);
+  }
+
   private learn(result: unknown,agent:string): void {
     if (!isObj(result) || result.ok !== true || typeof result.snapshotId !== 'string' || typeof result.windowId !== 'string') return;
     const digests=new Map<string,string>();
@@ -505,6 +512,8 @@ export class AgentWorkspace {
     const filter = readFilter(raw);
     const search = {...(filter.role?{role:filter.role}:{}),...(filter.interactive?{interactive:true}:{}),...(filter.query?{query:filter.query}:{}), ...(optFlag(raw,'deep')?{deep:true}:{}), ...(optFlag(raw,'menu')?{menu:true}:{}), ...(optFlag(raw,'popover')?{popover:true}:{})};
     if(visual && (search.menu||search.popover))throw Error('Visual fallback reads a window, not its menu bar or popover.');
+    // A cut-off list must never look "thin" and trigger a photo.
+    if(visual && filter.limit!==undefined)throw Error('Use limit without visual fallback.');
     if(search.menu&&search.popover)throw Error('Choose menu or popover.');
     const byName = raw.app !== undefined || raw.title !== undefined;
     const forms = [raw.windowId !== undefined, raw.windowIds !== undefined, byName].filter(Boolean).length;
@@ -520,6 +529,10 @@ export class AgentWorkspace {
         const waited = Math.round((performance.now() - started) / 1000);
         if (!isObj(read) || read.ok !== true) return read;
         if (Array.isArray(read.controls) && read.controls.length) return { ...read, found: true, waitedSeconds: waited };
+        // A sign-in or code prompt appeared instead: hand it to the owner now, not after the wait.
+        if (read.ownerInputRequired === true) return { ...read, found: false, waitedSeconds: waited, next: ownerHint };
+        // Misses replace each other: keep the ref table for other agents' reads.
+        if (typeof read.snapshotId === 'string') this.forget(read.snapshotId);
         // The last read lands on the deadline itself.
         const left = seconds * 1000 - (performance.now() - started);
         if (left <= 0)

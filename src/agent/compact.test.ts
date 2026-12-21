@@ -17,3 +17,10 @@ test('wait-for and limit parse into one snapshot request', () => {
   assert.throws(() => parseCliArgs(['wait-for','w-3','Success','900']));
   assert.deepEqual(parseCliArgs(['snapshot','w-3','--limit','40']),{kind:'engine',request:{op:'snapshot',windowId:'w-3',limit:'40'}});
 });
+
+test('a field always shows its text; test-browser controls stay objects', () => {
+  const out = compactResult({controls:[{ref:'@s1:e1',role:'textfield',name:'Paris',value:'Paris'}]}) as any;
+  assert.deepEqual(out.controls,['@s1:e1 textfield "Paris" = "Paris"']);
+  const web = {controls:[{role:'button',name:'Go',element:'b1'}]};
+  assert.deepEqual(compactResult(web), web);
+});

@@ -22,7 +22,9 @@ export function controlLine(c: Obj): string {
   parts.push(typeof c.role === 'string' ? c.role : 'unknown');
   if (name) parts.push(JSON.stringify(name));
   if (description && description !== name) parts.push('desc ' + JSON.stringify(description));
-  if (value && value !== name) parts.push('= ' + JSON.stringify(value));
+  // A field's text always shows, even when it repeats the name: no value means empty.
+  const editable = typeof c.role === 'string' && /field|textarea|combobox/i.test(c.role);
+  if (value && (value !== name || editable)) parts.push('= ' + JSON.stringify(value));
   parts.push(...(states as string[]));
   for (const [k, v] of Object.entries(c)) if (!SKIP.has(k) && v !== undefined && v !== null) parts.push(`${k}=${JSON.stringify(v)}`);
   return parts.join(' ');
@@ -34,7 +36,9 @@ export function compactResult(value: unknown): unknown {
   if (!isObj(value)) return value;
   const out: Obj = {};
   for (const [k, v] of Object.entries(value)) {
-    out[k] = k === 'controls' && Array.isArray(v) && v.every(isObj) ? v.map(controlLine) : compactResult(v);
+    // Only snapshot controls (a role, no test-browser element handle).
+    const snapshot = Array.isArray(v) && v.every(c => isObj(c) && typeof c.role === 'string' && !('element' in c));
+    out[k] = k === 'controls' && snapshot ? (v as Obj[]).map(controlLine) : compactResult(v);
   }
   return out;
 }

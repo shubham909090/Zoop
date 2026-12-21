@@ -105,6 +105,11 @@ export async function run(...args: string[]) {
   const req = parseCliArgs(args);
   if (req.kind === 'guide') return guideMarkdown();
   const data = await call(req);
+  // An older Zoop app ignores waitSeconds and answers one plain read.
+  const inner = req.kind === 'device' && req.action === 'run' ? req.command : req;
+  if (inner.kind === 'engine' && inner.request.waitSeconds !== undefined && data && typeof data === 'object' &&
+      typeof (data as { found?: unknown }).found !== 'boolean' && (data as { ok?: unknown }).ok !== false)
+    throw Error('This Zoop app is too old to wait. Update Zoop, then try again.');
   if (
     req.kind === 'engine' &&
     ['visual', 'snapshot'].includes(String(req.request.op)) &&

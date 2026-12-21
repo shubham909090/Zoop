@@ -75,7 +75,7 @@ mkdirSync(home);
 cleanup.push(() => rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
 
 // Child env: no inherited Node/Electron overrides, a throwaway HOME (the host runs the shell command there).
-const childEnv = { ...process.env, HOME: home, USERPROFILE: home };
+const childEnv = { ...process.env, HOME: home, USERPROFILE: home, ZOOP_JSON: '1' };
 for (const k of ['ELECTRON_RUN_AS_NODE', 'NODE_OPTIONS', 'ELECTRON_ENABLE_LOGGING']) delete childEnv[k];
 childEnv.CODEX_HOME = path.join(home, '.codex');
 childEnv.CLAUDE_CONFIG_DIR = path.join(home, '.claude');
