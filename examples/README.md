@@ -12,5 +12,7 @@ These upstream repositories were used to compare window targeting, input deliver
 | [openSkydive](https://github.com/ThinkFlowLab/openSkydive/blob/9647d60/src/core/remoteRouter.ts) · intent routing | 9647d60 |
 | [OpenSky](https://github.com/Abhishek764/opensky/blob/b832c69/src/opensky/engine.py) · planning and UI observation | b832c69 |
 | [agent-browser](https://github.com/vercel-labs/agent-browser/tree/d633611) · batching and fresh references | d633611 |
+| [cua-driver](https://github.com/trycua/cua/tree/5a345cf/libs/cua-driver) · change-only reads, carried refs, Chromium wake, hung and elevated windows | 5a345cf |
+| [Hermes Agent](https://github.com/NousResearch/hermes-agent/tree/148b9ea/tools/computer_use) · label caps, agent-facing computer use | 148b9ea |
 
 Keep checkouts in the ignored `release/examples/` folder. They are not build inputs.

@@ -321,6 +321,21 @@ pub fn keyboard_target(pid: u32, wid: usize) -> bool {
     }
 }
 
+/// Brings a background Chromium window's accessibility tree up to date before a read.
+pub fn ax_wake(pid: u32, wid: usize) {
+    #[cfg(target_os = "macos")]
+    {
+        unsafe extern "C" {
+            fn zoop_ax_wake(pid: u32, wid: u32);
+        }
+        if let Ok(id) = u32::try_from(wid) {
+            unsafe { zoop_ax_wake(pid, id) }
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (pid, wid);
+}
+
 /// The browser profile shown in a Chromium window's accessibility title
 /// ("Page - Google Chrome – Work"), so agents can pick the right profile from
 /// the window list. Mac only; None for other apps or when the title has none.

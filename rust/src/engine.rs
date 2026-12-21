@@ -826,6 +826,13 @@ impl Engine {
                 "Protected prompt. Hand control to the owner."
             );
         }
+        // A frozen app or an administrator window: say so now instead of timing out.
+        #[cfg(windows)]
+        if let Some(n) = id.strip_prefix("w-").and_then(|n| n.parse::<usize>().ok())
+            && let Some(why) = crate::windows::input_blocked(owner.0 as u32, n, op != "snapshot")
+        {
+            bail!(why)
+        }
         w.owner = Some(owner.clone());
         let selector = if let Some(p) = &panel {
             format!("--surface={}", string(&p["surface"]))
@@ -869,6 +876,19 @@ impl Engine {
             } else {
                 "--timeout-ms=8000"
             };
+            if browser(&owner.1)
+                && win["focused"] != true
+                && let (Ok(pid), Some(wid)) = (
+                    u32::try_from(owner.0),
+                    id.strip_prefix("w-").and_then(|n| n.parse::<usize>().ok()),
+                )
+            {
+                let _ = tokio::time::timeout(
+                    Duration::from_millis(800),
+                    tokio::task::spawn_blocking(move || system::ax_wake(pid, wid)),
+                )
+                .await;
+            }
             let started = Instant::now();
             let mut retried = false;
             let mut shallow = false;

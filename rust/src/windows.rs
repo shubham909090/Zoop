@@ -300,3 +300,58 @@ pub fn keyboard_target(pid: u32, wid: usize) -> Result<bool> {
         )
     }
 }
+
+/// Why input to this window cannot work, before anything is sent: a frozen
+/// app (each read or click would wait out its whole timeout) or a window that
+/// runs as administrator, which Windows silently shields from Zoop's input.
+pub fn input_blocked(pid: u32, wid: usize, input: bool) -> Option<&'static str> {
+    use ::windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::IsHungAppWindow};
+    if unsafe { IsHungAppWindow(HWND(wid as *mut _)) }.as_bool() {
+        return Some(
+            "The app is not responding. Nothing was sent. Wait a little, then read it again. (APP_NOT_RESPONDING)",
+        );
+    }
+    if input
+        && integrity(pid)
+            .zip(integrity(std::process::id()))
+            .is_some_and(|(t, own)| t > own)
+    {
+        return Some(
+            "This window runs as administrator, so Windows blocks Zoop's input. Nothing was sent. Hand control to the owner. (ELEVATED_WINDOW)",
+        );
+    }
+    None
+}
+
+/// The mandatory integrity level of a process (medium 0x2000, high 0x3000); None if unreadable.
+fn integrity(pid: u32) -> Option<u32> {
+    use windows_sys::Win32::{Foundation::CloseHandle, Security::*};
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if process.is_null() {
+            return None;
+        }
+        let mut token = std::ptr::null_mut();
+        let opened = OpenProcessToken(process, TOKEN_QUERY, &mut token) != 0;
+        CloseHandle(process);
+        if !opened {
+            return None;
+        }
+        let mut buf = [0u64; 16];
+        let mut len = 0;
+        let ok = GetTokenInformation(
+            token,
+            TokenIntegrityLevel,
+            buf.as_mut_ptr().cast(),
+            std::mem::size_of_val(&buf) as u32,
+            &mut len,
+        ) != 0;
+        CloseHandle(token);
+        if !ok {
+            return None;
+        }
+        let label = &*(buf.as_ptr() as *const TOKEN_MANDATORY_LABEL);
+        let count = *GetSidSubAuthorityCount(label.Label.Sid);
+        (count > 0).then(|| *GetSidSubAuthority(label.Label.Sid, u32::from(count) - 1))
+    }
+}

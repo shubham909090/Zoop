@@ -208,7 +208,7 @@ fn parse_command(args: &[String]) -> Result<V> {
             let allowed = match cmd.as_str() {
                 "windows" => "app title group",
                 "snapshot" => {
-                    "app title interactive query role limit deep menu popover visual-fallback"
+                    "app title interactive query role limit deep menu popover visual-fallback changes"
                 }
                 _ => "verify expect interactive query role limit",
             };
@@ -224,7 +224,7 @@ fn parse_command(args: &[String]) -> Result<V> {
             }
             r[key] = if matches!(
                 key,
-                "group" | "interactive" | "verify" | "deep" | "menu" | "popover"
+                "group" | "interactive" | "verify" | "deep" | "menu" | "popover" | "changes"
             ) {
                 ensure!(v.is_none());
                 json!(true)
@@ -688,7 +688,16 @@ async fn rpc(p: &V, m: V) -> V {
 }
 /// One line per control, like src/agent/compact.ts: a page read stays about ten
 /// times smaller than the raw objects. ZOOP_JSON=1 (or a leading --json) keeps them raw.
-fn control_line(c: &serde_json::Map<String, V>) -> String {
+/// Long texts are cut in reads of more than 25 controls (max 160 characters).
+fn control_line(c: &serde_json::Map<String, V>, max: usize) -> String {
+    let clip = |s: &str| {
+        let n = s.chars().count();
+        if n > max {
+            format!("{}…(+{})", s.chars().take(max).collect::<String>(), n - max)
+        } else {
+            s.to_owned()
+        }
+    };
     let text = |k: &str| c.get(k).and_then(V::as_str).filter(|s| !s.is_empty());
     let (name, desc, value) = (text("name"), text("description"), text("value"));
     let has = |a: &str| {
@@ -704,10 +713,10 @@ fn control_line(c: &serde_json::Map<String, V>) -> String {
     parts.push(text("role").unwrap_or("unknown").to_owned());
     let quote = |s: &str| V::from(s).to_string();
     if let Some(n) = name {
-        parts.push(quote(n));
+        parts.push(quote(&clip(n)));
     }
     if let Some(d) = desc.filter(|d| Some(*d) != name) {
-        parts.push(format!("desc {}", quote(d)));
+        parts.push(format!("desc {}", quote(&clip(d))));
     }
     // A field's text always shows, even when it repeats the name: no value means empty.
     let role = text("role").unwrap_or_default().to_ascii_lowercase();
@@ -715,7 +724,7 @@ fn control_line(c: &serde_json::Map<String, V>) -> String {
         .iter()
         .any(|r| role.contains(r));
     if let Some(v) = value.filter(|v| editable || Some(*v) != name) {
-        parts.push(format!("= {}", quote(v)));
+        parts.push(format!("= {}", quote(&clip(v))));
     }
     for st in c.get("states").and_then(V::as_array).into_iter().flatten() {
         if let Some(st) = st.as_str().filter(|s| *s != "collapsed" || expands) {
@@ -754,10 +763,11 @@ pub fn compact(v: V) -> V {
                                         c["role"].is_string() && c.get("element").is_none()
                                     }) =>
                             {
+                                let max = if a.len() > 25 { 160 } else { usize::MAX };
                                 V::Array(
                                     a.iter()
                                         .filter_map(V::as_object)
-                                        .map(|c| V::from(control_line(c)))
+                                        .map(|c| V::from(control_line(c, max)))
                                         .collect(),
                                 )
                             }
@@ -1020,6 +1030,18 @@ fn guarded_desktop_shortcuts() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn long_texts_are_cut_only_in_big_reads() {
+        let long = "x".repeat(200);
+        let read =
+            |n: usize| compact(json!({"controls": vec![json!({"role":"text","name":long}); n]}));
+        assert_eq!(read(3)["controls"][0], format!("text \"{long}\""));
+        assert_eq!(
+            read(30)["controls"][0],
+            format!("text \"{}…(+40)\"", "x".repeat(160))
+        );
+    }
+
     #[test]
     fn controls_print_as_short_lines() {
         let v = compact(json!({"ok":true,"snapshot":{"controls":[

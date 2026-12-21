@@ -115,6 +115,18 @@ int zoop_can_type(unsigned int pid, unsigned int wid) {
     }
 }
 
+// One window of an app by its window number, or nil.
+static id zoop_window(AXUIElementRef app, unsigned int wid) {
+    NSArray *wins = zoop_attr(app,kAXWindowsAttribute);
+    if (![wins isKindOfClass:NSArray.class]) return nil;
+    for (id w in wins) {
+        CGWindowID own = 0;
+        if (CFGetTypeID((__bridge CFTypeRef)w)==AXUIElementGetTypeID() &&
+            _AXUIElementGetWindow((__bridge AXUIElementRef)w,&own)==kAXErrorSuccess && own==wid) return w;
+    }
+    return nil;
+}
+
 // The accessibility title of one window (Chrome adds its profile there,
 // "Page - Google Chrome – Work"). 1 when found.
 int zoop_window_title(unsigned int pid, unsigned int wid, char *buffer, size_t capacity) {
@@ -122,19 +134,34 @@ int zoop_window_title(unsigned int pid, unsigned int wid, char *buffer, size_t c
         if (!AXIsProcessTrusted() || !pid || !wid || !capacity) return 0;
         AXUIElementRef app = AXUIElementCreateApplication((pid_t)pid);
         AXUIElementSetMessagingTimeout(app, 0.3);
-        NSArray *wins = zoop_attr(app,kAXWindowsAttribute);
+        id w = zoop_window(app, wid);
         CFRelease(app);
-        if (![wins isKindOfClass:NSArray.class]) return 0;
-        for (id w in wins) {
-            CGWindowID own = 0;
-            if (CFGetTypeID((__bridge CFTypeRef)w)!=AXUIElementGetTypeID() ||
-                _AXUIElementGetWindow((__bridge AXUIElementRef)w,&own)!=kAXErrorSuccess || own!=wid) continue;
-            NSString *title = zoop_attr((__bridge AXUIElementRef)w,kAXTitleAttribute);
-            if (![title isKindOfClass:NSString.class]) return 0;
-            snprintf(buffer, capacity, "%s", title.UTF8String ?: "");
-            return 1;
+        NSString *title = w ? zoop_attr((__bridge AXUIElementRef)w,kAXTitleAttribute) : nil;
+        if (![title isKindOfClass:NSString.class]) return 0;
+        snprintf(buffer, capacity, "%s", title.UTF8String ?: "");
+        return 1;
+    }
+}
+
+// Chromium stops updating the accessibility tree of a covered or background
+// window, so a read after an action can show the page from before it. One
+// hit-test in the middle of the window (read-only) brings the tree up to date.
+void zoop_ax_wake(unsigned int pid, unsigned int wid) {
+    @autoreleasepool {
+        if (!AXIsProcessTrusted() || !pid || !wid) return;
+        AXUIElementRef app = AXUIElementCreateApplication((pid_t)pid);
+        AXUIElementSetMessagingTimeout(app, 0.3);
+        id w = zoop_window(app, wid);
+        CGPoint at; CGSize size;
+        id p = w ? zoop_attr((__bridge AXUIElementRef)w,kAXPositionAttribute) : nil;
+        id z = w ? zoop_attr((__bridge AXUIElementRef)w,kAXSizeAttribute) : nil;
+        if (p && z && CFGetTypeID((__bridge CFTypeRef)p)==AXValueGetTypeID() && CFGetTypeID((__bridge CFTypeRef)z)==AXValueGetTypeID() &&
+            AXValueGetValue((__bridge AXValueRef)p,kAXValueCGPointType,&at) && AXValueGetValue((__bridge AXValueRef)z,kAXValueCGSizeType,&size) &&
+            size.width > 0 && size.height > 0) {
+            AXUIElementRef hit = NULL;
+            if (AXUIElementCopyElementAtPosition(app, at.x + size.width/2, at.y + size.height/2, &hit)==kAXErrorSuccess && hit) CFRelease(hit);
         }
-        return 0;
+        CFRelease(app);
     }
 }
 

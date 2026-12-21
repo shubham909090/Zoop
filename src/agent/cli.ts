@@ -60,6 +60,8 @@ export const CLI_USAGE = `Zoop agent CLI
         --visual-fallback: save an all-display photo if one foreground window lacks matching controls (Share screens required)
         snapshot filters: --interactive (only controls with refs)
                           --query TEXT  --role ROLE  --limit N (first N)
+                          --changes (only what is new or changed since your
+                          last read; its refs keep working for the rest)
   --cli click [--verify] [--expect TEXT] <ref>
                                     press an element                   (interact)
   --cli set-value [--verify] [--expect TEXT] <ref> <text>
@@ -78,10 +80,10 @@ export const CLI_USAGE = `Zoop agent CLI
 `;
 
 const VALUE_OPTIONS = new Set(['app', 'title', 'query', 'role', 'expect', 'limit']);
-const FLAG_OPTIONS = new Set(['group', 'interactive', 'verify', 'deep','visual-fallback','menu','popover']);
+const FLAG_OPTIONS = new Set(['group', 'interactive', 'verify', 'deep','visual-fallback','menu','popover','changes']);
 const ALLOWED: Record<string, string[]> = {
   windows: ['app', 'title', 'group'],
-  snapshot: ['visual-fallback','app', 'title', 'deep', 'interactive', 'query', 'role', 'limit', 'menu', 'popover'],
+  snapshot: ['visual-fallback','app', 'title', 'deep', 'interactive', 'query', 'role', 'limit', 'menu', 'popover', 'changes'],
   click: ['verify', 'expect', 'interactive', 'query', 'role', 'limit'],
   'set-value': ['verify', 'expect', 'interactive', 'query', 'role', 'limit'],
 };

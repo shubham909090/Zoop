@@ -24,3 +24,10 @@ test('a field always shows its text; test-browser controls stay objects', () => 
   const web = {controls:[{role:'button',name:'Go',element:'b1'}]};
   assert.deepEqual(compactResult(web), web);
 });
+
+test('long texts are cut only in big reads', () => {
+  const long = 'x'.repeat(200);
+  const one = (n: number) => compactResult({ controls: Array.from({ length: n }, () => ({ role: 'text', name: long })) }) as any;
+  assert.equal(one(3).controls[0], JSON.stringify(long).replace(/^/, 'text '));
+  assert.equal(one(30).controls[0], `text ${JSON.stringify('x'.repeat(160) + '…(+40)')}`);
+});
