@@ -1,5 +1,15 @@
 # Zoop verification
 
+## Zoop Lab 0.7.0-dev.9 preview
+
+[Downloads and checksums](https://github.com/shubham909090/Zoop/releases/tag/zoop-lab-v0.7.0-dev.9) · [Windows install and self-update test](https://github.com/shubham909090/Zoop/actions/runs/50822514882) · [Small reads and looks](https://github.com/shubham909090/Zoop/blob/zoop/rust-release-candidate/docs/fast-workflows.md#keep-reads-small-zoop-lab-070-dev9)
+
+Reads print one line per control. `--limit` keeps them short, and `--changes` is a look that lists only what changed. A look issues no references and leaves existing ones working. `wait-for` reads until text appears, for up to five minutes. On a Mac, the window list shows Chrome profiles, and a Chrome window behind others is refreshed before it is read. On Windows, a frozen app or an administrator window is refused at once. Electron 0.6.8 connects to Lab dev.9 as before. A look sent to an Electron host becomes an ordinary read and says so.
+
+- Lab passed client contracts against 0.6.3, plus the transfer, artifact and Mac package checks. It also passed 391 app tests and 75 Rust tests, and Mac and Windows lint. Read-only live checks ran on a Mac.
+- On a hosted Windows runner, Lab installed, started hidden, reopened, quit and uninstalled. An installed dev.8 then updated itself to dev.9 from the live feed while hidden. On one rerun, Lab missed the 20-second agent endpoint limit at its first start. The next rerun passed.
+- All uploaded digests matched. Both public feed manifests verified against the pinned key.
+
 ## Zoop 0.6.8 Electron preview
 
 [Downloads and checksums](https://github.com/shubham909090/Zoop/releases/tag/v0.6.8) · [Windows verification](https://github.com/shubham909090/Zoop/actions/runs/50528622627) · [Rust Lab dev.8](https://github.com/shubham909090/Zoop/releases/tag/zoop-lab-v0.7.0-dev.8) · [Lab Windows install and self-update test](https://github.com/shubham909090/Zoop/actions/runs/50539014049) · [Cross-machine saved-device test](https://github.com/shubham909090/Zoop/actions/runs/50537982154)
