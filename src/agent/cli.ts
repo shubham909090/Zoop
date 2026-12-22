@@ -68,6 +68,11 @@ export const CLI_USAGE = `Zoop agent CLI
                                     set an element's text              (interact)
         --verify: act once, then return a fresh snapshot of its window
         (snapshot filters apply); --expect TEXT also reports verified
+  --cli files ls [path]             list a folder on the other computer (Share files)
+  --cli files fetch <path there> [dest here] [--replace]   copy a file here (default Downloads/Zoop)
+  --cli files send <path here> [dest there] [--replace]    copy a file there (default its Downloads/Zoop)
+                                    full paths or ~/ on the other computer; up to 1 GB,
+                                    checked end to end; no prompts once Share files is on
   --cli terminal <command...>       run a shell command                (terminal)
                                     off unless the person enabled it; each command
                                     needs their approval unless they allowed
@@ -326,6 +331,17 @@ function parseCommand(args:string[]):CliCommand {
     case 'set-value':
       need(2);
       return { kind: 'engine', request: { op: 'setValue', ref: rest[0], text: rest.slice(1).join(' '), ...options } };
+    case 'files': {
+      const replace=rest.includes('--replace');
+      const [action,path,to,...extra]=rest.filter(a=>a!=='--replace');
+      const here=(p:string)=>/^(~|\/|[A-Za-z]:[\\/]|\\\\)/.test(p)?p:(globalThis.process?.cwd?.()??'')+'/'+p;
+      if(action==='ls'&&to===undefined&&!replace)return {kind:'engine',request:{op:'files',action:'list',...(path?{path}:{})}};
+      if((action!=='fetch'&&action!=='send')||!path||extra.length)throw Error('Use files ls [path], files fetch <path there> [dest here] or files send <path here> [dest there], optionally --replace.');
+      const local=action==='fetch'?to:path, remote=action==='fetch'?path:to;
+      const from=action==='fetch'?remote!:here(local!);
+      const dest=action==='fetch'?(local===undefined?undefined:here(local)):remote;
+      return {kind:'engine',request:{op:'files',action,path:from,...(dest!==undefined?{to:dest}:{}),...(replace?{replace:true}:{})}};
+    }
     case 'terminal':
       need(1);
       return { kind: 'engine', request: { op: 'terminal', command: rest.join(' ') } };

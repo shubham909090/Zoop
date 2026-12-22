@@ -2,20 +2,21 @@ import {parseFlow,type Flow} from './flow';
 import {webRequest,type WebRequest} from './web';
 import { extraRequest, type VisualRequest, type ShellRequest } from './extra';
 import { navigation, type Navigation } from './navigation';
+import { filesRequest, type FilesRequest } from './files';
 // Wire protocol shared by the host, the helper, the local agent IPC and the tests.
 // Pure TypeScript: no Electron or Node imports, so the renderer can use it too.
 
-export type Grant = 'view' | 'interact' | 'terminal';
+export type Grant = 'view' | 'interact' | 'terminal' | 'files';
 /**
- * The three permission switches, plus `terminalSession` when the host also allowed a
+ * The permission switches (files: copy files to and from this computer), plus `terminalSession` when the host also allowed a
  * long-lived terminal session. That key is present (and `true`) only together with
  * `terminal`; it is never sent or stored as `false`.
  */
-export type Grants = Record<Grant, boolean> & { terminalSession?: true };
+export type Grants = Record<Exclude<Grant, 'files'>, boolean> & { files?: true; terminalSession?: true };
 
 export const NO_GRANTS: Grants = { view: false, interact: false, terminal: false };
 
-type SingleRequest = WebRequest | Navigation | ShellRequest | VisualRequest
+type SingleRequest = WebRequest | Navigation | ShellRequest | VisualRequest | FilesRequest
   | { op: 'status' }
   | { op: 'windows' }
   | { op: 'snapshot'; windowId: string; query?:string; deep?:boolean; role?:string; interactive?:boolean; menu?:boolean; popover?:boolean; observe?:boolean }
@@ -39,7 +40,7 @@ export const GRANT_FOR_OP: Record<Op, Grant> = {
   control: 'interact', click: 'interact',
   window: 'interact', launch: 'interact', surface: 'interact', rightClick: 'interact', scroll: 'interact', press: 'interact',
   setValue: 'interact',
-  terminal: 'terminal',
+  terminal: 'terminal', files: 'files',
 };
 
 export const LIMITS = {
@@ -89,6 +90,8 @@ export function parseEngineRequest(input: unknown): EngineRequest {
     }
     case 'web':
       try{return webRequest(r)}catch(e){throw new ProtocolError((e as Error).message)}
+    case 'files':
+      try { return filesRequest(r); } catch (e) { throw new ProtocolError((e as Error).message); }
     case 'visual': case 'shell':
       try { return extraRequest(r); } catch (e) { throw new ProtocolError((e as Error).message); }
     case 'window': case 'launch': case 'surface': case 'press': case 'control': case 'rightClick': case 'scroll':
@@ -118,7 +121,7 @@ export function parseEngineRequest(input: unknown): EngineRequest {
 
 export function parseGrants(input: unknown): Grants {
   const g = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>;
-  const grants = { view: g.view === true, interact: g.interact === true, terminal: g.terminal === true };
+  const grants: Grants = { view: g.view === true, interact: g.interact === true, terminal: g.terminal === true, ...(g.files === true ? { files: true as const } : {}) };
   // Interacting needs element refs, which only come from a snapshot.
   if (grants.interact) grants.view = true;
   // A terminal session is an extension of the terminal grant, never a grant of its own.
@@ -129,6 +132,7 @@ export function parseGrants(input: unknown): Grants {
 /** True when any permission that was on in `before` is off in `after`, including `terminalSession`. */
 export function grantsReduced(before: Grants, after: Grants): boolean {
   if (before.terminalSession === true && after.terminalSession !== true) return true;
+  if (before.files === true && after.files !== true) return true;
   return (Object.keys(NO_GRANTS) as Grant[]).some((name) => before[name] && !after[name]);
 }
 
@@ -158,6 +162,7 @@ export function describeRequest(r: EngineRequest): string {
   switch (r.op) {
     case 'visual': return ({photo:'Screenshot',clip:'Screen recording',gesture:'Screen gesture',point:r.text?'Visual click and type':'Visual click',part:'Video transfer',beginVideo:'Start recording',endVideo:'Stop recording',readVideo:'Recording transfer'})[r.action];
     case 'shell': return r.action==='line' ? commandSummary('Interactive',r.line??'') : 'Interactive terminal · ' + r.action;
+    case 'files': return r.action === 'list' ? 'Files · list' : 'Files · ' + r.action + ' ' + (r.path ?? '').split(/[/\\]/).pop();
     case 'launch': return 'Open ' + r.app;
     case 'flow': return 'Flow · '+r.steps.map(s=>s.op).join(' → ');
     case 'batch': return 'Sequence · ' + r.steps.map(step => step.op).join(' → ');

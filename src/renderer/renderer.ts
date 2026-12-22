@@ -343,6 +343,7 @@ function readGrants(prefix: string): Grants {
     view: $<HTMLInputElement>(`${prefix}-view`).checked,
     interact: $<HTMLInputElement>(`${prefix}-interact`).checked,
     terminal: $<HTMLInputElement>(`${prefix}-terminal`).checked,
+    files: $<HTMLInputElement>(`${prefix}-files`).checked,
   });
   delete grants.terminalSession;
   if (grants.terminal && $<HTMLInputElement>(`${prefix}-session`).checked) grants.terminalSession = true;
@@ -359,6 +360,7 @@ function writeGrants(prefix: string, raw: unknown): void {
   $<HTMLInputElement>(`${prefix}-view`).checked = grants.view;
   $<HTMLInputElement>(`${prefix}-interact`).checked = grants.interact;
   $<HTMLInputElement>(`${prefix}-terminal`).checked = grants.terminal;
+  $<HTMLInputElement>(`${prefix}-files`).checked = grants.files === true;
   // With commands off, the switch rests on "For this session" so turning them on starts there.
   $<HTMLInputElement>(`${prefix}-session`).checked = grants.terminal ? hasSession(raw, true) : true;
   syncTerminalRows(prefix);
@@ -454,6 +456,7 @@ function linkGrantBoxes(prefix: string, onChange?: () => void): void {
     syncTerminalRows(prefix);
     onChange?.();
   });
+  $<HTMLInputElement>(`${prefix}-files`).addEventListener('change', () => onChange?.());
 }
 
 // ---------------------------------------------------------------- host role

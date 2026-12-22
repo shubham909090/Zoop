@@ -180,7 +180,7 @@ test('the guide is a portable Agent Skill', () => {
 test('tool names and instructions point agents at the guide', () => {
   assert.deepEqual(
     TOOLS.map((t) => t.name),
-    ['remote_session', 'remote_status', 'remote_windows', 'remote_snapshot', 'remote_click', 'remote_set_value', 'remote_terminal', 'remote_launch', 'remote_surface', 'remote_press', 'remote_scroll', 'remote_control', 'remote_right_click', 'remote_admin', 'remote_web', 'remote_shell', 'remote_visual', 'remote_window', 'remote_flow', 'remote_batch', 'local_history'],
+    ['remote_session', 'remote_status', 'remote_windows', 'remote_snapshot', 'remote_click', 'remote_set_value', 'remote_terminal', 'remote_launch', 'remote_surface', 'remote_press', 'remote_scroll', 'remote_control', 'remote_right_click', 'remote_files', 'remote_admin', 'remote_web', 'remote_shell', 'remote_visual', 'remote_window', 'remote_flow', 'remote_batch', 'local_history'],
   );
   assert.ok(SERVER_INSTRUCTIONS.includes(GUIDE_URI));
   assert.match(SERVER_INSTRUCTIONS, /remote_session first/);

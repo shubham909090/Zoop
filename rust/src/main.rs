@@ -16,6 +16,7 @@ mod capture;
 mod cli;
 mod devices;
 mod engine;
+mod files;
 mod history;
 mod ipc;
 mod migration;
@@ -191,6 +192,9 @@ fn peer_name(input: &str, fallback: &str) -> String {
 }
 fn grants(v: &V) -> V {
     let mut g = json!({"view":v["view"]==true||v["interact"]==true,"interact":v["interact"]==true,"terminal":v["terminal"]==true});
+    if v["files"] == true {
+        g["files"] = json!(true)
+    }
     if g["terminal"] == true && v["terminalSession"] == true {
         g["terminalSession"] = json!(true)
     }
@@ -214,6 +218,7 @@ struct Session {
     repair_late_until: Option<std::time::Instant>,
     test_site: Option<String>,
     parcel: Option<parcel::Part>,
+    uploads: Arc<Mutex<files::Uploads>>,
     fallback: Arc<Mutex<engine::PhotoGuard>>,
     project: Option<PathBuf>,
     saved: V,
@@ -253,6 +258,7 @@ impl Session {
             "visual" | "status" | "windows" | "snapshot" => "view",
             "terminal" => "terminal",
             "shell" => "terminalSession",
+            "files" => "files",
             "click" | "control" | "setValue" | "press" | "rightClick" | "scroll" | "window"
             | "launch" | "surface" | "flow" | "batch" | "web" => "interact",
             _ => bail!("Unsupported or unapproved tool"),
@@ -854,6 +860,12 @@ async fn step(app: &App, ch: &str, a: &V) -> Result<V> {
         }
         return recording::receive(app, role, &request).await;
     }
+    // fetch and send run here, as chunks to the host. A host's chunk reads and writes stay out of the activity list.
+    let copying = op == "files" && matches!(string(&r["action"]), "fetch" | "send");
+    let chunk = op == "files"
+        && ch != "step"
+        && (string(&r["action"]) == "write" && r["offset"] != 0
+            || string(&r["action"]) == "read" && r["offset"] != 0);
     let (engine, epoch, remote, review) = {
         let mut c = state.lock().unwrap();
         let role = if ch == "step" {
@@ -868,8 +880,22 @@ async fn step(app: &App, ch: &str, a: &V) -> Result<V> {
             ensure!(a[1] == c.s.turn, "Control changed");
             Role::Host
         };
+        if op == "files" {
+            ensure!(
+                role != Role::Local,
+                "Files are for another computer. On this computer, open the file directly."
+            );
+            ensure!(
+                matches!(
+                    (role, string(&r["action"])),
+                    (Role::Helper, "list" | "fetch" | "send")
+                        | (Role::Host, "list" | "read" | "write")
+                ),
+                "Use list, fetch or send."
+            );
+        }
         c.s.authorize(role, op)?;
-        let remote = if role == Role::Helper {
+        let remote = if role == Role::Helper && !copying {
             let turn = c.s.turn.clone();
             Some(c.ask(app, "helper:request", json!({"request":r,"turn":turn}))?)
         } else {
@@ -887,7 +913,7 @@ async fn step(app: &App, ch: &str, a: &V) -> Result<V> {
     if let Some(p) = review {
         ensure!(wait(app, p, 90).await? == 1, "Command denied")
     }
-    let activity = if remote.is_none() && op != "visual" {
+    let activity = if remote.is_none() && op != "visual" && !chunk {
         let mut c = state.lock().unwrap();
         ensure!(c.epoch == epoch);
         c.seq += 1;
@@ -903,7 +929,7 @@ async fn step(app: &App, ch: &str, a: &V) -> Result<V> {
     };
     let started = std::time::Instant::now();
     // Status, the browser lanes and approved shell work need no desktop control.
-    if remote.is_none() && !matches!(op, "web" | "status" | "terminal" | "shell") {
+    if remote.is_none() && !matches!(op, "web" | "status" | "terminal" | "shell" | "files") {
         let local = state.lock().unwrap().s.role == Role::Local;
         let missing = missing_permissions(op == "visual", true);
         if !missing.is_empty() {
@@ -922,6 +948,17 @@ async fn step(app: &App, ch: &str, a: &V) -> Result<V> {
             capture::host(app, r, epoch, &engine).await
         } else if op == "web" {
             engine.browser(r).await
+        } else if copying {
+            copy(app, r, epoch).await
+        } else if op == "files" {
+            let uploads = state.lock().unwrap().s.uploads.clone();
+            let r = r.clone();
+            tokio::task::spawn_blocking(move || match string(&r["action"]) {
+                "list" => files::list(&r),
+                "read" => files::read(&r),
+                _ => files::write(&mut uploads.lock().unwrap(), &r),
+            })
+            .await?
         } else {
             engine.run(r).await
         }
@@ -946,6 +983,9 @@ async fn step(app: &App, ch: &str, a: &V) -> Result<V> {
     } else {
         r
     };
+    if chunk {
+        return v;
+    }
     if op != "visual"
         && c.history
             .activity(
@@ -968,6 +1008,42 @@ async fn step(app: &App, ch: &str, a: &V) -> Result<V> {
         json!({"at":now(),"summary":format!("{prefix}{op}"),"outcome":if v.is_ok(){"done"}else{"failed"}}),
     );
     v
+}
+/// One chunk request to the host, checked against this session.
+async fn remote_files(app: &App, request: V, epoch: u64) -> Result<V> {
+    let p = {
+        let state = app.state::<State>();
+        let mut c = state.lock().unwrap();
+        ensure!(
+            c.epoch == epoch,
+            "Session changed. The partial copy was removed."
+        );
+        c.s.authorize(Role::Helper, "files")?;
+        let turn = c.s.turn.clone();
+        c.ask(
+            app,
+            "helper:request",
+            json!({"request":request,"turn":turn}),
+        )?
+    };
+    wait(app, p, 120).await.map_err(|e| {
+        let m = e.to_string();
+        if m.contains("Unknown op") || m.contains("Unsupported or unapproved tool") {
+            anyhow!(
+                "The other computer's Zoop cannot copy files. Update it to the latest Zoop Lab."
+            )
+        } else {
+            e
+        }
+    })
+}
+async fn copy(app: &App, r: &V, epoch: u64) -> Result<V> {
+    let app = app.clone();
+    files::copy(r, move |req| {
+        let app = app.clone();
+        async move { remote_files(&app, req, epoch).await }
+    })
+    .await
 }
 #[tauri::command]
 async fn bridge(window: tauri::WebviewWindow, channel: String, args: V) -> Result<V, String> {
@@ -1466,6 +1542,9 @@ async fn dispatch(window: tauri::WebviewWindow, ch: &str, a: &V) -> Result<V> {
                 "Helper",
             );
             c.s.grants = grants(&a[2]);
+            if c.s.grants["files"] == true {
+                files::prime();
+            }
             if let Err(e) = c.banner(app) {
                 c.end(app);
                 return Err(e);
@@ -1577,7 +1656,10 @@ async fn dispatch(window: tauri::WebviewWindow, ch: &str, a: &V) -> Result<V> {
                 if c.s.grants["terminal"] != true {
                     c.s.project = None;
                 }
-                let reduced = ["view", "interact", "terminal", "terminalSession"]
+                if role == Role::Host && c.s.grants["files"] == true && before["files"] != true {
+                    files::prime();
+                }
+                let reduced = ["view", "interact", "terminal", "terminalSession", "files"]
                     .iter()
                     .any(|k| before[*k] == true && c.s.grants[*k] != true);
                 if reduced {

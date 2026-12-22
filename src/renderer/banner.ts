@@ -13,6 +13,7 @@ const ICONS = {
   view: ['M1.75 8S4.25 3.25 8 3.25 14.25 8 14.25 8 11.75 12.75 8 12.75 1.75 8 1.75 8z', 'M8 6.25a1.75 1.75 0 1 0 0 3.5 1.75 1.75 0 1 0 0-3.5z'],
   interact: ['M3.5 2.5l9 4.25-3.75 1.25-1.25 3.75z', 'M8.75 8l3.5 3.5'],
   terminal: ['M2.5 3.5h11v9h-11z', 'M5 6.5l2 1.5-2 1.5', 'M8.5 10h2.5'],
+  files: ['M4 1.75h5.5L12.5 4.75v9.5h-8.5z', 'M9.5 1.75v3h3'],
 } as const;
 
 type Chip = { key: keyof typeof ICONS; label: string; sentence: string };
@@ -23,6 +24,7 @@ export function grantChips(grants: Partial<Grants> | undefined): Chip[] {
   const chips: Chip[] = [];
   if (g.view === true) chips.push({ key: 'view', label: 'See', sentence: 'see your windows' });
   if (g.interact === true) chips.push({ key: 'interact', label: 'Use apps', sentence: 'click and type in your apps' });
+  if (g.files === true) chips.push({ key: 'files', label: 'Files', sentence: 'copy files to and from this computer' });
   if (g.terminal === true) {
     // A terminal session runs commands without a per-command review, so never say "asks" for it.
     chips.push(

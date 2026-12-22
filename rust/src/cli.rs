@@ -177,6 +177,52 @@ fn parse_command(args: &[String]) -> Result<V> {
             json!({"kind":"engine","request":{"op":"snapshot","windowId":rest[0],"query":rest[1],"waitSeconds":seconds}}),
         );
     }
+    if cmd == "files" {
+        let replace = rest.iter().any(|a| a == "--replace");
+        let a: Vec<&str> = rest
+            .iter()
+            .map(String::as_str)
+            .filter(|a| *a != "--replace")
+            .collect();
+        // Paths here are made absolute; paths on the other computer are sent as given.
+        let here = |p: &str| -> Result<String> {
+            Ok(
+                if p.starts_with('~') || std::path::Path::new(p).is_absolute() {
+                    p.to_owned()
+                } else {
+                    std::env::current_dir()?
+                        .join(p)
+                        .to_string_lossy()
+                        .into_owned()
+                },
+            )
+        };
+        let mut r = match (a.first().copied(), a.len()) {
+            (Some("ls"), 1) if !replace => json!({"op":"files","action":"list"}),
+            (Some("ls"), 2) if !replace => json!({"op":"files","action":"list","path":a[1]}),
+            (Some("fetch"), 2 | 3) => {
+                let mut r = json!({"op":"files","action":"fetch","path":a[1]});
+                if let Some(to) = a.get(2) {
+                    r["to"] = json!(here(to)?)
+                }
+                r
+            }
+            (Some("send"), 2 | 3) => {
+                let mut r = json!({"op":"files","action":"send","path":here(a[1])?});
+                if let Some(to) = a.get(2) {
+                    r["to"] = json!(to)
+                }
+                r
+            }
+            _ => bail!(
+                "Use files ls [path], files fetch <path there> [dest here] or files send <path here> [dest there], optionally --replace."
+            ),
+        };
+        if replace {
+            r["replace"] = json!(true)
+        }
+        return Ok(json!({"kind":"engine","request":r}));
+    }
     if cmd == "team" {
         let mut args = rest.iter();
         let team = args.next().map_or("status", String::as_str);
@@ -992,6 +1038,13 @@ fn scoped_visual_option() -> Result<()> {
 
 #[test]
 fn guarded_desktop_shortcuts() -> Result<()> {
+    let send = parse(&["files", "send", "out.csv", "~/Desktop", "--replace"].map(String::from))?;
+    assert_eq!(send["request"]["to"], "~/Desktop");
+    assert_eq!(send["request"]["replace"], true);
+    assert!(std::path::Path::new(send["request"]["path"].as_str().unwrap()).is_absolute());
+    let fetch = parse(&["files", "fetch", "C:\\out.csv"].map(String::from))?;
+    assert!(fetch["request"].get("to").is_none());
+    assert!(parse(&["files", "rm", "x"].map(String::from)).is_err());
     let desk = parse(&["desk", "w-1", "w-2", "w-3"].map(String::from))?;
     assert_eq!(
         desk["request"]["steps"],

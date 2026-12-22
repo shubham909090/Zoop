@@ -83,6 +83,7 @@ export interface GrantView {
   view: boolean;
   interact: boolean;
   terminal: boolean;
+  files?: boolean;
   terminalSession?: boolean;
 }
 
@@ -91,6 +92,7 @@ export function grantLabels(g: GrantView): string[] {
   const labels: string[] = [];
   if (g.view) labels.push(g.interact || g.terminal ? 'View windows' : 'View only');
   if (g.interact) labels.push('Use apps');
+  if (g.files) labels.push('Share files');
   if (g.terminal) labels.push(g.terminalSession ? 'Commands this session' : 'Commands with approval');
   return labels;
 }

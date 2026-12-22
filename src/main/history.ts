@@ -33,6 +33,7 @@ function describe(request:EngineRequest, result:any):string {
     case 'scroll':return 'Scrolled';
     case 'press':return 'Keyboard shortcut';
     case 'status':return 'Checked desktop status';
+    case 'files':return 'Files · '+request.action;
   }
 }
 
