@@ -1,7 +1,7 @@
 // Zoop landing page: small progressive enhancements. The page works without this file.
 
 // Edit these two lines when the npm package goes live.
-const NPM_PACKAGE = '@zoop/cli'
+const NPM_PACKAGE = '@zoophq/cli'
 const NPM_LIVE = false
 
 ;(function () {
