@@ -1,0 +1,334 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Zoop: computer use for Claude, AnyDesk for AI agents (MCP)</title>
+<meta name="description" content="Zoop is open-source AI agent desktop control for Mac and Windows. Computer use for Claude Code, Codex and any MCP client, on your own computer or, with permission, someone else's. AnyDesk for AI agents.">
+<link rel="canonical" href="https://shubham909090.github.io/Zoop/">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#1d5239" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0d1f17" media="(prefers-color-scheme: dark)">
+
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Zoop">
+<meta property="og:url" content="https://shubham909090.github.io/Zoop/">
+<meta property="og:title" content="Zoop: computer use for Claude, done right">
+<meta property="og:description" content="AnyDesk for AI agents. Let Claude Code, Codex or any MCP client use real apps on a Mac or Windows PC. Open source, MIT.">
+<meta property="og:image" content="https://shubham909090.github.io/Zoop/img/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Zoop: an agent reads a window as numbered controls and clicks Submit by its ref.">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Zoop: computer use for Claude, done right">
+<meta name="twitter:description" content="AnyDesk for AI agents. AI agent desktop control for Mac and Windows over CLI and MCP. Open source, MIT.">
+<meta name="twitter:image" content="https://shubham909090.github.io/Zoop/img/og.png">
+<meta name="twitter:image:alt" content="Zoop: an agent reads a window as numbered controls and clicks Submit by its ref.">
+
+<link rel="icon" href="img/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="img/favicon-32.png" type="image/png" sizes="32x32">
+<link rel="apple-touch-icon" href="img/apple-touch-icon.png">
+<link rel="preload" href="fonts/gabarito-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="styles.css">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  "name": "Zoop",
+  "alternateName": "AnyDesk for AI agents",
+  "description": "Open-source AI agent desktop control. Computer use for Claude Code, Codex and any MCP client on Mac and Windows, locally or on another person's computer with their permission.",
+  "url": "https://shubham909090.github.io/Zoop/",
+  "image": "https://shubham909090.github.io/Zoop/img/og.png",
+  "applicationCategory": "DeveloperApplication",
+  "operatingSystem": "macOS (Apple silicon), Windows (x64)",
+  "softwareVersion": "0.7.0",
+  "license": "https://opensource.org/licenses/MIT",
+  "isAccessibleForFree": true,
+  "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
+  "downloadUrl": [
+    "https://github.com/shubham909090/Zoop/releases/download/zoop-v0.7.0/Zoop-arm64.dmg",
+    "https://github.com/shubham909090/Zoop/releases/download/zoop-v0.7.0/Zoop-Setup-x64.exe"
+  ],
+  "sameAs": ["https://github.com/shubham909090/Zoop"]
+}
+</script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<div class="field">
+  <header class="top wrap">
+    <a class="brand" href="./" aria-label="Zoop home">
+      <svg class="brand-mark" viewBox="100 100 824 824" aria-hidden="true">
+        <rect x="100" y="100" width="824" height="824" rx="198" fill="#181a20"/>
+        <g transform="translate(176 176) scale(21)" fill="none" stroke-linecap="round">
+          <path d="M19 6h4a5 5 0 0 1 5 5v10a5 5 0 0 1-5 5h-4" stroke="#faf9f6" stroke-width="4"/>
+          <path d="M4 22C4 11 13 9 19 16" stroke="#26e795" stroke-width="3.5"/>
+          <circle cx="19" cy="16" r="4" fill="#26e795"/>
+        </g>
+      </svg>
+      <span class="brand-word">zoop</span>
+    </a>
+    <nav class="nav" aria-label="Main">
+      <a href="#how">How it works</a>
+      <a href="#agents">Quick start</a>
+      <a href="#first-open">First open</a>
+      <a href="https://github.com/shubham909090/Zoop">GitHub</a>
+    </nav>
+    <a class="btn btn-small btn-mint" href="#download">Download</a>
+  </header>
+
+  <section class="hero wrap" aria-labelledby="hero-title">
+    <div class="hero-copy">
+      <h1 id="hero-title">Computer use for Claude, done&nbsp;right.</h1>
+      <p class="lede">Zoop lets Claude Code, Codex or any MCP client use real apps on a Mac or Windows&nbsp;PC. Your own computer, or someone else’s with their permission. Think AnyDesk for AI agents, open&nbsp;source.</p>
+      <div class="ctas" data-downloads>
+        <a class="btn btn-mint" data-os="mac" href="https://github.com/shubham909090/Zoop/releases/download/zoop-v0.7.0/Zoop-arm64.dmg">
+          <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m0 0-4.5-4.5M12 15l4.5-4.5M5 19.5h14"/></svg>
+          Download for Mac
+        </a>
+        <a class="btn btn-ghost" data-os="win" href="https://github.com/shubham909090/Zoop/releases/download/zoop-v0.7.0/Zoop-Setup-x64.exe">
+          <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m0 0-4.5-4.5M12 15l4.5-4.5M5 19.5h14"/></svg>
+          Download for Windows
+        </a>
+      </div>
+      <p class="fine">Version 0.7.0 · Apple silicon and Windows x64 · Free and open source, MIT</p>
+    </div>
+
+    <figure class="stage-wrap">
+      <div class="stage play" role="img" aria-label="Illustration: in a terminal, an agent runs zoop local snapshot and gets the window's controls as numbered refs, such as @s1:e2 for the Amount field and @s1:e6 for the Submit button. It sets the amount to 48.20 and clicks Submit by its ref. The form changes to Submitted.">
+        <div class="win" aria-hidden="true">
+          <div class="win-bar"><i></i><i></i><i></i><span>Expenses · March</span></div>
+          <div class="win-side">
+            <span class="side-label">March</span>
+            <span class="side-item on">City Rail <em class="side-status">Submitted</em></span>
+            <span class="side-item">Hotel, 2 nights</span>
+            <span class="side-item">Team lunch</span>
+          </div>
+        </div>
+        <div aria-hidden="true">
+          <span class="abs lab" style="--x:212;--y:52;--w:80;--h:28">Merchant</span>
+          <span class="abs fld" style="--x:296;--y:52;--w:204;--h:28">City Rail</span>
+          <span class="abs lab" style="--x:212;--y:92;--w:80;--h:28">Amount</span>
+          <span class="abs fld" style="--x:296;--y:92;--w:204;--h:28"><span class="typed t-amount">48.20</span></span>
+          <span class="abs lab" style="--x:212;--y:132;--w:80;--h:28">Category</span>
+          <span class="abs fld sel" style="--x:296;--y:132;--w:204;--h:28">Travel<svg viewBox="0 0 12 12"><path d="M3 4.5 6 7.5 9 4.5"/></svg></span>
+          <span class="abs chk" style="--x:296;--y:172;--w:130;--h:20"><b><svg viewBox="0 0 12 12"><path d="M2.5 6.2 5 8.5 9.5 3.5"/></svg></b>Receipt attached</span>
+          <span class="abs bt" style="--x:296;--y:206;--w:80;--h:34">Cancel</span>
+          <span class="abs bt bt-go" style="--x:386;--y:206;--w:100;--h:34"><span class="go-a">Submit</span><span class="go-b">Submitted</span></span>
+
+          <span class="abs tag" style="--x:488;--y:44;--d:0">e1</span>
+          <span class="abs tag" style="--x:488;--y:84;--d:1">e2</span>
+          <span class="abs tag" style="--x:488;--y:124;--d:2">e3</span>
+          <span class="abs tag" style="--x:436;--y:164;--d:3">e4</span>
+          <span class="abs tag" style="--x:364;--y:198;--d:4">e5</span>
+          <span class="abs tag" style="--x:474;--y:198;--d:5">e6</span>
+        </div>
+        <div class="term" aria-hidden="true">
+          <div class="term-bar">agent</div>
+          <code class="ln l1"><span class="p">$</span> zoop local snapshot w-1 --interactive</code>
+          <code class="ln l2 out"><span class="r">@s1:e2</span> textfield "Amount" = ""</code>
+          <code class="ln l3 out"><span class="r">@s1:e6</span> button "Submit"</code>
+          <code class="ln l4"><span class="p">$</span> zoop local set-value <span class="r">@s1:e2</span> 48.20</code>
+          <code class="ln l5"><span class="p">$</span> zoop local click <span class="r">@s1:e6</span></code>
+          <code class="ln l6"><span class="p">$</span> <span class="cur"></span></code>
+        </div>
+        <svg class="wire" viewBox="0 0 560 430" aria-hidden="true">
+          <path class="wire-case" pathLength="1" d="M206 377 C 330 377, 436 336, 436 246"/>
+          <path class="wire-core" pathLength="1" d="M206 377 C 330 377, 436 336, 436 246"/>
+          <circle class="wire-dot" cx="436" cy="240" r="6.5"/>
+        </svg>
+      </div>
+      <figcaption>
+        <span>Illustration. The agent reads the window as numbered controls, then acts by ref.</span>
+        <button class="replay" type="button" hidden>
+          <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 12a7.5 7.5 0 1 0 2.2-5.3M4.5 4.5v3.7h3.7"/></svg>
+          Replay
+        </button>
+      </figcaption>
+    </figure>
+  </section>
+</div>
+
+<main id="main">
+
+  <section class="band wrap" id="how" aria-labelledby="how-title">
+    <h2 id="how-title">On your computer, or on&nbsp;theirs.</h2>
+    <div class="modes">
+      <div class="mode">
+        <h3>Your own computer</h3>
+        <p>Run <code>zoop local start</code> and choose <strong>Always allow</strong> once. From then on your agent works in the background: no prompt, no bar, and your own typing or pointer use doesn’t pause it. It keeps running until <code>zoop local stop</code>, Quit, or until you turn it off.</p>
+        <p>No invite, relay or network session is involved. On a Mac, if a permission is missing, Zoop opens the exact System Settings page and says which switch to turn on.</p>
+        <pre class="code"><code>zoop local start
+zoop local windows --group</code></pre>
+      </div>
+
+      <div class="mode">
+        <h3>Someone else’s computer</h3>
+        <ol class="steps">
+          <li><span>They choose <strong>Create invite</strong> and send the code to you privately. It works once and expires in 15&nbsp;minutes.</span></li>
+          <li><span>You paste it under <strong>Give help</strong> and press <strong>Join</strong>. You both compare six digits on a call you trust.</span></li>
+          <li><span>They pick what to allow and press <strong>Allow</strong>. A floating bar stays on their screen the whole time.</span></li>
+        </ol>
+        <p>The computers connect peer to peer, with an encrypted fallback on restrictive networks. <strong>Take control</strong> pauses every agent at once, <strong>Give back</strong> lets them continue, and <strong>End</strong> disconnects. Saved devices reconnect without a new invite, and the owner still approves each connection.</p>
+      </div>
+
+      <div class="grant" aria-labelledby="grant-title">
+        <p class="grant-head" id="grant-title">Allow access for <strong>Office laptop</strong>?</p>
+        <ul class="grant-list">
+          <li><span class="sw on" aria-hidden="true"></span><span><b>See your windows</b>Window titles and accessible contents</span><span class="vh">On</span></li>
+          <li><span class="sw on" aria-hidden="true"></span><span><b>Use your apps</b>Click, type and change values</span><span class="vh">On</span></li>
+          <li><span class="sw" aria-hidden="true"></span><span><b>Share screens</b>Photos, clips and Watch live</span><span class="vh">Off</span></li>
+          <li><span class="sw" aria-hidden="true"></span><span><b>Run commands</b>A terminal as your user</span><span class="vh">Off</span></li>
+          <li><span class="sw" aria-hidden="true"></span><span><b>Share files</b>Copy files both ways</span><span class="vh">Off</span></li>
+        </ul>
+        <p class="grant-note">Illustration of the owner’s choices. Screen sharing and the terminal start off.</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="band band-ink" aria-labelledby="refs-title">
+    <div class="wrap refs">
+      <div class="refs-copy">
+        <h2 id="refs-title">It reads the window. Screenshots are the exception.</h2>
+        <p>Zoop reads apps through macOS Accessibility and Windows UI Automation. Every control comes back as one short line with a ref the agent can act on, so a step costs a few lines of text instead of an image. Turns stay quick and cheap.</p>
+        <ul class="ticks">
+          <li><code>snapshot w-1 --changes</code> lists only what changed since the last read.</li>
+          <li><code>batch</code> sends up to 12 known steps in one trip.</li>
+          <li><code>wait-for w-1 "Success" 300</code> waits for a slow page in a single call.</li>
+          <li>When a picture really helps, the owner can turn on <strong>Share screens</strong> for photos and short clips.</li>
+        </ul>
+      </div>
+      <figure class="anatomy" aria-labelledby="anatomy-cap">
+        <div class="anatomy-line" role="img" aria-label="Example snapshot line: @s1:e5 textfield Address equals example.com focused. The parts are the ref, the role, the name, the value and the state.">
+          <span class="a a-ref" aria-hidden="true"><code>@s1:e5</code><small>ref</small></span>
+          <span class="a" aria-hidden="true"><code>textfield</code><small>role</small></span>
+          <span class="a" aria-hidden="true"><code>"Address"</code><small>name</small></span>
+          <span class="a" aria-hidden="true"><code>= "example.com"</code><small>value</small></span>
+          <span class="a" aria-hidden="true"><code>focused</code><small>state</small></span>
+        </div>
+        <figcaption id="anatomy-cap">One line per control. The agent clicks, types or selects by&nbsp;ref.</figcaption>
+      </figure>
+    </div>
+  </section>
+
+  <section class="band wrap" aria-labelledby="kit-title">
+    <h2 id="kit-title">What a helper gets</h2>
+    <dl class="kit">
+      <div class="kit-row">
+        <dt>Watch live</dt>
+        <dd><p>A private, view-only window on the helper’s computer while the owner shares screens. Watching saves nothing, and <strong>Listen</strong> plays sound when the owner allows it.</p><code>zoop watch</code></dd>
+      </div>
+      <div class="kit-row">
+        <dt>Recording</dt>
+        <dd><p>With <strong>Allow recording</strong>, the helper records while the agent works. Take control pauses it. Summaries and media stay on the helper’s computer until cleared.</p><code>zoop record start</code></dd>
+      </div>
+      <div class="kit-row">
+        <dt>Files between computers</dt>
+        <dd><p>Once the owner turns on <strong>Share files</strong>, copy in either direction. Each copy is checked end to end, up to 1&nbsp;GB per file, and never overwrites without <code>--replace</code>.</p><code>zoop files fetch ~/Desktop/build.log</code></dd>
+      </div>
+      <div class="kit-row">
+        <dt>Several agents at once</dt>
+        <dd><p>Give each worker its own window. Claims keep agents from colliding, and with commands enabled each can have its own shell, up to four.</p><code>zoop --agent web team claim w-1</code></dd>
+      </div>
+      <div class="kit-row">
+        <dt>CLI and MCP</dt>
+        <dd><p>Every action is a <code>zoop</code> command that returns JSON, and the same tools are served over MCP to Claude Code, Codex or any MCP client.</p><code>zoop mcp</code></dd>
+      </div>
+    </dl>
+  </section>
+
+  <section class="band band-tint" id="agents" aria-labelledby="agents-title">
+    <div class="wrap">
+      <h2 id="agents-title">Quick start for agents</h2>
+      <ol class="qs">
+        <li>
+          <div class="qs-text">
+            <h3>Install Zoop</h3>
+            <p><a href="#download">Download the app</a> for Mac or Windows. For the terminal, install the CLI with Node&nbsp;22 or later.</p>
+            <p class="note" data-npm-note hidden>The npm package isn’t published yet. Until it is, use the app’s <strong>Agent setup → Copy for agent</strong>.</p>
+          </div>
+          <div class="qs-cmds">
+            <div class="cmd"><pre><code data-npm-install>npm i -g @zoop/cli</code></pre><button class="copy" type="button" hidden>Copy</button></div>
+          </div>
+        </li>
+        <li>
+          <div class="qs-text">
+            <h3>Connect Claude Code</h3>
+            <p>Install the Zoop plugin inside Claude Code (or the guide from your terminal). Add the MCP server when your agent will help another computer.</p>
+            <p class="note">Using Codex? Run <code>zoop skill install codex</code>. In the app, <strong>Agent setup → Copy for agent</strong> gives the exact commands for your machine.</p>
+          </div>
+          <div class="qs-cmds">
+            <div class="cmd"><pre><code>/plugin install zoop --marketplace shubham909090/Zoop</code></pre><button class="copy" type="button" hidden>Copy</button></div>
+            <div class="cmd"><pre><code>zoop skill install claude</code></pre><button class="copy" type="button" hidden>Copy</button></div>
+            <div class="cmd"><pre><code>claude mcp add --scope user zoop -- zoop mcp</code></pre><button class="copy" type="button" hidden>Copy</button></div>
+          </div>
+        </li>
+        <li>
+          <div class="qs-text">
+            <h3>Try it on this computer</h3>
+            <p>Start a local session, list windows, read one and act by ref. Use the real IDs and refs from your own output.</p>
+          </div>
+          <div class="qs-cmds">
+            <div class="cmd"><pre><code>zoop local start
+zoop local windows --group
+zoop local snapshot --app Chrome --interactive
+zoop local click @s1:e4
+zoop local stop</code></pre><button class="copy" type="button" hidden>Copy</button></div>
+          </div>
+        </li>
+      </ol>
+    </div>
+  </section>
+
+  <section class="band wrap" id="first-open" aria-labelledby="first-title">
+    <div class="honest">
+      <div>
+        <h2 id="first-title">First open</h2>
+        <p>The 0.7.0 builds aren’t signed by Apple or Microsoft yet, so each system warns you once.</p>
+        <dl class="os">
+          <dt>Mac</dt>
+          <dd>macOS says <em>“Apple could not verify”</em> Zoop. Open <strong>System Settings → Privacy &amp; Security</strong>, scroll down and choose <strong>Open Anyway</strong>. Zoop then needs Accessibility to read and use windows.</dd>
+          <dt>Windows</dt>
+          <dd>SmartScreen shows <em>“Windows protected your PC”</em>. Choose <strong>More info → Run anyway</strong>. Zoop needs the Microsoft WebView2 runtime, which Windows&nbsp;11 includes.</dd>
+        </dl>
+      </div>
+      <div>
+        <h2>Before you share</h2>
+        <ul class="ticks ticks-warn">
+          <li><strong>Seeing windows</strong> covers accessible content across apps, background windows included. Close private apps first.</li>
+          <li><strong>Using apps</strong> can send messages or delete data without another prompt. Grant it only to someone you trust.</li>
+          <li><strong>Running commands</strong> gives the agent your account’s shell permissions. Ending a session can’t undo a change.</li>
+          <li>The helper’s agent may send what it reads to its AI provider.</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <section class="close" id="download" aria-labelledby="dl-title">
+    <div class="wrap close-in">
+      <h2 id="dl-title">Hand your agent the&nbsp;mouse.</h2>
+      <p>Zoop 0.7.0 for Apple silicon Macs and Windows x64. Free and open source under the MIT License.</p>
+      <div class="ctas" data-downloads>
+        <a class="btn btn-mint" data-os="mac" href="https://github.com/shubham909090/Zoop/releases/download/zoop-v0.7.0/Zoop-arm64.dmg">
+          <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m0 0-4.5-4.5M12 15l4.5-4.5M5 19.5h14"/></svg>
+          Mac <span class="dim">· Zoop-arm64.dmg</span>
+        </a>
+        <a class="btn btn-ghost" data-os="win" href="https://github.com/shubham909090/Zoop/releases/download/zoop-v0.7.0/Zoop-Setup-x64.exe">
+          <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m0 0-4.5-4.5M12 15l4.5-4.5M5 19.5h14"/></svg>
+          Windows <span class="dim">· Zoop-Setup-x64.exe</span>
+        </a>
+      </div>
+      <p class="fine"><a href="https://github.com/shubham909090/Zoop">Source on GitHub</a> · <a href="https://github.com/shubham909090/Zoop/releases">All releases and checksums</a> · <a href="#first-open">First open help</a></p>
+    </div>
+  </section>
+</main>
+
+<footer class="foot wrap">
+  <p>Zoop is open source under the <a href="https://github.com/shubham909090/Zoop/blob/main/LICENSE">MIT License</a>. Third-party components are listed in the <a href="https://github.com/shubham909090/Zoop/blob/main/THIRD_PARTY_NOTICES.md">notices</a>.</p>
+  <p>Not affiliated with Anthropic, OpenAI or AnyDesk.</p>
+</footer>
+
+<script src="site.js" defer></script>
+</body>
+</html>
