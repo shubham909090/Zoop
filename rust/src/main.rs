@@ -264,6 +264,13 @@ impl Session {
             | "launch" | "surface" | "flow" | "batch" | "web" => "interact",
             _ => bail!("Unsupported or unapproved tool"),
         };
+        if key == "files" && self.grants[key] != true {
+            bail!(if role == Role::Local {
+                "Files are for another computer. On this computer, open the file directly."
+            } else {
+                "Share files is off. Ask the person at the other computer to turn on Share files in Zoop (it needs the latest Zoop Lab there). Nothing was sent."
+            });
+        }
         ensure!(
             self.grants[key] == true,
             "Access denied for {key}. Nothing was sent."
