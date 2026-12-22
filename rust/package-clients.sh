@@ -32,4 +32,4 @@ for target in darwin-arm64 win32-x64; do
     (cd "$dir"; zip -Xq "$work/$target.zip" ./*)
     mv "$work/$target.zip" "$out/zoop-cli-$target.zip"
 done
-(cd "$out"; shasum -a 256 zoop-cli-*.zip "zoop-cli-$version.tgz" zoop-client-rust.tar.gz >clients.sha256)
+(cd "$out"; shasum -a 256 zoop-cli-*.zip "zoophq-cli-$version.tgz" zoop-client-rust.tar.gz >clients.sha256)

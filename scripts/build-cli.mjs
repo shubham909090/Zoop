@@ -38,7 +38,7 @@ writeFileSync(
   out + '/package.json',
   JSON.stringify(
     {
-      name: '@zoop/cli',
+      name: '@zoophq/cli',
       version,
       description: 'AnyDesk for AI agents: let Claude Code, Codex or any MCP client use apps on your Mac or Windows PC, or a friend\'s with their permission',
       keywords: ['computer-use', 'claude', 'claude-code', 'mcp', 'mcp-server', 'ai-agents', 'agent', 'codex', 'desktop-automation', 'remote-desktop', 'remote-control', 'accessibility', 'macos', 'windows', 'peer-to-peer', 'anydesk', 'teamviewer', 'cli'],

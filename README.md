@@ -4,7 +4,7 @@
 
 Debug a failed build on a teammate's laptop, reproduce a bug on a customer's PC, test your app in a real browser, fill a spreadsheet, or help a friend fix their computer. They don't need their own AI subscription.
 
-[Download](#downloads) · [Website](https://shubham909090.github.io/Zoop/) · [npm](https://www.npmjs.com/package/@zoop/cli) · [Agent guide](skills/pairkite/SKILL.md) · [How it works](docs/guide.md)
+[Download](#downloads) · [Website](https://shubham909090.github.io/Zoop/) · [npm](https://www.npmjs.com/package/@zoophq/cli) · [Agent guide](skills/pairkite/SKILL.md) · [How it works](docs/guide.md)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/zoop-home.png">
@@ -14,7 +14,7 @@ Debug a failed build on a teammate's laptop, reproduce a bug on a customer's PC,
 ## Start in a minute
 
 1. **Install Zoop** for [Mac (Apple silicon)](https://github.com/shubham909090/Zoop/releases/download/zoop-v0.7.0/Zoop-arm64.dmg) or [Windows x64](https://github.com/shubham909090/Zoop/releases/download/zoop-v0.7.0/Zoop-Setup-x64.exe).
-2. **Install the CLI** with Node 22+: `npm i -g @zoop/cli` (if you installed the old `@pairkite/cli`, run `npm rm -g @pairkite/cli` first)
+2. **Install the CLI** with Node 22+: `npm i -g @zoophq/cli` (if you installed the old `@pairkite/cli`, run `npm rm -g @pairkite/cli` first)
 3. **Teach your agent**:
    - Claude Code: `/plugin install zoop --marketplace shubham909090/Zoop` (or `zoop skill install claude`)
    - Codex: `zoop skill install codex`
@@ -67,7 +67,7 @@ Zoop 0.7.0 is the new native app (Rust and Tauri, a fraction of the old size) an
 The [Node CLI](cli/README.md) works with the desktop app, and on its own for joining another computer (`zoop join`) or testing this one (`zoop here`). The owner always approves access in a desktop app.
 
 ```sh
-npm i -g @zoop/cli
+npm i -g @zoophq/cli
 zoop help
 ```
 

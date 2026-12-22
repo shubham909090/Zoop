@@ -77,7 +77,7 @@ def measure(exe,client,rust):
         })().catch(()=>process.exit(1));
         """
         subprocess.run(["node", "-e", script], env=sdk_env, cwd=root, timeout=10, check=True)
-        subprocess.run(["node", "-e", script.replace("@pairkite/cli", "@zoop/cli")], env=sdk_env, cwd=root/"current", timeout=10, check=True)
+        subprocess.run(["node", "-e", script.replace("@pairkite/cli", "@zoophq/cli")], env=sdk_env, cwd=root/"current", timeout=10, check=True)
         lines = [
             {"jsonrpc":"2.0","id":1,"method":"tools/list"},
             {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"remote_windows","arguments":{}}},
@@ -132,7 +132,7 @@ with tempfile.TemporaryDirectory(prefix="zoop-test-") as d:
     )
     subprocess.run(["ditto","-x","-k",out / "zoop-cli-darwin-arm64.zip",root / "native"],check=True)
     subprocess.run(["npm","install","--offline","--ignore-scripts","--no-audit","--no-fund",
-        "--prefix",root/"current","--cache",root/".npm",out/"zoop-cli-0.7.0.tgz"],
+        "--prefix",root/"current","--cache",root/".npm",out/"zoophq-cli-0.7.0.tgz"],
         env=env,cwd=root,check=True,timeout=30,capture_output=True)
     bins=[]
     report={}

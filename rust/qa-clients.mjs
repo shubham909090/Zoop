@@ -12,7 +12,7 @@ const mode=m=>writeFileSync(join(home,'mode'),m);
 const profile=dir=>({...process.env,PAIRKITE_PROFILE:dir});
 const released=join(process.env.ZOOP_BASELINE,'pairkite-cli-0.6.3.tgz');
 const clients=[native];
-for (const [name,pkg] of [['legacy',released],['current',process.env.ZOOP_CURRENT_CLI||resolve('../release/zoop-lab/zoop-cli-0.7.0.tgz')]]){
+for (const [name,pkg] of [['legacy',released],['current',process.env.ZOOP_CURRENT_CLI||resolve('../release/zoop-lab/zoophq-cli-0.7.0.tgz')]]){
   const dest=join(home,name);
   mkdirSync(dest);
   execFileSync('npm',['install','--offline','--ignore-scripts','--no-fund','--no-audit','--cache',join(home,'cache'),pkg],{cwd:dest});
@@ -131,7 +131,7 @@ for (const bin of clients) {
 mode('allow');
 for(const name of ['legacy','current']){
  process.env.PAIRKITE_PROFILE=lab;
- const sdk=createRequire(join(home,name,'index.cjs'))(name==='legacy'?'@pairkite/cli':'@zoop/cli');
+ const sdk=createRequire(join(home,name,'index.cjs'))(name==='legacy'?'@pairkite/cli':'@zoophq/cli');
  assert.equal((await sdk.run('windows')).windows.length,1);
  mode('hold');
  await assert.rejects(sdk.run('windows'));

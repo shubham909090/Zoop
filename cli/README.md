@@ -3,7 +3,7 @@
 Let Claude Code, Codex or any MCP client use real apps on your Mac or Windows PC, or on a friend's computer with their permission. Agents read windows as an accessibility tree with numbered refs, so they click the right thing on the first try and don't burn tokens on screenshots. The owner chooses what an agent may do, once, and can take control or end the session at any time.
 
 ```sh
-npm i -g @zoop/cli      # Node 22+, macOS or Windows
+npm i -g @zoophq/cli      # Node 22+, macOS or Windows
 zoop local start        # use apps on this computer (starts the Zoop app hidden)
 zoop local windows --group
 zoop skill install claude                          # teaches Claude Code to use Zoop (also: codex)
@@ -72,7 +72,7 @@ The peer bridge uses `remote_session` and `remote_*`. The local bridge uses `her
 Install the locally built tarball as a project dependency and run this from that project after joining.
 
 ```js
-const { run } = require('@zoop/cli')
+const { run } = require('@zoophq/cli')
 
 async function inspect() {
   const state = await run('peer', 'session')
@@ -211,7 +211,7 @@ For a reusable flow, keep the steps in your own project as a named function.
 Pass parameters as JSON values. Every run resolves the controls again.
 
 ```js
-const { run } = require('@zoop/cli')
+const { run } = require('@zoophq/cli')
 
 function searchCatalog(windowId, query) {
   const steps = [
