@@ -1,0 +1,10 @@
+{
+  "name": "zoop",
+  "version": "0.7.0",
+  "description": "Computer use for Claude Code, done right: use apps on your Mac or Windows PC, or a friend's with their permission. Reads windows as an accessibility tree with refs, asks permission once, runs invisibly in the background.",
+  "author": { "name": "Zoop", "url": "https://github.com/shubham909090/Zoop" },
+  "homepage": "https://shubham909090.github.io/Zoop/",
+  "repository": "https://github.com/shubham909090/Zoop",
+  "license": "MIT",
+  "keywords": ["computer-use", "desktop", "automation", "macos", "windows", "remote-desktop", "accessibility", "mcp"]
+}

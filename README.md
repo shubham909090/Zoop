@@ -1,17 +1,33 @@
-# Zoop — AnyDesk for agents
+# Zoop: AnyDesk for AI agents
 
-Your AI agent runs on your computer and connects peer-to-peer to another Mac or Windows PC. It can click through apps, type and run terminal commands. The owner chooses what to allow and can take back control at any time.
+**Computer use for Claude Code, Codex and any MCP agent, done right.** Your agent uses real apps on your Mac or Windows PC, or on a friend's or customer's computer with their permission. It reads windows as an accessibility tree with numbered refs, so it clicks the right control on the first try without burning tokens on screenshots. Permission is asked once, and on your own computer Zoop runs invisibly in the background.
 
-Debug a failed build on a teammate’s laptop, reproduce a bug on a customer’s PC or help a friend fix an app. They don’t need their own AI subscription.
+Debug a failed build on a teammate's laptop, reproduce a bug on a customer's PC, test your app in a real browser, fill a spreadsheet, or help a friend fix their computer. They don't need their own AI subscription.
 
-[Download the desktop preview](#downloads) · [Start from a terminal](#for-developers) · [Agent guide](skills/pairkite/SKILL.md) · [How it works](docs/guide.md)
-
-> **Electron 0.6.8** and [Zoop Lab 0.7.0-dev.9](https://github.com/shubham909090/Zoop/releases/tag/zoop-lab-v0.7.0-dev.9) use the same invite and session protocol. Use a fresh invite when switching apps. Saved devices and history stay with their original profile.
+[Download](#downloads) · [Website](https://shubham909090.github.io/Zoop/) · [npm](https://www.npmjs.com/package/@zoop/cli) · [Agent guide](skills/pairkite/SKILL.md) · [How it works](docs/guide.md)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/zoop-home.png">
   <img src="docs/zoop-home-light.png" alt="Zoop with an invitation field, saved devices and a Create invite button">
 </picture>
+
+## Start in a minute
+
+1. **Install Zoop** for [Mac (Apple silicon)](https://github.com/shubham909090/Zoop/releases/download/zoop-v0.7.0/Zoop-arm64.dmg) or [Windows x64](https://github.com/shubham909090/Zoop/releases/download/zoop-v0.7.0/Zoop-Setup-x64.exe).
+2. **Install the CLI** with Node 22+: `npm i -g @zoop/cli` (if you installed the old `@pairkite/cli`, run `npm rm -g @pairkite/cli` first)
+3. **Teach your agent**:
+   - Claude Code: `/plugin install zoop --marketplace shubham909090/Zoop` (or `zoop skill install claude`)
+   - Codex: `zoop skill install codex`
+   - Any MCP client, for helping another computer: `zoop mcp`
+4. Ask your agent: *"Open Numbers and add up column B"* or *"Open my app in Chrome and check the signup form works."* The first time, choose **Always allow** once. That's it.
+
+## What agents can do
+
+- **Use any app** on this computer: read windows, click, type, scroll, use menus and native controls, several windows in one trip.
+- **Help another computer** peer-to-peer, with an invite and a six-digit check. The owner picks what to allow (see screens, use apps, run commands, share files), sees a banner the whole time and can take control or end it at any moment.
+- **Copy files** between the two computers with one up-front permission, checked end to end.
+- **Watch live**, take photos and short clips, record a session.
+- **Work in parallel**: several agents each claim their own window.
 
 ## Pair once
 
@@ -38,22 +54,22 @@ Zoop tries a direct connection first. On restrictive networks it can use an [enc
 
 ## Downloads
 
-**Zoop 0.6.8 preview** · [Windows x64 installer](https://github.com/shubham909090/Zoop/releases/download/v0.6.8/Pairkite-Setup-0.6.8-x64.exe) · [Apple silicon DMG](https://github.com/shubham909090/Zoop/releases/download/v0.6.8/Pairkite-0.6.8-arm64.dmg) · [Release notes and checksums](https://github.com/shubham909090/Zoop/releases/tag/v0.6.8)
+**Zoop 0.7.0** · [Mac (Apple silicon) DMG](https://github.com/shubham909090/Zoop/releases/download/zoop-v0.7.0/Zoop-arm64.dmg) · [Windows x64 installer](https://github.com/shubham909090/Zoop/releases/download/zoop-v0.7.0/Zoop-Setup-x64.exe) · [Release notes and checksums](https://github.com/shubham909090/Zoop/releases/tag/zoop-v0.7.0)
 
-Use a current client on both computers for live viewing and audio. End any active session, open **Settings → Check for updates** and choose **Restart to update**. In versions before 0.6.2, look beside the version on the home screen. [How updates work](docs/preview-updates.md). For a fresh install or an older version, quit Pairkite or WindowHarbor first. On Mac, drag Pairkite into Applications. A Mac under test or receiving help needs [Accessibility for window controls](docs/guide.md#mac-accessibility).
+Zoop 0.7.0 is the new native app (Rust and Tauri, a fraction of the old size) and updates itself. Coming from Zoop Lab? Quit it, delete it, and install Zoop. Permissions, saved devices and history carry over. The older Electron app stays available as [Zoop 0.6.8](https://github.com/shubham909090/Zoop/releases/tag/v0.6.8); the two connect to each other.
 
-This preview lacks trusted publisher signatures and Mac notarization. Use a spare account with test data and keep system protections on.
+**First open.** The builds are not yet notarized by Apple or signed for Windows, so the system warns once:
+- **Mac:** open the DMG, drag Zoop to Applications and open it. If macOS says it could not verify Zoop, go to **System Settings → Privacy & Security** and choose **Open Anyway**.
+- **Windows:** if SmartScreen appears, choose **More info → Run anyway**.
 
 ## For developers
 
-**With the desktop app**, join there and use its built-in CLI. **Without a desktop app on the helper side**, install the [Node CLI](cli/README.md) with Node 22+ on macOS or Windows. The owner still uses a desktop app to approve access.
+The [Node CLI](cli/README.md) works with the desktop app, and on its own for joining another computer (`zoop join`) or testing this one (`zoop here`). The owner always approves access in a desktop app.
 
 ```sh
-npm install --global --ignore-scripts https://github.com/shubham909090/Zoop/releases/download/v0.6.8/pairkite-cli-0.6.8.tgz
+npm i -g @zoop/cli
 zoop help
 ```
-
-Already using the Rust console client? Install the Node package in an empty project without `--global` and run `npx --no-install zoop` there. The native console controls a running desktop app. The Node CLI can also join independently. [Build from source](docs/review.md#try-a-disposable-session).
 
 ### Help another computer
 
@@ -92,7 +108,7 @@ Both people see changes to the same window. Background actions depend on app sup
 
 ## Review the source
 
-The default branch contains the Electron app. Some installer filenames and local paths retain the Pairkite name for compatibility. The [Rust/Tauri candidate](https://github.com/shubham909090/Zoop/tree/zoop/rust-release-candidate/rust) is under review. Both branches include the same [standalone Node helper](src/standalone) and [agent interface](src/agent). The native Rust console client still connects through a running desktop.
+Zoop 0.7.0 is built from the [Rust/Tauri branch](https://github.com/shubham909090/Zoop/tree/zoop/rust-release-candidate/rust). The default branch still holds the Electron app (0.6.x). Some local paths keep the Pairkite name for compatibility. Both branches include the same [standalone Node helper](src/standalone) and [agent interface](src/agent). The native Rust console client still connects through a running desktop.
 
 For consent and command handling, start with the [host session](src/main/hostSession.ts). For pairing, read the [invite proof](src/main/auth.ts) and [connection protocol](src/shared/protocol.ts). The [standalone rehearsal](qa/session/standalone.mjs) uses a synthetic host. See the [review checklist](docs/review.md).
 
