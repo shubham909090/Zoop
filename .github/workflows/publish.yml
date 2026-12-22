@@ -1,5 +1,5 @@
 name: publish
-# On a published zoop-v* release: puts the CLI on npm (@zoop/cli, trusted publishing, no
+# On a published zoop-v* release: puts the CLI on npm (@zoophq/cli, trusted publishing, no
 # tokens) and the server entry on the official MCP Registry (GitHub OIDC, no tokens).
 on:
   release:
@@ -39,7 +39,7 @@ jobs:
       - name: Publish to npm
         run: |
           version=$(node -p "require('./out/package.json').version")
-          if npm view "@zoop/cli@$version" version >/dev/null 2>&1; then echo "already on npm"; exit 0; fi
+          if npm view "@zoophq/cli@$version" version >/dev/null 2>&1; then echo "already on npm"; exit 0; fi
           tag=latest; case "$version" in *-*) tag=next;; esac
           npm publish ./out --provenance --access public --tag "$tag"
       - name: Publish to the MCP Registry

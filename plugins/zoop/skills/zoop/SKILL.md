@@ -6,7 +6,7 @@ license: MIT
 
 # Zoop
 
-> Setup once: install the Zoop app from https://github.com/shubham909090/Zoop/releases/latest and the CLI with `npm i -g @zoop/cli` (Node 22+). If `zoop` is not found, tell the user to do that.
+> Setup once: install the Zoop app from https://github.com/shubham909090/Zoop/releases/latest and the CLI with `npm i -g @zoophq/cli` (Node 22+). If `zoop` is not found, tell the user to do that.
 
 ## Pick the computer first
 
