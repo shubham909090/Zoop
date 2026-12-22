@@ -268,7 +268,7 @@ impl Session {
             bail!(if role == Role::Local {
                 "Files are for another computer. On this computer, open the file directly."
             } else {
-                "Share files is off. Ask the person at the other computer to turn on Share files in Zoop (it needs the latest Zoop Lab there). Nothing was sent."
+                "Share files is off. Ask the person at the other computer to turn on Share files in Zoop (it needs Zoop 0.7.0 or later there). Nothing was sent."
             });
         }
         ensure!(
@@ -907,7 +907,7 @@ async fn step(app: &App, ch: &str, a: &V) -> Result<V> {
                 ),
                 "{}",
                 if role == Role::Host {
-                    "The helper's Zoop cannot copy files. Use the latest Zoop Lab on the helper computer."
+                    "The helper's Zoop cannot copy files. Use Zoop 0.7.0 or later on the helper computer."
                 } else {
                     "Use list, fetch or send."
                 }
@@ -1052,7 +1052,7 @@ async fn remote_files(app: &App, request: V, epoch: u64) -> Result<V> {
         let m = e.to_string();
         if m.contains("Unknown op") || m.contains("Unsupported or unapproved tool") {
             anyhow!(
-                "The other computer's Zoop cannot copy files. Update it to the latest Zoop Lab."
+                "The other computer's Zoop cannot copy files. Update it to Zoop 0.7.0 or later."
             )
         } else {
             e
@@ -1839,11 +1839,7 @@ fn command() -> Result<V> {
         json!({"command":std::env::current_exe()?,"args":[format!("--user-data-dir={}",profile()?.display()),"--mcp"]}),
     )
 }
-const APP_NAME: &str = if cfg!(feature = "distribution") {
-    "Zoop"
-} else {
-    "Zoop Lab"
-};
+const APP_NAME: &str = "Zoop";
 /// What this Mac still lacks for the request. With `ask`, shows macOS's own prompt
 /// once and opens the exact System Settings pane, at most once a minute.
 fn missing_permissions(screen: bool, ask: bool) -> Vec<&'static str> {
@@ -2210,7 +2206,7 @@ mod tests {
     #[test]
     fn cli_errors_are_one_json_document() {
         let v: V = serde_json::from_str(&cli::error_json(&anyhow!(
-            "Zoop Lab needs Accessibility. (PERMISSION_NEEDED)\n\nusage"
+            "Zoop needs Accessibility. (PERMISSION_NEEDED)\n\nusage"
         )))
         .unwrap();
         assert_eq!(v["error"]["code"], "PERMISSION_NEEDED");

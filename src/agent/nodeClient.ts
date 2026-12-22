@@ -24,8 +24,10 @@ const appPaths = win
       process.env.LOCALAPPDATA && join(process.env.LOCALAPPDATA, 'Programs', 'windowharbor', 'Pairkite.exe'),
       process.env.ProgramFiles && join(process.env.ProgramFiles, 'Pairkite', 'Pairkite.exe'),
     ]
-  : ['/Applications/Zoop Lab.app', '/Applications/Pairkite.app', join(homedir(), 'Applications', 'Pairkite.app')];
-const installed = appPaths.filter((p): p is string => !!p && isAbsolute(p) && existsSync(p));
+  : ['/Applications/Zoop.app', join(homedir(), 'Applications', 'Zoop.app'), '/Applications/Zoop Lab.app', '/Applications/Pairkite.app', join(homedir(), 'Applications', 'Pairkite.app')];
+const found = appPaths.filter((p): p is string => !!p && isAbsolute(p) && existsSync(p));
+// Zoop Lab is the same app under its old name (one profile): a leftover copy is not a second install.
+const installed = found.some((p) => /[\\/]Zoop(\.app|[\\/]zoop\.exe)$/.test(p)) ? found.filter((p) => !p.includes('Zoop Lab')) : found;
 const app = installed.length === 1 ? installed[0] : undefined;
 function profile() {
   const override = process.env.PAIRKITE_PROFILE;
@@ -151,7 +153,7 @@ async function main(args: string[]) {
     } catch (e) {
       console.log(
         JSON.stringify(
-          { version, app: app ?? null, running: false, reason: String(e), next: app ? 'pairkite open' : download },
+          { version, app: app ?? null, running: false, reason: String(e), next: app ? 'zoop open' : download },
           null,
           2,
         ),

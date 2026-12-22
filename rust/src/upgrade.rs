@@ -15,7 +15,7 @@ const EXE: &str = if cfg!(windows) {
     if cfg!(feature = "distribution") {
         "Pairkite.app/Contents/MacOS/Pairkite"
     } else {
-        "Zoop Lab.app/Contents/MacOS/zoop"
+        "Zoop.app/Contents/MacOS/zoop"
     }
 };
 const PRODUCT: &str = if cfg!(feature = "distribution") {

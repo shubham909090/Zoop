@@ -11,9 +11,9 @@ Unicode true
   !define UNINSTALL_KEY "ZoopDesktop"
   OutFile "../release/unsigned/Zoop-Setup-x64.exe"
 !else
-  !define PRODUCT "Zoop Lab"
-  !define UNINSTALL_KEY "ZoopLab"
-  OutFile "../release/zoop-lab/Zoop-Lab-Setup-x64.exe"
+  !define PRODUCT "Zoop"
+  !define UNINSTALL_KEY "Zoop"
+  OutFile "../release/zoop-lab/Zoop-Setup-x64.exe"
 !endif
 Name "${PRODUCT}"
 

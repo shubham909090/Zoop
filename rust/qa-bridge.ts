@@ -15,8 +15,8 @@ try {
   mkdirSync(join(work, 'src/main'), { recursive: true });
   writeFileSync(join(work, 'src/main/updatePublicKey.json'), JSON.stringify({ pem }));
   const version = '0.7.0';
-  cpSync('release/zoop-lab/Zoop-Lab-arm64.zip', join(work, 'Pairkite-0.7.0-arm64-mac.zip'));
-  cpSync('release/zoop-lab/Zoop-Lab-Setup-x64.exe', join(work, 'Pairkite-Setup-0.7.0-x64.exe'));
+  cpSync('release/zoop-lab/Zoop-arm64.zip', join(work, 'Pairkite-0.7.0-arm64-mac.zip'));
+  cpSync('release/zoop-lab/Zoop-Setup-x64.exe', join(work, 'Pairkite-Setup-0.7.0-x64.exe'));
   const sign = (args: string[]) =>
     execFileSync(process.execPath, [resolve('scripts/updates/sign.mjs'), version, work, ...args], {
       cwd: work,

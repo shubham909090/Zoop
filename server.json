@@ -1,0 +1,22 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.shubham909090/zoop",
+  "title": "Zoop",
+  "description": "AnyDesk for AI agents: use apps on a Mac or Windows PC with the owner's permission.",
+  "websiteUrl": "https://shubham909090.github.io/Zoop/",
+  "repository": {
+    "url": "https://github.com/shubham909090/Zoop",
+    "source": "github",
+    "id": "1499205030"
+  },
+  "version": "0.7.0",
+  "packages": [
+    {
+      "registryType": "npm",
+      "identifier": "@zoop/cli",
+      "version": "0.7.0",
+      "transport": { "type": "stdio" },
+      "packageArguments": [{ "type": "positional", "value": "mcp" }]
+    }
+  ]
+}

@@ -30,7 +30,7 @@ zoop snapshot w-11 --query "Shipping" --deep
 
 Substitute IDs from your session. Reads can run across three windows at once. The last command searches the native result before the 600-control limit. Use deep mode only if a page is incomplete or a control is ambiguous. It gives the native reader more time. Every snapshot replaces that window’s previous references.
 
-## Keep reads small (Zoop Lab 0.7.0-dev.9)
+## Keep reads small (Zoop 0.7.0)
 
 ```sh
 zoop local snapshot w-11 --limit 40

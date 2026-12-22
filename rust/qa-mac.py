@@ -4,7 +4,7 @@ from pathlib import Path
 
 base=Path(sys.argv[1]).resolve()
 out=Path("release/zoop-lab").resolve()
-lab=out/"Zoop-Lab-arm64.zip"
+lab=out/"Zoop-arm64.zip"
 old=base/"Pairkite-0.6.3-arm64-mac.zip"
 if not __debug__:
     raise SystemExit("Run with assertions enabled")
@@ -77,14 +77,14 @@ def measure(exe,client,rust):
         })().catch(()=>process.exit(1));
         """
         subprocess.run(["node", "-e", script], env=sdk_env, cwd=root, timeout=10, check=True)
-        subprocess.run(["node", "-e", script], env=sdk_env, cwd=root/"current", timeout=10, check=True)
+        subprocess.run(["node", "-e", script.replace("@pairkite/cli", "@zoop/cli")], env=sdk_env, cwd=root/"current", timeout=10, check=True)
         lines = [
             {"jsonrpc":"2.0","id":1,"method":"tools/list"},
             {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"remote_windows","arguments":{}}},
             {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"local_history","arguments":{}}}
         ]
-        # 0.6.3 shipped 17 tools; 0.6.5 and Lab 0.7.0-dev.9 add the flow and admin tools.
-        for bridge,tools in [(root/"native/zoop",21),(root/"node_modules/.bin/zoop",17),(root/"current/node_modules/.bin/zoop",21)]:
+        # 0.6.3 shipped 17 tools; 0.7.0 adds the flow, admin, right-click, set-value and files tools.
+        for bridge,tools in [(root/"native/zoop",22),(root/"node_modules/.bin/zoop",17),(root/"current/node_modules/.bin/zoop",22)]:
             text = subprocess.check_output([bridge,"mcp"],env=sdk_env,input="".join(json.dumps(m)+"\n" for m in lines),text=True,timeout=10)
             results = {v["id"]:v["result"] for v in map(json.loads,text.splitlines())}
             assert len(results[1]["tools"])==tools and results[2]["isError"] and results[3]["isError"]
@@ -132,16 +132,16 @@ with tempfile.TemporaryDirectory(prefix="zoop-test-") as d:
     )
     subprocess.run(["ditto","-x","-k",out / "zoop-cli-darwin-arm64.zip",root / "native"],check=True)
     subprocess.run(["npm","install","--offline","--ignore-scripts","--no-audit","--no-fund",
-        "--prefix",root/"current","--cache",root/".npm",out/"pairkite-cli-0.7.0-dev.9.tgz"],
+        "--prefix",root/"current","--cache",root/".npm",out/"zoop-cli-0.7.0.tgz"],
         env=env,cwd=root,check=True,timeout=30,capture_output=True)
     bins=[]
     report={}
-    for name,z,app,binary in [("rust",lab,"Zoop Lab.app","zoop"),("electron",old,"Pairkite.app","Pairkite")]:
+    for name,z,app,binary in [("rust",lab,"Zoop.app","zoop"),("electron",old,"Pairkite.app","Pairkite")]:
         subprocess.run(["ditto","-x","-k",z,root],check=True)
         exe=root/app/"Contents/MacOS"/binary
         bins.append(exe)
         report[name]=dict(zipBytes=z.stat().st_size,filesBytes=size(root/app),sha256=hashlib.sha256(z.read_bytes()).hexdigest(),samples=[])
-    subprocess.run(["codesign","--verify","--deep","--strict",root/"Zoop Lab.app"],check=True)
+    subprocess.run(["codesign","--verify","--deep","--strict",root/"Zoop.app"],check=True)
     for pkg in [old,base/"Pairkite-Setup-0.6.3-x64.exe"]:
         run(bins[0],"verify-package",base/"pairkite-update.json","0.6.3",pkg)
     bad=root/"tampered.json"
@@ -178,6 +178,6 @@ with tempfile.TemporaryDirectory(prefix="zoop-test-") as d:
             result=measure(bins[idx],bins[1-idx],idx==0)
             print(idx,result,flush=True)
             report["electron" if idx else "rust"]["samples"].append(result)
-    shutil.rmtree(root/"Zoop Lab.app")
-    assert not (root/"Zoop Lab.app").exists() and (root/"Pairkite.app").exists()
+    shutil.rmtree(root/"Zoop.app")
+    assert not (root/"Zoop.app").exists() and (root/"Pairkite.app").exists()
     (out/"measurements.json").write_text(json.dumps(report,indent=2)+"\n")

@@ -2,7 +2,7 @@
 # From the repository root. Builds only the separate internal application.
 set -euo pipefail
 [[ "$(uname -m)" = arm64 && "$(uname)" = Darwin ]]
-name="Zoop Lab"
+name="Zoop"
 binary=zoop
 id=com.pairkite.zoop.lab
 args=()
@@ -14,6 +14,7 @@ if [[ "${1:-}" = --distribution ]]; then
   args=(--features distribution)
 fi
 node rust/frontend.mjs
+short=$(sed -n 's/^version="\([0-9.]*\).*/\1/p' rust/Cargo.toml)
 python3 rust/notices.py
 cargo build --manifest-path rust/Cargo.toml --release --locked ${args[@]+"${args[@]}"}
 out="$PWD/release/zoop-lab"
@@ -37,7 +38,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <key>CFBundleName</key><string>$name</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleIconFile</key><string>icon.icns</string>
-<key>CFBundleShortVersionString</key><string>0.7.0</string>
+<key>CFBundleShortVersionString</key><string>$short</string>
 <key>CFBundleVersion</key><string>2</string>
 <key>LSMinimumSystemVersion</key><string>13.0</string>
 <key>NSHighResolutionCapable</key><true/>
@@ -69,10 +70,11 @@ fi
 codesign --force --sign "$sign" --options runtime --timestamp=none "$app"
 codesign --verify --deep --strict "$app"
 "$bin/zoop" --version
-archive="$out/Zoop-Lab-arm64.zip"
+archive="$out/Zoop-arm64.zip"
 ditto -c -k --keepParent "$app" "$work/app.zip"
 mv "$work/app.zip" "$archive"
-hdiutil create -quiet -srcfolder "$work/image" -volname "Zoop Lab" -format UDZO "$work/lab.dmg"
+ln -s /Applications "$work/image/Applications"
+hdiutil create -quiet -srcfolder "$work/image" -volname "Zoop" -format UDZO "$work/lab.dmg"
 hdiutil verify "$work/lab.dmg" >/dev/null
-mv "$work/lab.dmg" "$out/Zoop-Lab-arm64.dmg"
-(cd "$out"; shasum -a 256 Zoop-Lab-arm64.* > mac.sha256)
+mv "$work/lab.dmg" "$out/Zoop-arm64.dmg"
+(cd "$out"; shasum -a 256 Zoop-arm64.* > mac.sha256)

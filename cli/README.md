@@ -1,6 +1,16 @@
-# Zoop CLI — AnyDesk for agents from your terminal
+# Zoop: AnyDesk for AI agents
 
-Control an approved Mac or Windows PC from your coding agent, terminal or Node project. Use Node 22+ on macOS or Windows. [Install the 0.6.4 client](https://github.com/shubham909090/Zoop#for-developers) to join an Electron or Rust host with a fresh invite.
+Let Claude Code, Codex or any MCP client use real apps on your Mac or Windows PC, or on a friend's computer with their permission. Agents read windows as an accessibility tree with numbered refs, so they click the right thing on the first try and don't burn tokens on screenshots. The owner chooses what an agent may do, once, and can take control or end the session at any time.
+
+```sh
+npm i -g @zoop/cli      # Node 22+, macOS or Windows
+zoop local start        # use apps on this computer (starts the Zoop app hidden)
+zoop local windows --group
+zoop skill install claude                          # teaches Claude Code to use Zoop (also: codex)
+claude mcp add --scope user zoop -- zoop mcp       # tools for helping another computer
+```
+
+For the desktop app (recommended, it runs invisibly in the background) download [Zoop for Mac or Windows](https://github.com/shubham909090/Zoop/releases/latest). Website: https://shubham909090.github.io/Zoop/
 
 | Target | Start | Inspect | Agent bridge |
 | --- | --- | --- | --- |
@@ -13,7 +23,7 @@ Keep the same prefix throughout a task. A missing peer never redirects a command
 
 ### Which client should I run?
 
-- **Already connected in Electron or Zoop Lab?** Use `zoop session` with the Node CLI or Rust console. Both can talk to either running desktop. Use **Watch live** in the app you joined from.
+- **Already connected in the Zoop app?** Use `zoop session` with the Node CLI or Rust console. Both can talk to either running desktop. Use **Watch live** in the app you joined from.
 - **No desktop app on the helper computer?** Use the Node CLI for `join`, `peer`, `watch`, `archive` and `here`. The native console is a client for a running desktop.
 - **Both apps running?** Set `PAIRKITE_PROFILE` to the absolute profile folder of the intended app before starting your agent. The clients refuse to guess between multiple profiles. Run `zoop session` to confirm the target and permissions before acting.
 
@@ -62,7 +72,7 @@ The peer bridge uses `remote_session` and `remote_*`. The local bridge uses `her
 Install the locally built tarball as a project dependency and run this from that project after joining.
 
 ```js
-const { run } = require('@pairkite/cli')
+const { run } = require('@zoop/cli')
 
 async function inspect() {
   const state = await run('peer', 'session')
@@ -124,6 +134,10 @@ With Share screens and Use your apps enabled, take a new `zoop photo w-1` before
 ### Exchange a file in the desktop apps
 
 The owner chooses **Pause to share a file**. While the owner has control, either person can choose **Send a file** (up to 256 MiB). The recipient must choose **Save**. Compare the displayed SHA-256 with the publisher’s checksum before using a file. Zoop checks the transfer and writes a randomly named .bin file in Downloads. Confirm the source and file type before renaming it. Nothing opens automatically. Give back cancels unfinished transfers. Both desktops need this feature. Agents cannot select files through this picker.
+
+### Agents copy files
+
+When the owner turns on **Share files** (on the Allow screen or later in the Zoop panel), agents copy files with no further prompts: `zoop files ls ~/Desktop`, `zoop files fetch "~/Desktop/report.csv"` (lands in Downloads/Zoop here) and `zoop files send ./notes.pdf "~/Documents/"`. Every copy is checked end to end, never overwrites without `--replace` and is limited to 1 GB. MCP agents use `remote_files`. Both computers need Zoop 0.7.0 or later.
 
 ### Private steps
 
@@ -197,7 +211,7 @@ For a reusable flow, keep the steps in your own project as a named function.
 Pass parameters as JSON values. Every run resolves the controls again.
 
 ```js
-const { run } = require('@pairkite/cli')
+const { run } = require('@zoop/cli')
 
 function searchCatalog(windowId, query) {
   const steps = [

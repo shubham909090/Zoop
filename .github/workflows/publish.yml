@@ -1,0 +1,49 @@
+name: publish
+# On a published zoop-v* release: puts the CLI on npm (@zoop/cli, trusted publishing, no
+# tokens) and the server entry on the official MCP Registry (GitHub OIDC, no tokens).
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to publish, for example zoop-v0.7.0
+        required: true
+permissions:
+  contents: read
+  id-token: write
+jobs:
+  publish:
+    if: startsWith(github.event.release.tag_name || inputs.tag, 'zoop-v')
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - name: Build the CLI
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          ZOOP_CLI_OUT=out node scripts/build-cli.mjs
+          version=$(node -p "require('./out/package.json').version")
+          test "zoop-v$version" = "$TAG"
+          test "$(node -p "require('./server.json').version")" = "$version"
+          test "$(node -p "require('./server.json').packages[0].version")" = "$version"
+      - name: Publish to npm
+        run: |
+          version=$(node -p "require('./out/package.json').version")
+          if npm view "@zoop/cli@$version" version >/dev/null 2>&1; then echo "already on npm"; exit 0; fi
+          tag=latest; case "$version" in *-*) tag=next;; esac
+          npm publish ./out --provenance --access public --tag "$tag"
+      - name: Publish to the MCP Registry
+        run: |
+          curl -sL "https://github.com/modelcontextprotocol/registry/releases/latest/download/mcp-publisher_linux_amd64.tar.gz" | tar xz mcp-publisher
+          ./mcp-publisher login github-oidc
+          ./mcp-publisher publish

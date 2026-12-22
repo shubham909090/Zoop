@@ -11,9 +11,9 @@ $ErrorActionPreference = "Stop"
 if (!$DisposableVM -or ![Environment]::Is64BitProcess) { throw "Use 64-bit PowerShell in a disposable VM" }
 $Installer = (Resolve-Path -LiteralPath $Installer).Path
 if ((Get-FileHash -LiteralPath $Installer -Algorithm SHA256).Hash -ne $ExpectedSHA256) { throw "Wrong installer" }
-$install = Join-Path $env:LOCALAPPDATA "Programs\Zoop Lab"
-$reg = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\ZoopLab"
-$shortcut = Join-Path ([Environment]::GetFolderPath("Programs")) "Zoop Lab.lnk"
+$install = Join-Path $env:LOCALAPPDATA "Programs\Zoop"
+$reg = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Zoop"
+$shortcut = Join-Path ([Environment]::GetFolderPath("Programs")) "Zoop.lnk"
 foreach ($item in @($install, $reg, $shortcut)) {
     if (Test-Path -LiteralPath $item) { throw "Existing Lab installation. Use a clean snapshot." }
 }
@@ -84,7 +84,7 @@ try {
     } until ($state.uiReady -and $state.barReady)
     $bundled = & $exe "--user-data-dir=$($root.FullName)" --cli session | ConvertFrom-Json
     if ($LASTEXITCODE -ne 0 -or !$bundled.uiReady) { throw "Bundled legacy client failed" }
-    if ((& $cli --version) -ne "0.7.0-dev.9") { throw "Standalone client version mismatch" }
+    if ((& $cli --version) -ne "0.7.0") { throw "Standalone client version mismatch" }
     Invoke-ZoopCheck "local windows" $false
     Invoke-ZoopCheck "history" $false
     Invoke-ZoopCheck "snapshot w-1 --visual-fallback" $false

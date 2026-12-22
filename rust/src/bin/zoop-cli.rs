@@ -1,6 +1,6 @@
 // Dedicated console entry point. No Tauri initialization, renderer or GUI fallback.
-use anyhow::{Context, Result, bail, ensure};
-use serde_json::{Value as V, json};
+use anyhow::{bail, ensure, Context, Result};
+use serde_json::{json, Value as V};
 use std::{fs, path::PathBuf};
 #[path = "../cli.rs"]
 mod cli;
@@ -36,6 +36,7 @@ fn desktop() -> Result<PathBuf> {
         .into_iter()
         .flat_map(|base| {
             [
+                "Zoop.app/Contents/MacOS/zoop",
                 "Zoop Lab.app/Contents/MacOS/zoop",
                 "Pairkite.app/Contents/MacOS/Pairkite",
             ]
@@ -51,15 +52,24 @@ fn desktop() -> Result<PathBuf> {
             }
         }
         [
-            ("LOCALAPPDATA", r"Programs\Zoop Lab\zoop.exe"),
             ("LOCALAPPDATA", r"Programs\Zoop\zoop.exe"),
+            ("LOCALAPPDATA", r"Programs\Zoop Lab\zoop.exe"),
             ("LOCALAPPDATA", r"Programs\windowharbor\Pairkite.exe"),
             ("ProgramFiles", r"Pairkite\Pairkite.exe"),
         ]
         .into_iter()
         .filter_map(|(var, path)| std::env::var_os(var).map(|root| PathBuf::from(root).join(path)))
     };
-    let mut installed = paths.filter(|path| path.is_absolute() && path != &here && path.is_file());
+    let found: Vec<PathBuf> = paths
+        .filter(|path| path.is_absolute() && path != &here && path.is_file())
+        .collect();
+    // Zoop Lab is the same app under its old name (one profile): a leftover copy is not a second install.
+    let has_zoop = found
+        .iter()
+        .any(|p| !p.to_string_lossy().contains("Zoop Lab") && p.to_string_lossy().contains("Zoop"));
+    let mut installed = found
+        .into_iter()
+        .filter(|p| !(has_zoop && p.to_string_lossy().contains("Zoop Lab")));
     let app = installed.next().context("Install a desktop app first")?;
     ensure!(
         installed.next().is_none(),

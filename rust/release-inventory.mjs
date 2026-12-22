@@ -6,7 +6,7 @@ import { join } from 'node:path';
 const [root, target, version] = process.argv.slice(2);
 const production=process.argv[5]==='--distribution';
 const exe = new Map([
-  ['darwin-arm64', production?'Pairkite.app/Contents/MacOS/Pairkite':'Zoop Lab.app/Contents/MacOS/zoop'],
+  ['darwin-arm64', production?'Pairkite.app/Contents/MacOS/Pairkite':'Zoop.app/Contents/MacOS/zoop'],
   ['win32-x64', 'zoop.exe'],
 ]).get(target);
 // Lab ships numbered previews (0.7.0-dev.7); the public channel never does.

@@ -9,8 +9,10 @@ param(
 )
 $ErrorActionPreference = "Stop"
 if (!$DisposableVM -or ![Environment]::Is64BitProcess) { throw "Use 64-bit PowerShell in a disposable VM" }
-$install = Join-Path $env:LOCALAPPDATA "Programs\Zoop Lab"
-if (Test-Path -LiteralPath $install) { throw "Existing Lab installation. Use a clean snapshot." }
+# Builds before 0.7.0 install as "Zoop Lab", later ones as "Zoop".
+$folders = @("Programs\Zoop", "Programs\Zoop Lab") | ForEach-Object { Join-Path $env:LOCALAPPDATA $_ }
+if ($folders | Where-Object { Test-Path -LiteralPath $_ }) { throw "Existing Zoop installation. Use a clean snapshot." }
+$install = $folders[0]
 $root = New-Item -ItemType Directory -Path (Join-Path $env:TEMP ([guid]::NewGuid().ToString()))
 $exe = Join-Path $install "zoop.exe"
 $cli = Join-Path $install "cli\zoop.exe"
@@ -52,6 +54,10 @@ try {
     $setup = Start-Process -FilePath $Installer -ArgumentList "/S" -Wait -PassThru
     if ($setup.ExitCode -ne 0) { throw "Install failed" }
     $installed = $true
+    $install = $folders | Where-Object { Test-Path -LiteralPath (Join-Path $_ "zoop.exe") } | Select-Object -First 1
+    if (!$install) { throw "Installer left no zoop.exe" }
+    $exe = Join-Path $install "zoop.exe"
+    $cli = Join-Path $install "cli\zoop.exe"
     $old = & $cli --version
     if ($old -eq $ExpectedVersion) { throw "The older installer is already $ExpectedVersion" }
     Start-Process -FilePath $exe -ArgumentList "$arg --background" | Out-Null

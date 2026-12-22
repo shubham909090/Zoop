@@ -1623,7 +1623,7 @@ async function init(): Promise<void> {
       if(!event.isTrusted || config.platform!=='darwin'||button.disabled)return;
       const detail=button.querySelector('small');
       button.disabled=true;
-      const app='nativeFrame' in api.visual?'Zoop Lab':'Zoop';
+      const app='Zoop';
       if(detail)detail.textContent='Opening macOS screen recording settings…';
       try{
         await api.accessibility.screenSettings();

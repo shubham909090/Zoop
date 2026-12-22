@@ -12,8 +12,8 @@ if not __debug__:
 base = Path(sys.argv[1]).resolve()
 out = Path("release/zoop-lab").resolve()
 seven = os.getenv("SEVENZIP", "7zz")
-installer = out / "Zoop-Lab-Setup-x64.exe"
-dmg = out / "Zoop-Lab-arm64.dmg"
+installer = out / "Zoop-Setup-x64.exe"
+dmg = out / "Zoop-arm64.dmg"
 
 
 def run(*args):
@@ -36,7 +36,7 @@ with tempfile.TemporaryDirectory(prefix="zoop-check-") as name:
     mount.mkdir()
     run("hdiutil", "attach", "-readonly", "-nobrowse", "-noautoopen", "-mountpoint", mount, dmg)
     try:
-        app = mount / "Zoop Lab.app"
+        app = mount / "Zoop.app"
         run("codesign", "--verify", "--deep", "--strict", app)
         run("ditto", app, root / app.name)
         assert total(app) == total(root / app.name)
@@ -44,7 +44,7 @@ with tempfile.TemporaryDirectory(prefix="zoop-check-") as name:
         run("hdiutil", "detach", mount)
 
     exe = root / app.name / "Contents/MacOS/zoop"
-    assert run(exe, "--version").strip() == "0.7.0-dev.9"
+    assert run(exe, "--version").strip() == "0.7.0"
     old = root / "copy"
     migrated = root / "imported"
     sid = "11111111-1111-4111-8111-111111111111"
@@ -66,7 +66,7 @@ with tempfile.TemporaryDirectory(prefix="zoop-check-") as name:
     for tree, target in [(extracted, "win32-x64"), (root / "mac-release", "darwin-arm64")]:
         if target == "darwin-arm64":
             tree.mkdir()
-            run("ditto", "-x", "-k", out / "Zoop-Lab-arm64.zip", tree)
+            run("ditto", "-x", "-k", out / "Zoop-arm64.zip", tree)
         def inventory():
             return subprocess.check_output(["node", "rust/release-inventory.mjs", tree, target, "1.0.0"])
         payload = inventory()
@@ -92,7 +92,7 @@ with tempfile.TemporaryDirectory(prefix="zoop-check-") as name:
         assert "x86-64" in run("file", extracted / file)
     for target, suffix, packaged in [
             ("win32-x64", ".exe", extracted / "cli/zoop.exe"),
-            ("darwin-arm64", "", root / "mac-release/Zoop Lab.app/Contents/MacOS/zoop-cli")]:
+            ("darwin-arm64", "", root / "mac-release/Zoop.app/Contents/MacOS/zoop-cli")]:
         directory=root / ("clients-"+target)
         run("ditto","-x","-k",out / ("zoop-cli-"+target+".zip"),directory)
         for alias in ["zoop","pairkite","windowharbor"]:

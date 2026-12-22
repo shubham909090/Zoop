@@ -275,10 +275,9 @@ fn parse_command(args: &[String]) -> Result<V> {
                 ensure!(v.is_none());
                 json!(true)
             } else {
-                json!(
-                    v.or_else(|| it.next().map(String::as_str))
-                        .context("Missing value")?
-                )
+                json!(v
+                    .or_else(|| it.next().map(String::as_str))
+                    .context("Missing value")?)
             };
         } else {
             a.push(arg.as_str());
@@ -975,7 +974,7 @@ fn start_hidden() -> Result<()> {
             .nth(3)
             .filter(|p| p.extension().is_some_and(|e| e == "app"))
             .map(std::path::Path::to_path_buf)
-            .unwrap_or_else(|| std::path::PathBuf::from("/Applications/Zoop Lab.app"));
+            .unwrap_or_else(|| std::path::PathBuf::from("/Applications/Zoop.app"));
         ensure!(app.exists(), "Install Zoop first.");
         std::process::Command::new("/usr/bin/open")
             .args(["-g", "-a"])

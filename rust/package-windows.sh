@@ -37,6 +37,6 @@ src=rust/target/x86_64-pc-windows-gnullvm/release
 cp "$src/zoop.exe" "$src/WebView2Loader.dll" rust/bin/agent-desktop-win32-x64.exe rust/bin/PairkitePoint.exe rust/bin/RUST-NOTICES.txt skills/pairkite/SKILL.md LICENSE THIRD_PARTY_NOTICES.md "$tree/"
 cp "$src/zoop-cli.exe" "$tree/cli/zoop.exe"
 cd release/zoop-lab
-"$SEVENZIP" t Zoop-Lab-Setup-x64.exe
-"$SEVENZIP" l Zoop-Lab-Setup-x64.exe
-shasum -a 256 Zoop-Lab-Setup-x64.exe > windows.sha256
+"$SEVENZIP" t Zoop-Setup-x64.exe
+"$SEVENZIP" l Zoop-Setup-x64.exe
+shasum -a 256 Zoop-Setup-x64.exe > windows.sha256

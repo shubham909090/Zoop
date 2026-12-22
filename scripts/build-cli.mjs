@@ -4,7 +4,7 @@ const base = JSON.parse(readFileSync('package.json', 'utf8')).version;
 const version = process.argv.includes('--source')
   ? base + '-source.0'
   : process.env.ZOOP_CLI_OUT
-    ? '0.7.0-dev.9'
+    ? readFileSync('rust/Cargo.toml', 'utf8').match(/^version="([^"]+)"/m)[1]
     : base;
 const out = process.env.ZOOP_CLI_OUT || 'release/cli';
 mkdirSync(out, { recursive: true });
@@ -38,15 +38,20 @@ writeFileSync(
   out + '/package.json',
   JSON.stringify(
     {
-      name: '@pairkite/cli',
+      name: '@zoop/cli',
       version,
-      description: 'Zoop CLI for attended peer-to-peer computer use, local testing and MCP',
-      bin: { zoop: 'pairkite.cjs', windowharbor: 'pairkite.cjs', pairkite: 'pairkite.cjs' },
+      description: 'AnyDesk for AI agents: let Claude Code, Codex or any MCP client use apps on your Mac or Windows PC, or a friend\'s with their permission',
+      keywords: ['computer-use', 'claude', 'claude-code', 'mcp', 'mcp-server', 'ai-agents', 'agent', 'codex', 'desktop-automation', 'remote-desktop', 'remote-control', 'accessibility', 'macos', 'windows', 'peer-to-peer', 'anydesk', 'teamviewer', 'cli'],
+      homepage: 'https://shubham909090.github.io/Zoop/',
+      bugs: 'https://github.com/shubham909090/Zoop/issues',
+      mcpName: 'io.github.shubham909090/zoop',
+      bin: { zoop: 'pairkite.cjs' },
       main: 'pairkite.cjs',
       engines: { node: '>=22' },
       license: 'MIT',
       optionalDependencies: { '@roamhq/wrtc': '0.10.0', '@number0/iroh': '1.2.0', 'agent-desktop': '1.4.1' },
-      repository: 'github:shubham909090/Zoop',
+      repository: { type: 'git', url: 'git+https://github.com/shubham909090/Zoop.git' },
+      publishConfig: { access: 'public' },
       files: ['pairkite.cjs', 'README.md', 'LICENSE'],
     },
     null,

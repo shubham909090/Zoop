@@ -1,5 +1,5 @@
 {
-  "productName": "Zoop Lab",
+  "productName": "Zoop",
   "identifier": "com.pairkite.zoop.lab",
   "build": { "frontendDist": "web" },
   "app": {

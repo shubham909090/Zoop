@@ -1,6 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 out="$PWD/release/zoop-lab"
+version=$(sed -n 's/^version="\([^"]*\)"/\1/p' rust/Cargo.toml)
 mkdir -p "$out"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -18,12 +19,12 @@ for target in darwin-arm64 win32-x64; do
     cp LICENSE THIRD_PARTY_NOTICES.md skills/pairkite/SKILL.md rust/CLIENTS.md "$dir/"
     cp rust/bin/RUST-NOTICES.txt "$dir/"
     if [[ "$target" = darwin-arm64 ]]; then
-        ditto -x -k "$out/Zoop-Lab-arm64.zip" "$work/mac"
-        cp "$work/mac/Zoop Lab.app/Contents/MacOS/zoop-cli" "$dir/zoop"
+        ditto -x -k "$out/Zoop-arm64.zip" "$work/mac"
+        cp "$work/mac/Zoop.app/Contents/MacOS/zoop-cli" "$dir/zoop"
         cp "$dir/zoop" "$dir/pairkite"
         cp "$dir/zoop" "$dir/windowharbor"
     else
-        "${SEVENZIP:-7zz}" x -o"$work/installer" "$out/Zoop-Lab-Setup-x64.exe" cli/zoop.exe >/dev/null
+        "${SEVENZIP:-7zz}" x -o"$work/installer" "$out/Zoop-Setup-x64.exe" cli/zoop.exe >/dev/null
         for name in zoop pairkite windowharbor; do
             cp "$work/installer/cli/zoop.exe" "$dir/$name.exe"
         done
@@ -31,4 +32,4 @@ for target in darwin-arm64 win32-x64; do
     (cd "$dir"; zip -Xq "$work/$target.zip" ./*)
     mv "$work/$target.zip" "$out/zoop-cli-$target.zip"
 done
-(cd "$out"; shasum -a 256 zoop-cli-*.zip pairkite-cli-0.7.0-dev.9.tgz zoop-client-rust.tar.gz >clients.sha256)
+(cd "$out"; shasum -a 256 zoop-cli-*.zip "zoop-cli-$version.tgz" zoop-client-rust.tar.gz >clients.sha256)
