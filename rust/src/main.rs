@@ -219,6 +219,7 @@ struct Session {
     test_site: Option<String>,
     parcel: Option<parcel::Part>,
     uploads: Arc<Mutex<files::Uploads>>,
+    gate: files::Gate,
     fallback: Arc<Mutex<engine::PhotoGuard>>,
     project: Option<PathBuf>,
     saved: V,
@@ -317,6 +318,9 @@ impl Core {
     }
     fn reset_to(&mut self, app: &App, site: Option<String>) {
         self.s.parcel = None;
+        // Stop copies in flight; their partial pieces are removed.
+        self.s.gate = Default::default();
+        self.s.uploads = Default::default();
         self.s.running.clear();
         emit(app, "host:running", json!(""));
         self.epoch += 1;
@@ -786,7 +790,10 @@ async fn agent(app: App, raw: &V) -> Result<V> {
         );
         c.ask(&app, "workspace", json!({"request":req}))?
     };
-    wait(&app, p, 900).await
+    // A large copy over a slow link may need up to an hour.
+    let copying = req["request"]["op"] == "files"
+        && matches!(string(&req["request"]["action"]), "fetch" | "send");
+    wait(&app, p, if copying { 3600 } else { 900 }).await
 }
 // Labels come from a closed set. Never send argv, typed text or a window title to the bar.
 fn activity_label(r: &V) -> &'static str {
@@ -891,7 +898,12 @@ async fn step(app: &App, ch: &str, a: &V) -> Result<V> {
                     (Role::Helper, "list" | "fetch" | "send")
                         | (Role::Host, "list" | "read" | "write")
                 ),
-                "Use list, fetch or send."
+                "{}",
+                if role == Role::Host {
+                    "The helper's Zoop cannot copy files. Use the latest Zoop Lab on the helper computer."
+                } else {
+                    "Use list, fetch or send."
+                }
             );
         }
         c.s.authorize(role, op)?;
@@ -951,12 +963,15 @@ async fn step(app: &App, ch: &str, a: &V) -> Result<V> {
         } else if copying {
             copy(app, r, epoch).await
         } else if op == "files" {
-            let uploads = state.lock().unwrap().s.uploads.clone();
+            let (uploads, live) = {
+                let c = state.lock().unwrap();
+                (c.s.uploads.clone(), c.s.gate.live())
+            };
             let r = r.clone();
             tokio::task::spawn_blocking(move || match string(&r["action"]) {
                 "list" => files::list(&r),
                 "read" => files::read(&r),
-                _ => files::write(&mut uploads.lock().unwrap(), &r),
+                _ => files::write(&mut uploads.lock().unwrap(), &r, &live),
             })
             .await?
         } else {
@@ -1038,11 +1053,27 @@ async fn remote_files(app: &App, request: V, epoch: u64) -> Result<V> {
     })
 }
 async fn copy(app: &App, r: &V, epoch: u64) -> Result<V> {
+    // Under the hour the agent waits; stops if the session or Share files changes.
+    let until = std::time::Instant::now() + Duration::from_secs(3540);
+    let gate = app.state::<State>().lock().unwrap().s.gate.live();
+    let watch = app.clone();
+    let live: files::Live = Arc::new(move || {
+        std::time::Instant::now() < until
+            && gate()
+            && watch
+                .state::<State>()
+                .lock()
+                .is_ok_and(|c| c.epoch == epoch && !c.s.paused && c.s.grants["files"] == true)
+    });
     let app = app.clone();
-    files::copy(r, move |req| {
-        let app = app.clone();
-        async move { remote_files(&app, req, epoch).await }
-    })
+    files::copy(
+        r,
+        move |req| {
+            let app = app.clone();
+            async move { remote_files(&app, req, epoch).await }
+        },
+        live,
+    )
     .await
 }
 #[tauri::command]
@@ -1662,6 +1693,10 @@ async fn dispatch(window: tauri::WebviewWindow, ch: &str, a: &V) -> Result<V> {
                 let reduced = ["view", "interact", "terminal", "terminalSession", "files"]
                     .iter()
                     .any(|k| before[*k] == true && c.s.grants[*k] != true);
+                if before["files"] == true && c.s.grants["files"] != true {
+                    c.s.gate = Default::default();
+                    c.s.uploads = Default::default();
+                }
                 if reduced {
                     c.engine.revoke();
                     c.recorder.finish(app, true);

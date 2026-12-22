@@ -10,11 +10,52 @@ use std::fs::File;
 use std::future::Future;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Instant, UNIX_EPOCH};
 use tempfile::NamedTempFile;
 
 pub const CHUNK: u64 = 196608;
 pub const LIMIT: u64 = 1 << 30;
+/// Still allowed to finish: session, grant and deadline unchanged.
+pub type Live = Arc<dyn Fn() -> bool + Send + Sync>;
+
+/// Open while Share files stays on in this session. Dropping it stops copies in flight.
+pub struct Gate(Arc<AtomicBool>);
+impl Default for Gate {
+    fn default() -> Gate {
+        Gate(Arc::new(AtomicBool::new(true)))
+    }
+}
+impl Drop for Gate {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst)
+    }
+}
+impl Gate {
+    pub fn live(&self) -> Live {
+        let open = self.0.clone();
+        Arc::new(move || open.load(Ordering::SeqCst))
+    }
+}
+
+/// Zoop's own settings (pairings, local consent, history) are never copied in or out.
+fn guard(p: &Path) -> Result<()> {
+    let real = |p: &Path| p.ancestors().find_map(|a| a.canonicalize().ok());
+    let Some(path) = real(p) else { return Ok(()) };
+    let config = dirs::config_dir();
+    let own = crate::profile().ok().into_iter().chain(
+        ["Zoop", "Zoop Lab", "Pairkite", "WindowHarbor"]
+            .iter()
+            .filter_map(|n| config.as_ref().map(|c| c.join(n))),
+    );
+    for dir in own {
+        if dir.exists() && real(&dir).is_some_and(|d| path.starts_with(d)) {
+            bail!("Zoop's own settings folder is off limits.");
+        }
+    }
+    Ok(())
+}
 
 fn s(v: &V) -> &str {
     v.as_str().unwrap_or_default()
@@ -59,7 +100,8 @@ fn valid_name(name: &str) -> Result<()> {
             && name != "."
             && name != ".."
             && !name.contains(['/', '\\'])
-            && !name.chars().any(char::is_control),
+            && !name.chars().any(char::is_control)
+            && !(name.starts_with(".zoop-") && name.ends_with(".part")),
         "Invalid file name."
     );
     Ok(())
@@ -95,6 +137,13 @@ pub fn target(to: Option<&str>, name: &str, replace: bool) -> Result<PathBuf> {
             }
         }
     };
+    valid_name(
+        &path
+            .file_name()
+            .context("Invalid destination")?
+            .to_string_lossy(),
+    )?;
+    guard(&path)?;
     let parent = path.parent().context("Invalid destination")?;
     ensure!(
         parent.is_dir(),
@@ -118,6 +167,7 @@ pub fn list(r: &V) -> Result<V> {
         None => dirs::home_dir().context("No home folder")?,
     };
     ensure!(dir.is_dir(), "{} is not a folder.", dir.display());
+    guard(&dir)?;
     let mut entries = Vec::new();
     for e in std::fs::read_dir(&dir)?.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
@@ -126,8 +176,10 @@ pub fn list(r: &V) -> Result<V> {
             "link"
         } else if m.is_dir() {
             "folder"
-        } else {
+        } else if m.is_file() {
             "file"
+        } else {
+            "other"
         };
         let mut item = json!({"name":name,"kind":kind,"modified":modified(&m)});
         if kind == "file" {
@@ -171,6 +223,11 @@ pub fn hash_path(path: &Path) -> Result<String> {
 pub fn read(r: &V) -> Result<V> {
     let path = resolve(s(&r["path"]))?;
     let offset = r["offset"].as_u64().context("Invalid offset")?;
+    guard(&path)?;
+    // Check the type first: opening a pipe would wait for a writer.
+    let meta =
+        std::fs::metadata(&path).with_context(|| format!("Cannot open {}.", path.display()))?;
+    ensure!(meta.is_file(), "{} is not a file.", path.display());
     let mut file = File::open(&path).with_context(|| format!("Cannot open {}.", path.display()))?;
     let m = file.metadata()?;
     ensure!(m.is_file(), "{} is not a file.", path.display());
@@ -239,12 +296,13 @@ impl Part {
         Ok(self.got.len() as u64 == self.chunks())
     }
     /// Checks the whole file, then moves it into place.
-    pub fn finish(mut self) -> Result<PathBuf> {
+    pub fn finish(mut self, live: &Live) -> Result<PathBuf> {
         self.file.as_file_mut().flush()?;
         ensure!(
             hash_file(self.file.as_file_mut())? == self.sha256,
             "The copy did not match the original. Nothing was saved."
         );
+        ensure!(live(), "{STOPPED} Nothing was saved.");
         if self.replace {
             self.file.persist(&self.path)?;
         } else {
@@ -260,7 +318,7 @@ impl Part {
 #[derive(Default)]
 pub struct Uploads(HashMap<String, Part>);
 
-pub fn write(ups: &mut Uploads, r: &V) -> Result<V> {
+pub fn write(ups: &mut Uploads, r: &V, live: &Live) -> Result<V> {
     ups.0.retain(|_, p| p.updated.elapsed().as_secs() < 95);
     let id = s(&r["id"]);
     ensure!(uuid::Uuid::parse_str(id).is_ok(), "Invalid transfer id.");
@@ -300,7 +358,7 @@ pub fn write(ups: &mut Uploads, r: &V) -> Result<V> {
     }
     let part = ups.0.remove(id).context("Copy expired")?;
     let size = part.size;
-    let path = part.finish()?;
+    let path = part.finish(live)?;
     Ok(json!({"ok":true,"saved":true,"path":path,"size":size}))
 }
 
@@ -309,6 +367,7 @@ async fn chunks<F, Fut>(
     remote: &F,
     offsets: impl Iterator<Item = u64>,
     request: impl Fn(u64) -> Result<V>,
+    live: &Live,
     mut each: impl FnMut(u64, V) -> Result<()>,
 ) -> Result<()>
 where
@@ -321,6 +380,7 @@ where
         while set.len() < 4
             && let Some(off) = offsets.next()
         {
+            ensure!(live(), STOPPED);
             let reply = remote(request(off)?);
             set.spawn(async move { (off, reply.await) });
         }
@@ -333,7 +393,10 @@ where
 }
 
 /// Fetch or send one file through `remote`, which carries one request to the other computer.
-pub async fn copy<F, Fut>(r: &V, remote: F) -> Result<V>
+const STOPPED: &str =
+    "Copy stopped: Share files was turned off, the session changed or time ran out.";
+
+pub async fn copy<F, Fut>(r: &V, remote: F, live: Live) -> Result<V>
 where
     F: Fn(V) -> Fut,
     Fut: Future<Output = Result<V>> + Send + 'static,
@@ -368,6 +431,7 @@ where
             &remote,
             rest,
             |off| Ok(read(off)),
+            &live,
             |off, v| put(&mut part, off, &v),
         )
         .await?;
@@ -375,7 +439,7 @@ where
         same(&end)?;
         part.sha256 = s(&end["sha256"]).to_owned();
         let sha = part.sha256.clone();
-        let path = tokio::task::spawn_blocking(move || part.finish()).await??;
+        let path = tokio::task::spawn_blocking(move || part.finish(&live)).await??;
         return Ok(
             json!({"ok":true,"path":path,"from":src,"size":size,"sha256":sha,"ms":started.elapsed().as_millis() as u64}),
         );
@@ -408,7 +472,7 @@ where
     };
     let mut saved = V::Null;
     let all = (0..size.div_ceil(CHUNK).max(1)).map(|i| i * CHUNK);
-    chunks(&remote, all, write, |_, v| {
+    chunks(&remote, all, write, &live, |_, v| {
         if v["saved"] == true {
             saved = v
         }
@@ -445,6 +509,9 @@ pub fn prime() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn w(ups: &mut Uploads, r: &V) -> Result<V> {
+        write(ups, r, &Gate::default().live())
+    }
     #[test]
     fn chunks_in_any_order_and_checked() -> Result<()> {
         let dir = tempfile::tempdir()?;
@@ -456,7 +523,7 @@ mod tests {
         let mut last = V::Null;
         for off in [CHUNK * 2, 0, CHUNK] {
             let end = (off + CHUNK).min(data.len() as u64);
-            last = write(
+            last = w(
                 &mut ups,
                 &json!({"id":id,"path":to,"name":"r.bin","offset":off,"size":data.len(),"sha256":sha,
                     "data":STANDARD.encode(&data[off as usize..end as usize])}),
@@ -466,10 +533,10 @@ mod tests {
         assert_eq!(std::fs::read(dir.path().join("r.bin"))?, data);
         // Never overwrite without replace; a bad checksum saves nothing.
         let again = json!({"id":uuid::Uuid::new_v4().to_string(),"path":to,"name":"r.bin","offset":0,"size":1,"sha256":sha,"data":"AA=="});
-        assert!(write(&mut ups, &again).is_err());
+        assert!(w(&mut ups, &again).is_err());
         let mut bad = again.clone();
         bad["name"] = json!("s.bin");
-        assert!(write(&mut ups, &bad).is_err());
+        assert!(w(&mut ups, &bad).is_err());
         assert!(!dir.path().join("s.bin").exists());
         assert_eq!(std::fs::read_dir(dir.path())?.count(), 1);
         // Reads come back in chunks, then the checksum.
@@ -495,7 +562,7 @@ mod tests {
             Box::pin(async move {
                 match s(&req["action"]) {
                     "read" => read(&req),
-                    _ => write(&mut ups.lock().unwrap(), &req),
+                    _ => w(&mut ups.lock().unwrap(), &req),
                 }
             })
         }
@@ -508,31 +575,70 @@ mod tests {
         std::fs::write(&src, &data)?;
         let remote = host(Default::default());
         let (src_s, here_s) = (src.to_str().unwrap(), here.path().to_str().unwrap());
-        let got = copy(&json!({"action":"fetch","path":src_s,"to":here_s}), &remote).await?;
+        let got = copy(
+            &json!({"action":"fetch","path":src_s,"to":here_s}),
+            &remote,
+            Gate::default().live(),
+        )
+        .await?;
         assert_eq!(std::fs::read(here.path().join("results.csv"))?, data);
         assert_eq!(got["sha256"], hex::encode(Sha256::digest(&data)));
         // Never overwrite unless asked; replace swaps it whole.
         assert!(
-            copy(&json!({"action":"fetch","path":src_s,"to":here_s}), &remote)
-                .await
-                .is_err()
+            copy(
+                &json!({"action":"fetch","path":src_s,"to":here_s}),
+                &remote,
+                Gate::default().live()
+            )
+            .await
+            .is_err()
         );
         std::fs::write(&src, b"new")?;
         copy(
             &json!({"action":"fetch","path":src_s,"to":here_s,"replace":true}),
             &remote,
+            Gate::default().live(),
         )
         .await?;
         assert_eq!(std::fs::read(here.path().join("results.csv"))?, b"new");
         // Send back under a new name, then an empty file.
         let back = there.path().join("copy.csv");
-        let sent = copy(&json!({"action":"send","path":here.path().join("results.csv").to_str().unwrap(),"to":back.to_str().unwrap()}), &remote).await?;
+        let sent = copy(&json!({"action":"send","path":here.path().join("results.csv").to_str().unwrap(),"to":back.to_str().unwrap()}), &remote, Gate::default().live()).await?;
         assert_eq!(sent["path"], json!(back));
         assert_eq!(std::fs::read(&back)?, b"new");
         let empty = here.path().join("empty.txt");
         std::fs::write(&empty, b"")?;
-        copy(&json!({"action":"send","path":empty.to_str().unwrap(),"to":there.path().to_str().unwrap()}), &remote).await?;
+        copy(&json!({"action":"send","path":empty.to_str().unwrap(),"to":there.path().to_str().unwrap()}), &remote, Gate::default().live()).await?;
         assert_eq!(std::fs::read(there.path().join("empty.txt"))?, b"");
+        // Turning Share files off stops the copy before anything is saved.
+        let gate = Gate::default();
+        let live = gate.live();
+        drop(gate);
+        let stopped = copy(&json!({"action":"fetch","path":src_s,"to":here.path().join("late.csv").to_str().unwrap()}), &remote, live).await;
+        assert!(stopped.is_err() && !here.path().join("late.csv").exists());
+        // Zoop's own settings and its temporary pieces are off limits.
+        let prof = crate::profile()?;
+        std::fs::create_dir_all(&prof)?;
+        assert!(
+            target(
+                Some(prof.join("preferences.json").to_str().unwrap()),
+                "x",
+                true
+            )
+            .is_err()
+        );
+        assert!(
+            read(&json!({"path":prof.join("preferences.json").to_str().unwrap(),"offset":0}))
+                .is_err()
+        );
+        assert!(
+            target(
+                Some(there.path().join(".zoop-abc.part").to_str().unwrap()),
+                "x",
+                true
+            )
+            .is_err()
+        );
         // No leftover partial files on either side.
         for d in [&there, &here] {
             assert!(
