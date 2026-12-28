@@ -34,6 +34,8 @@ jobs:
           New-Item 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\OOBE' -Force | New-ItemProperty -Name DisablePrivacyExperience -Value 1 -PropertyType DWord -Force | Out-Null
           Get-Process | Where-Object { $_.ProcessName -match 'WWAHost|OOBE|CloudExperience' } | Format-Table Id, ProcessName, MainWindowTitle -AutoSize
           Get-Process WWAHost, UserOOBEBroker -ErrorAction SilentlyContinue | Stop-Process -Force
+          # A browser somebody already uses: no welcome tour.
+          New-Item 'HKLM:\SOFTWARE\Policies\Microsoft\Edge' -Force | New-ItemProperty -Name HideFirstRunExperience -Value 1 -PropertyType DWord -Force | Out-Null
       - name: Install
         shell: pwsh
         env:
@@ -58,6 +60,8 @@ jobs:
           Start-Process "$app\zoop.exe" -ArgumentList --background
           Start-Sleep 6
           & "$app\cli\zoop.exe" local start
+          # On a first day Windows 11 opens its Start menu by itself.
+          (New-Object -ComObject WScript.Shell).SendKeys('{ESC}')
       - name: Real apps
         shell: pwsh
         env:
