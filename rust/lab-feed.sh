@@ -34,8 +34,10 @@ gh release view zoop-lab -R "$repo" >/dev/null 2>&1 ||
     --title "Zoop Lab update feed" --notes "Installed Zoop Lab apps update from here automatically. To install Lab, use the newest zoop-lab-v* release."
 have=$(gh release view zoop-lab -R "$repo" --json assets -q '.assets[].name')
 # Content-addressed blobs first, manifests last, so a checking app never sees a missing file.
-for f in "$out"/zoop-*.bin; do grep -qx "$(basename "$f")" <<<"$have" || gh release upload zoop-lab -R "$repo" "$f"; done
-gh release upload zoop-lab -R "$repo" --clobber "$out"/zoop-darwin-arm64.json "$out"/zoop-win32-x64.json
+# An upload may time out: a few tries each, and nothing is switched over until all are there.
+upload() { for _ in 1 2 3; do gh release upload zoop-lab -R "$repo" --clobber "$@" && return; sleep 3; done; return 1; }
+for f in "$out"/zoop-*.bin; do grep -qx "$(basename "$f")" <<<"$have" || upload "$f"; done
+upload "$out"/zoop-darwin-arm64.json "$out"/zoop-win32-x64.json
 for name in $have; do
   [[ "$name" = zoop-*.bin && ! -e "$out/$name" ]] && gh release delete-asset zoop-lab -R "$repo" "$name" -y
 done
