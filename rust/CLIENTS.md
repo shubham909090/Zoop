@@ -1,4 +1,4 @@
-# Zoop clients for 0.8.0
+# Zoop clients for 0.8.1
 
 Use disposable profiles for these unsigned Lab builds. Keep the original Electron configuration. Give Lab its own profile. The native console client and SDK use the local desktop’s authenticated endpoint. Installing a client grants no access.
 
@@ -20,11 +20,11 @@ zoop --user-data-dir="/absolute/disposable/profile" session
 
 Give the desktop the same first argument when launching a test profile. All new clients accept an absolute PAIRKITE_PROFILE environment variable. The first native profile flag takes precedence. Otherwise discovery requires a single endpoint among Zoop, Zoop Lab, Pairkite and WindowHarbor under Application Support or roaming AppData. With multiple profiles, explicitly select one. Never share a live Electron data directory with Rust. A stopped or stale endpoint needs a desktop restart. Inspect state after any uncertain delivery. Inputs are never retried by discovery.
 
-The released Node client needs Node 22 or newer. To install just the Node desktop bridge and SDK offline, use an empty project and run `npm install --offline --omit=optional --ignore-scripts --no-audit --no-fund /absolute/path/zoophq-cli-0.8.0.tgz`, or `npm i @zoophq/cli` online. Run zoop under node_modules/.bin. Use `await require('@zoophq/cli').run('session')` in an async function. Native clients require no Node runtime. To use the Rust SDK, extract zoop-client-rust.tar.gz, add a path dependency on zoop-client and call `zoop_client::call(&zoop_client::discover()?, serde_json::json!({"kind":"session"})).await?` from a Tokio runtime with I/O and time enabled. Building the SDK offline needs the locked crates cached or vendored.
+The released Node client needs Node 22 or newer. To install just the Node desktop bridge and SDK offline, use an empty project and run `npm install --offline --omit=optional --ignore-scripts --no-audit --no-fund /absolute/path/zoophq-cli-0.8.1.tgz`, or `npm i @zoophq/cli` online. Run zoop under node_modules/.bin. Use `await require('@zoophq/cli').run('session')` in an async function. Native clients require no Node runtime. To use the Rust SDK, extract zoop-client-rust.tar.gz, add a path dependency on zoop-client and call `zoop_client::call(&zoop_client::discover()?, serde_json::json!({"kind":"session"})).await?` from a Tokio runtime with I/O and time enabled. Building the SDK offline needs the locked crates cached or vendored.
 
 ## Agent use
 
-For this computer, any MCP app and any model: run the client with `["mcp","local"]` (add `"--vision"` for a model that can see pictures). It offers ten plain tools and names controls instead of numbering them. See the [small-model test](../docs/small-models.md). For another computer, or for agents such as Claude Code and Codex, use `["mcp"]` as below.
+For this computer, any MCP app and any model: run the client with `["mcp","local"]` (add `"--vision"` for a model that can see pictures). It offers twelve plain tools and names controls instead of numbering them. See the [small-model test](../docs/small-models.md). For another computer, or for agents such as Claude Code and Codex, use `["mcp"]` as below.
 
 Configure a stdio server with the absolute native console path and arguments `["--user-data-dir=/absolute/profile","mcp"]`. The Node equivalent uses `["mcp"]` and PAIRKITE_PROFILE. The desktop entry point accepts `--mcp` and `--cli`. Existing Electron command paths keep running Electron until the owner explicitly switches the registration. Check for zoop, pairkite and windowharbor before adding another entry. Back up the configuration, change only the intended server, restart the client and verify session and guide. Restore the previous entry to roll back. Optional `zoop skill install agents`, `codex` or `claude` writes the guide to that user's skill directory. Review the destination first.
 

@@ -6,7 +6,7 @@ license: MIT
 
 # Zoop: use the apps on this computer
 
-Run these with your shell. Everything happens in the background: no window opens and the person can keep working. If you have tools named `open_app`, `read_window` and `click` from Zoop, use those instead and skip this page.
+Run these with your shell. Everything happens behind the window the person is using, and they can keep working. If you have tools named `open_app`, `read_window` and `click` from Zoop, use those instead and skip this page.
 
 ```sh
 zoop local start                         # once per task; approve nothing yourself
