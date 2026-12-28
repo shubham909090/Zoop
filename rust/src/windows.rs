@@ -123,8 +123,54 @@ pub fn open(target: &str) -> Result<()> {
     unsafe { ShellExecuteExW(&mut what) }.context("Windows did not open it")
 }
 
+/// The text box of the new Notepad mixes up keys that were not typed by hand, also slow ones:
+/// "Milk, eggs" became "Milk,ssss". It takes the text itself, at the cursor.
+fn insert(text: &str) -> Option<bool> {
+    use ::windows::Win32::{
+        Foundation::{LPARAM, WPARAM},
+        UI::WindowsAndMessaging::{
+            GUITHREADINFO, GWL_STYLE, GetClassNameW, GetForegroundWindow, GetGUIThreadInfo,
+            GetWindowLongW, GetWindowThreadProcessId, SMTO_ABORTIFHUNG, SendMessageTimeoutW,
+        },
+    };
+    const EM_REPLACESEL: u32 = 0xC2;
+    const ES_READONLY: i32 = 0x800;
+    unsafe {
+        let mut gui = GUITHREADINFO {
+            cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+            ..Default::default()
+        };
+        GetGUIThreadInfo(
+            GetWindowThreadProcessId(GetForegroundWindow(), None),
+            &mut gui,
+        )
+        .ok()?;
+        let mut class = [0u16; 32];
+        let n = GetClassNameW(gui.hwndFocus, &mut class).max(0) as usize;
+        if !String::from_utf16_lossy(&class[..n]).starts_with("RichEditD2D") {
+            return None;
+        }
+        if GetWindowLongW(gui.hwndFocus, GWL_STYLE) & ES_READONLY != 0 {
+            return Some(false);
+        }
+        let text: Vec<u16> = text.encode_utf16().chain([0]).collect();
+        let sent = SendMessageTimeoutW(
+            gui.hwndFocus,
+            EM_REPLACESEL,
+            WPARAM(1), // can be undone
+            LPARAM(text.as_ptr() as isize),
+            SMTO_ABORTIFHUNG,
+            3000,
+            None,
+        );
+        Some(sent.0 != 0)
+    }
+}
 /// Unicode keyboard input to the foreground focus (proven by keyboard_target).
 pub fn type_text(text: &str) -> bool {
+    if let Some(done) = insert(text) {
+        return done;
+    }
     use ::windows::Win32::UI::Input::KeyboardAndMouse::{
         INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, SendInput,
         VIRTUAL_KEY,

@@ -55,6 +55,23 @@ fn words(n: &V) -> Option<String> {
         .find(|t| t.chars().any(char::is_alphanumeric))
 }
 
+/// Whether this node only says what is inside it once more, all in one: "Pay rentDelete" around
+/// the text "Pay rent" and the button "Delete".
+fn sums_up(all: &[Node], at: usize) -> bool {
+    let tight = |i: usize| words(all[i].node).map(|t| t.replace(' ', ""));
+    let (mut inside, mut parts, mut i) = (String::new(), 0, at + 1);
+    while i < all[at].end {
+        if let Some(t) = tight(i) {
+            inside += &t;
+            parts += 1;
+            i = all[i].end;
+        } else {
+            i += 1;
+        }
+    }
+    parts > 1 && tight(at) == Some(inside)
+}
+
 /// `hidden` is true for private parts: neither they nor anything inside them is used.
 pub fn label(tree: &V, controls: &mut [V], hidden: &dyn Fn(&V) -> bool) {
     let mut twins: HashMap<(String, String), Vec<usize>> = HashMap::new();
@@ -115,7 +132,7 @@ fn by_part(all: &[Node], members: &[usize], name: &str) -> Labels {
                 break;
             }
             let texts: Vec<(bool, String)> = (at..end)
-                .filter(|i| !(m..all[m].end).contains(i))
+                .filter(|i| !(m..all[m].end).contains(i) && !sums_up(all, *i))
                 .filter_map(|i| Some((role(all[i].node).contains("button"), words(all[i].node)?)))
                 .filter(|(_, t)| t.to_lowercase() != name)
                 .collect();
@@ -201,6 +218,17 @@ mod tests {
             vec![n("heading", "Tasks"), tree["children"][1].clone()],
         );
         assert_eq!(rows(&tree), ["Buy stamps", "Pay rent", "Call"]);
+    }
+    #[test]
+    fn a_name_made_of_its_parts_is_not_said_again() {
+        // A list item on Windows is named by all that is in it.
+        let row = |text: &str, id| {
+            let mut item = within("option", vec![t(text), b("Delete", id)]);
+            item["name"] = json!(format!("{text}Delete"));
+            item
+        };
+        let tree = within("window", vec![row("Buy stamps", 1), row("Pay rent", 2)]);
+        assert_eq!(rows(&tree), ["Buy stamps", "Pay rent"]);
     }
     #[test]
     fn a_label_never_names_a_neighbour() {

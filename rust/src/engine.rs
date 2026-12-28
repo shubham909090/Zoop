@@ -39,6 +39,26 @@ impl std::fmt::Display for InputRefusal {
 }
 impl std::error::Error for InputRefusal {}
 
+/// What the desktop said when it refused, or null.
+fn refused(done: &Result<V>) -> &V {
+    let e = done.as_ref().err().and_then(|e| e.downcast_ref());
+    e.map_or(&V::Null, |InputRefusal(v)| v)
+}
+/// The options of an open dropdown.
+fn options(list: &V) -> String {
+    fn collect(n: &V, out: &mut Vec<String>) {
+        let name = clip(&n["name"]);
+        if n["role"] == "option" && !name.is_empty() && out.len() < 40 {
+            out.push(name);
+        }
+        for c in n["children"].as_array().into_iter().flatten() {
+            collect(c, out);
+        }
+    }
+    let mut all = vec![];
+    collect(list, &mut all);
+    all.join(", ")
+}
 fn foreground_needed(e: &V, action: &str) -> bool {
     let d = &e["details"];
     if e["disposition"]["delivery"] != "not_delivered"
@@ -885,8 +905,10 @@ impl Engine {
         );
         if w.owner.as_ref().is_some_and(|o| o != &owner) {
             w.refs.clear();
-            // Reading it is how to find out what it is now. Nothing else goes on.
-            ensure!(op == "snapshot", "Window changed. Inspect again.");
+            // Reading it is how to find out what it is now. Nothing else goes on. The window of a
+            // Store app changes hands when it is minimized: then it can only be brought back.
+            let back = op == "window" && r["action"] == "restore" && empty_frame(&owner.1);
+            ensure!(op == "snapshot" || back, "Window changed. Inspect again.");
         }
         if op != "snapshot" {
             ensure!(
@@ -1108,6 +1130,15 @@ impl Engine {
                     scopes.insert(sid.into(), id.clone());
                 }
                 let mut controls = vec![];
+                let (query, role) = ["query", "role"]
+                    .map(|k| string(&r[k]).to_lowercase())
+                    .into();
+                let filter = ReadFilter {
+                    query: &query,
+                    role: &role,
+                    interactive: r["interactive"] == true,
+                    nested: r["nested"] == true,
+                };
                 let owner_input = flatten_filtered(
                     &d["tree"],
                     0,
@@ -1118,12 +1149,7 @@ impl Engine {
                     } else {
                         sid
                     },
-                    &ReadFilter {
-                        query: &string(&r["query"]).to_lowercase(),
-                        role: &string(&r["role"]).to_lowercase(),
-                        interactive: r["interactive"] == true,
-                        nested: r["nested"] == true,
-                    },
+                    &filter,
                 );
                 // A tree with parts left out could put a button in the wrong row.
                 if !menu && d["complete"] == true {
@@ -1147,7 +1173,7 @@ impl Engine {
                     && d["complete"] == true
                     && d["identity_unproven"] != true
                     && !controls.is_empty()
-                    && controls.len() < 600;
+                    && controls.len() < filter.most();
                 {
                     let mut guard = self.fallback.lock().unwrap();
                     self.check()?;
@@ -1318,8 +1344,10 @@ impl Engine {
                     tokio::time::sleep(Duration::from_millis(ms)).await;
                     let after = self.list(&home).await?;
                     let state = unique(&after, &id)?;
+                    // The window of a Store app is the app's while it is open, else the frame's.
+                    let frame = empty_frame(&owner.1) || empty_frame(string(&state["app"]));
                     ensure!(
-                        state["pid"] == owner.0 && state["app"] == owner.1,
+                        frame || state["pid"] == owner.0 && state["app"] == owner.1,
                         "Window changed"
                     );
                     if cfg!(target_os = "macos")
@@ -1510,7 +1538,38 @@ impl Engine {
                 args.push(ref_timeout);
                 // Popups (a Save panel's Where:, a font menu) must open in front:
                 // same guarded foreground retry as a click.
-                Box::pin(pointer(args)).await?
+                let mut done = Box::pin(pointer(args.clone())).await;
+                if r["action"] == "select" {
+                    // The list of a web page is empty for a moment after it opens, and it stays
+                    // open, over the rest of the page.
+                    let opened = refused(&done)["details"]["container_expanded"] == true;
+                    let missing = |d: &Result<V>| refused(d)["code"] == "ELEMENT_NOT_FOUND";
+                    for _ in 0..3 {
+                        if !opened || !missing(&done) {
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(250)).await;
+                        self.check()?;
+                        done = Box::pin(pointer(args.clone())).await;
+                    }
+                    if opened || cfg!(windows) && browser(&owner.1) {
+                        if missing(&done) {
+                            let root = ["snapshot", "--root", reference, "--timeout-ms=3000"];
+                            let list = self.desktop(&home, &root, "").await.unwrap_or_default();
+                            let has = options(&list["tree"]);
+                            if let Some(e) = done.as_mut().err().and_then(|e| e.downcast_mut())
+                                && !has.is_empty()
+                            {
+                                let InputRefusal(v) = e;
+                                v["message"] =
+                                    json!(format!("It has no such option. It has: {has}."));
+                            }
+                        }
+                        let close = ["collapse", reference, ref_timeout, "--headed"];
+                        let _ = self.desktop(&home, &close, "").await;
+                    }
+                }
+                done?
             }
             "click" if w.menu.contains_key(reference) => {
                 let path = w.menu[reference].clone();
@@ -1906,7 +1965,7 @@ fn drop_clutter(node: &mut V) {
             let role = string(&c["role"]).to_lowercase();
             let only = c["children"].as_array().map_or(&[][..], |a| a.as_slice());
             role != "scrollbar"
-                && !(role == "menubar"
+                && !(matches!(role.as_str(), "menubar" | "menu")
                     && !string(&c["name"]).is_empty()
                     && matches!(only, [one] if one["name"] == c["name"] && one["role"] == "menuitem"))
         });
@@ -2059,8 +2118,14 @@ struct ReadFilter<'a> {
     query: &'a str,
     role: &'a str,
     interactive: bool,
-    /// Say of each control how many of the next ones are inside it.
+    /// Say of each control how many of the next ones are inside it. Such a read is for the plain
+    /// tools: they show a page at a time, so it may be long, and they have no use for `actions`.
     nested: bool,
+}
+impl ReadFilter<'_> {
+    fn most(&self) -> usize {
+        if self.nested { 4000 } else { 600 }
+    }
 }
 #[cfg(test)]
 fn flatten(
@@ -2124,13 +2189,17 @@ fn flatten_filtered(
     }
     let role = clip(&n["role"]);
     if private(n) {
-        if query.is_empty() && filter.role.is_empty() && !filter.interactive && out.len() < 600 {
+        if query.is_empty()
+            && filter.role.is_empty()
+            && !filter.interactive
+            && out.len() < filter.most()
+        {
             out.push(json!({"depth":depth,"role":"protected","name":"Owner input required"}));
         }
         return true;
     }
     let before = out.len();
-    if out.len() < 600
+    if out.len() < filter.most()
         && (filter.role.is_empty() || role.to_lowercase().contains(filter.role))
         && (!filter.interactive || n["ref_id"].is_string())
     {
@@ -2162,7 +2231,10 @@ fn flatten_filtered(
                 refs.insert(rf.into());
             }
             for (key, to) in [("states", "states"), ("available_actions", "actions")] {
-                if let Some(a) = n[key].as_array() {
+                if let Some(a) = n[key]
+                    .as_array()
+                    .filter(|_| !filter.nested || to == "states")
+                {
                     c[to] = json!(a.iter().take(12).map(clip).collect::<Vec<_>>())
                 }
             }
@@ -2237,6 +2309,21 @@ mod tests {
             let want = [Some(3), Some(1), None, None].map(|n| n.filter(|_| nested));
             assert_eq!(inside, want);
         }
+        // Row 187 of a long table is there too.
+        let rows =
+            |n| json!({"role":"table","children":vec![json!({"role":"cell","name":"x"}); n]});
+        let count = |nested| {
+            let filter = ReadFilter {
+                query: "",
+                role: "",
+                interactive: false,
+                nested,
+            };
+            let mut out = vec![];
+            flatten_filtered(&rows(1500), 0, &mut out, &mut HashSet::new(), "s", &filter);
+            out.len()
+        };
+        assert_eq!((count(false), count(true)), (600, 1500));
     }
     #[test]
     fn punctuation_shortcuts_are_keys() {
@@ -2589,6 +2676,47 @@ esac
     assert!(string(&found["next"]).contains("plain text"));
     let whole = e.run(&json!({"op":"snapshot","windowId":"w-1"})).await;
     assert!(format!("{:#}", whole.unwrap_err()).contains("--query"));
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_dropdown_of_a_web_page_is_given_a_moment_and_closed_again() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir()?;
+    let script = root.path().join("desktop");
+    fs::write(
+        &script,
+        r#"#!/bin/sh
+echo "$1" >> "$(dirname "$0")/log"
+case "$1" in
+list-windows) echo '{"ok":true,"data":[{"id":"w-1","app_name":"msedge.exe","pid":987654,"state":{"is_focused":true}}]}' ;;
+snapshot) case "$2" in
+  --root) echo '{"ok":true,"data":{"tree":{"role":"combobox","children":[{"role":"list","children":[{"role":"option","name":"Austria"},{"role":"option","name":"India"}]}]}}}' ;;
+  *) n=$(grep -c snapshot "$(dirname "$0")/log")
+    printf '{"ok":true,"data":{"snapshot_id":"snap%s","complete":true,"window":{"id":"w-1"},"tree":{"name":"Country","role":"combobox","ref_id":"@snap%s:e1"}}}' $n $n ;; esac ;;
+select)
+  if test -e "$(dirname "$0")/open" && test "$3" = India; then echo '{"ok":true,"data":{"disposition":{"delivery":"delivered_verified"}}}'; exit 0; fi
+  touch "$(dirname "$0")/open"
+  echo '{"ok":false,"error":{"code":"ELEMENT_NOT_FOUND","message":"No selection item","details":{"container_expanded":true},"disposition":{"delivery":"not_delivered","retry":"safe"}}}' ;;
+collapse) rm "$(dirname "$0")/open"; echo '{"ok":true,"data":{}}' ;;
+*) exit 1 ;;
+esac
+"#,
+    )?;
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o700))?;
+    let e = Engine::new(script);
+    let look = json!({"op":"snapshot","windowId":"w-1"});
+    let choose = |v: &V, o: &str| json!({"op":"control","action":"select","ref":v["controls"][0]["ref"],"option":o});
+    let v = e.run(&look).await?;
+    let done = e.run(&choose(&v, "India")).await?;
+    assert_eq!(done["delivery"], "delivered_verified");
+    let log = fs::read_to_string(root.path().join("log"))?;
+    assert!(log.ends_with("select\nselect\ncollapse\n"), "{log}");
+    let v = e.run(&look).await?;
+    let none = format!("{:#}", e.run(&choose(&v, "Peru")).await.unwrap_err());
+    assert!(none.contains("It has: Austria, India."), "{none}");
+    assert!(!root.path().join("open").exists());
     Ok(())
 }
 

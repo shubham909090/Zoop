@@ -127,6 +127,8 @@ function protectRead(result:unknown):unknown{
       controls.push({role:'protected',name:'Owner input required',depth:hiddenDepth});
     }else controls.push(c);
   }
+  // Something was left out: counts of what is inside what are wrong now.
+  for(const c of controls)if(isObj(c))delete c.inside;
   return {...result,controls,ownerInputRequired:true,next:ownerHint};
 }
 
@@ -139,7 +141,7 @@ function shape(result: unknown, filter: Filter, budget: number): unknown {
     const role = filter.role?.toLowerCase();
     controls = controls
       .filter((c) => (!filter.interactive || typeof c.ref === 'string' || (result.observed === true && c.ambiguous !== true)) && (!role || lower(c.role).includes(role)) && (!filter.query || matchesText(c, filter.query)))
-      .map(({ depth: _depth, ...rest }) => rest);
+      .map(({ depth: _depth, inside: _inside, ...rest }) => rest);
     out.totalControls = result.controls.length;
     out.shownControls = controls.length;
   }
@@ -543,7 +545,7 @@ export class AgentWorkspace {
     const changes=optFlag(raw,'changes');
     if(visual && raw.windowIds!==undefined)throw Error('Visual fallback needs one foreground window.');
     const filter = readFilter(raw);
-    const search = {...(filter.role?{role:filter.role}:{}),...(filter.interactive?{interactive:true}:{}),...(filter.query?{query:filter.query}:{}), ...(optFlag(raw,'deep')?{deep:true}:{}), ...(optFlag(raw,'menu')?{menu:true}:{}), ...(optFlag(raw,'popover')?{popover:true}:{})};
+    const search = {...(filter.role?{role:filter.role}:{}),...(filter.interactive?{interactive:true}:{}),...(filter.query?{query:filter.query}:{}), ...(optFlag(raw,'deep')?{deep:true}:{}), ...(optFlag(raw,'menu')?{menu:true}:{}), ...(optFlag(raw,'popover')?{popover:true}:{}), ...(optFlag(raw,'nested')?{nested:true}:{})};
     if(visual && (search.menu||search.popover))throw Error('Visual fallback reads a window, not its menu bar or popover.');
     // A cut-off list must never look "thin" and trigger a photo.
     if(visual && filter.limit!==undefined)throw Error('Use limit without visual fallback.');

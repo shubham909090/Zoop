@@ -91,6 +91,8 @@ await job('fill in a web form', async () => {
   need(/Full name/.test(r.text), 'the form is not shown');
   await call('type_text', { control: 'Full name', text: 'Ana Lopes' });
   await call('type_text', { control: 'Email', text: 'ana@lopes.example' });
+  r = await call('select_option', { control: 'Country', option: 'Indonesia' });
+  need(r.failed && /India/.test(r.text.split('\n')[0]), 'a wrong option does not get the right ones');
   await call('select_option', { control: 'Country', option: 'India' });
   await call('click', { control: 'Send me news' });
   await call('type_text', { control: 'Notes', text: 'Calls "after" 5 & before 7: ünïcode ok' });
@@ -107,7 +109,7 @@ await job('the right one of three equal buttons', async () => {
   if (!/Pay rent/.test(r.text)) { await call('wait_for', { text: 'Pay rent' }); r = await call('read_window'); }
   r = await call('click', { control: 'Delete' });
   need(r.failed && !done.some((d) => d.startsWith('delete')), 'one was pressed without knowing which');
-  const line = r.text.split('\n').find((l) => /Delete/.test(l) && /Pay rent/.test(l));
+  const line = r.text.split('\n').find((l) => /^\W*button "Delete".*Pay rent/.test(l));
   need(line, 'the rows are not named');
   await call('click', { control: line.replace(/^[-\s]*/, '') });
   need(await has('delete Pay rent'), 'the right row was not deleted');
@@ -118,7 +120,7 @@ await job('a long page', async () => {
   let r = await call('open_website', { url: `${site}/table` });
   r = await call('read_window', { find: 'Invoice 1187' });
   need(/1187/.test(r.text), 'row 1187 was not found');
-  const line = r.text.split('\n').find((l) => /Open/.test(l) && /1187/.test(l));
+  const line = r.text.split('\n').find((l) => /^\W*button "Open".*1187/.test(l));
   r = await call('click', { control: line ? line.trim() : 'Open in row "Invoice 1187"' });
   need(await has('open 1187'), 'the right row was not opened');
 });

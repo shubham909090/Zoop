@@ -19,7 +19,7 @@ export const NO_GRANTS: Grants = { view: false, interact: false, terminal: false
 type SingleRequest = WebRequest | Navigation | ShellRequest | VisualRequest | FilesRequest
   | { op: 'status' }
   | { op: 'windows' }
-  | { op: 'snapshot'; windowId: string; query?:string; deep?:boolean; role?:string; interactive?:boolean; menu?:boolean; popover?:boolean; observe?:boolean }
+  | { op: 'snapshot'; windowId: string; query?:string; deep?:boolean; role?:string; interactive?:boolean; menu?:boolean; popover?:boolean; observe?:boolean; nested?:boolean }
   | { op: 'click'; ref: string }
   | { op: 'setValue'; ref: string; text: string }
   | { op: 'terminal'; command: string };
@@ -107,7 +107,9 @@ export function parseEngineRequest(input: unknown): EngineRequest {
         ...(r.deep===true ? {deep:true}:{}),
         ...(r.menu===true ? {menu:true}:{}), ...(r.popover===true ? {popover:true}:{}),
         // A look that issues no refs and leaves the window's current refs valid.
-        ...(r.observe===true ? {observe:true}:{}) };
+        ...(r.observe===true ? {observe:true}:{}),
+        // Says of each control how many of the next ones are inside it.
+        ...(r.nested===true ? {nested:true}:{}) };
     case 'click':
       return { op: 'click', ref: str(r.ref, 'ref', LIMITS.id) };
     case 'setValue':

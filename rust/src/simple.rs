@@ -318,8 +318,13 @@ fn window_of(args: &V) -> String {
     }
 }
 /// One name for "Save", "Save…" and "save button".
+/// Without the marks that nobody sees or types: Windows has them in dates, Edge in its own name.
+fn seen(s: &str) -> String {
+    let unseen = |c| matches!(c, '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}');
+    s.replace(unseen, "")
+}
 fn plain(s: &str) -> String {
-    let s = s.to_lowercase().replace("...", "").replace('…', "");
+    let s = seen(s).to_lowercase().replace("...", "").replace('…', "");
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 /// What a call can point at: typing can only mean a text box, choosing not a plain button.
@@ -347,6 +352,34 @@ fn ticks(role: &str) -> bool {
     ["checkbox", "switch", "radio", "toggle"]
         .iter()
         .any(|r| role.contains(r))
+}
+/// A list item on Windows is named by all that is in it: "Pay rentDelete" has the text "Pay rent"
+/// and the button "Delete" in it. The text is its name.
+fn name_of_parts(all: &[V], at: usize) -> Option<String> {
+    let tight = |s: &str| {
+        s.chars()
+            .filter(|c| c.is_alphanumeric())
+            .collect::<String>()
+    };
+    let end = at + 1 + all[at]["inside"].as_u64()? as usize;
+    let (mut whole, mut texts, mut others) = (String::new(), vec![], 0);
+    let mut i = at + 1;
+    while i < end.min(all.len()) {
+        let name = string(&all[i]["name"]);
+        if tight(name).is_empty() {
+            i += 1;
+            continue;
+        }
+        whole += &tight(name);
+        if all[i]["role"] == "statictext" {
+            texts.push(name.trim());
+        } else {
+            others += 1;
+        }
+        i += 1 + all[i]["inside"].as_u64().unwrap_or(0) as usize;
+    }
+    (others > 0 && !texts.is_empty() && whole == tight(string(&all[at]["name"])))
+        .then(|| texts.join(" "))
 }
 /// Everyday words for the roles that need them.
 fn kind_of(role: &str) -> &str {
@@ -469,7 +502,7 @@ fn key_name(raw: &str, mac: bool, terminal: bool) -> String {
 }
 /// One line, and without the private characters that icon fonts draw their pictures with.
 fn short(s: &str, max: usize) -> String {
-    let s = s.replace(|c| ('\u{e000}'..='\u{f8ff}').contains(&c), " ");
+    let s = seen(s).replace(|c| ('\u{e000}'..='\u{f8ff}').contains(&c), " ");
     let clean = s.split_whitespace().collect::<Vec<_>>().join(" ");
     if clean.chars().count() <= max {
         clean
@@ -512,6 +545,11 @@ fn explain(e: &anyhow::Error) -> String {
         "Another agent is using this window. Wait a few seconds, then try again.".into()
     } else if has("owner-control") || has("Access paused") {
         "The user has taken control. Stop and ask them to tell you when to continue.".into()
+    } else if let Some((_, why)) = message.split_once("safety unverified (") {
+        let why = why.split(").").next().unwrap_or_default();
+        format!(
+            "No key was sent: {why}. Click something in the window first, or give type_text the name of the text box as control."
+        )
     } else if has("Condition failed") {
         "The window changed at that moment. Look at it again before the next step.".into()
     } else {
@@ -762,6 +800,13 @@ impl Simple {
         if let Some(at) = page_at {
             all[at]["role"] = json!("webarea");
         }
+        for i in 0..all.len() {
+            if all[i]["ref"].is_string()
+                && let Some(name) = name_of_parts(&all, i)
+            {
+                all[i]["name"] = json!(name);
+            }
+        }
         // A browser lists its toolbar first. Show the page first, then the toolbar.
         let (is_page, page_at) = (page_at.is_some(), page_at.unwrap_or(0));
         let top = |i: &usize| all[*i]["role"] == "textfield" && all[*i]["ref"].is_string();
@@ -770,6 +815,20 @@ impl Simple {
         // Whether the second is a part of the first: Windows gives a control piece by piece.
         let within =
             |i: usize, j: usize| i < j && j - i <= all[i]["inside"].as_u64().unwrap_or(0) as usize;
+        // A file in a list has its date and size in text boxes that take no text.
+        let detail = |o: usize, i: usize| {
+            let (c, on) = (&all[i], &all[o]);
+            let is = |s: &str| {
+                c["states"]
+                    .as_array()
+                    .is_some_and(|a| a.iter().any(|x| x == s))
+            };
+            within(o, i)
+                && on["role"] == "option"
+                && is_field(string(&c["role"]))
+                && !is("focused")
+                && (is("readonly") || !string(&c["value"]).is_empty() && c["value"] == on["name"])
+        };
         let mut lines: Vec<Line> = vec![];
         let mut typing = Typing {
             window: id.to_owned(),
@@ -793,6 +852,7 @@ impl Simple {
             }
             let part = |o: usize| {
                 is_field(string(&all[o]["role"])) && all[o]["name"] == c["name"] && within(o, i)
+                    || detail(o, i)
             };
             typing.fields += usize::from(!(0..i).any(part));
         }
@@ -814,6 +874,14 @@ impl Simple {
             let reference = c["ref"].as_str();
             let field = is_field(role);
             let cell = string(&c["cell"]).to_owned();
+            // What is on the control just listed, in pieces of its own.
+            let on_it = within(last, i)
+                && matches!(lines.last(), Some(Line { control: Some(on), .. }) if one_line(&on.role));
+            let detail = reference.is_some() && detail(last, i);
+            let reference = reference.filter(|_| !detail);
+            if detail && value.is_empty() {
+                continue;
+            }
             if name.is_empty() && value.is_empty() && !(field && reference.is_some()) {
                 // A sheet has hundreds of empty cells. They work by name, without a line each.
                 if let Some(reference) = reference.filter(|_| !cell.is_empty()) {
@@ -830,7 +898,15 @@ impl Simple {
                 continue;
             }
             let Some(reference) = reference else {
-                let words = if name.is_empty() { &value } else { &name };
+                let words = if name.is_empty() || detail {
+                    &value
+                } else {
+                    &name
+                };
+                let is_text = role == "statictext" || on_it && (detail || role == "group");
+                if on_it && matches!(words.as_str(), "•" | "◦" | "▪") {
+                    continue;
+                }
                 // Windows gives a text again for each of its parts.
                 if role == "statictext" {
                     spoken = spoken.filter(|(at, _)| within(*at, i));
@@ -840,7 +916,7 @@ impl Simple {
                     spoken.get_or_insert((i, words.clone()));
                 }
                 // Text already said by the control around it, and frames named like the window.
-                if (said.contains(words.as_str()) && role == "statictext")
+                if (said.contains(words.as_str()) && is_text)
                     || matches!(role, "window" | "webarea")
                     || (role == "group" && title.contains(words.trim_end_matches('…')))
                 {
@@ -853,9 +929,8 @@ impl Simple {
                     text,
                     ..
                 }) = lines.last_mut()
-                    && role == "statictext"
-                    && within(last, i)
-                    && one_line(&on.role)
+                    && is_text
+                    && on_it
                     && on.also.chars().count() + words.chars().count() < 120
                 {
                     if on.also.is_empty() {
@@ -889,8 +964,10 @@ impl Simple {
                 }
                 continue;
             };
-            // The title bar says the title once more, and a grip at the edge says nothing.
-            if name.is_empty() && (role == "handle" || role == "group" && title.contains(&value)) {
+            // The title bar says the title once more, and a grip or a bar of buttons says nothing.
+            if name.is_empty() && (role == "handle" || role == "group" && title.contains(&value))
+                || matches!(role, "tablist" | "toolbar")
+            {
                 continue;
             }
             // Said again by a piece of the control just listed.
@@ -908,6 +985,17 @@ impl Simple {
                 && on.name == plain(&name)
             {
                 continue;
+            }
+            // A cell or list item around one link or button is that link or button.
+            if part
+                && matches!(role, "button" | "link" | "checkbox")
+                && matches!(lines.last(), Some(Line { control: Some(on), .. })
+                    if matches!(on.role.as_str(), "cell" | "option" | "row")
+                        && on.name == plain(&name)
+                        && on.cell.is_empty()
+                        && on.state.is_empty())
+            {
+                lines.pop();
             }
             let focused = c["states"]
                 .as_array()
@@ -2120,7 +2208,7 @@ mod tests {
         )
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn controls_go_by_name_and_lookalikes_by_number() {
         let log = Arc::new(Mutex::new(vec![]));
         let mut s = desk(log.clone());
@@ -2249,6 +2337,25 @@ mod tests {
             log,
         )
     }
+    /// What a model sees of windows read before: SHOW="a.json b.json" cargo test show_raw -- --ignored --nocapture
+    #[tokio::test]
+    #[ignore]
+    async fn show_raw() {
+        for file in std::env::var("SHOW").unwrap().split_whitespace() {
+            let mut v: V = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+            let all = v["controls"].as_array_mut().unwrap();
+            for i in 0..all.len() {
+                let depth = all[i]["depth"].as_u64();
+                let next = &all[i + 1..];
+                let inside = next.iter().take_while(|c| c["depth"].as_u64() > depth);
+                let inside = inside.count();
+                all[i]["inside"] = json!(inside);
+            }
+            let (mut s, ..) = scene(json!([]));
+            let find = std::env::var("FIND").unwrap_or_default();
+            println!("\n===== {file}\n{}", s.show(&v, "w-1", &find, 1));
+        }
+    }
     #[tokio::test]
     async fn text_never_goes_to_a_box_picked_from_a_search() {
         let (mut s, _, _, log) = scene(json!([
@@ -2273,7 +2380,7 @@ mod tests {
         assert!(!failed, "{text}");
         assert_eq!(log.lock().unwrap()[0]["ref"], "@a:2");
     }
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn twins_are_named_by_their_row() {
         let (mut s, _, _, log) = scene(json!([
             {"role":"button","name":"Delete","ref":"@a:1","row":"Buy stamps"},
@@ -2363,7 +2470,7 @@ mod tests {
         s.call("select_option", &call).await;
         assert_eq!(log.lock().unwrap().last().unwrap()["ref"], "@a:6");
     }
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn the_very_label_wins_and_unseen_ones_are_shown_first() {
         let b = |name: &str, n: usize| json!({"role":"button","name":name,"ref":format!("@a:{n}")});
         let mut all = vec![b("(#1)", 1), b("Report (1)", 2), b("Report 1", 3)];
@@ -2452,7 +2559,7 @@ mod tests {
         assert!(s.call("type_text", &call).await.2);
         assert!(!s.call("type_text", &call).await.2);
     }
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn an_opened_site_is_never_mixed_up_with_another_window() {
         let bar = |at: &str| {
             json!([{"role":"textfield","name":"Address","value":at,"ref":"@a:1"},
@@ -2462,6 +2569,9 @@ mod tests {
             ("mail.example.com/#inbox/a", 1, true),
             ("mail.example.com/#inbox/b", 1, false),
             ("mail.example.com/#inbox/b", 0, true),
+            // Sent on to a sign-in page of another site, in the only window there is.
+            ("login.example.org/start", 0, true),
+            ("login.example.org/start", 1, false),
         ] {
             let (mut s, _, wins, log) = scene(bar(address));
             s.call("read_window", &json!({"window":"w-1"})).await;
@@ -2486,6 +2596,11 @@ mod tests {
             assert_eq!(
                 text.contains("choose its browser window"),
                 !chosen,
+                "{text}"
+            );
+            assert_eq!(
+                text.contains("another page now"),
+                chosen && address.starts_with("login"),
                 "{text}"
             );
             // Not sure which window it is: nothing may go to the one from before.
@@ -2546,7 +2661,7 @@ mod tests {
         );
     }
     /// Calculator, Notepad and Settings of Windows 11, as they are read there.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn the_text_on_a_control_is_on_its_line() {
         let (mut s, _, _, log) = scene(json!([
             {"role":"button","name":"Seven","ref":"@a:1","inside":1},

@@ -700,3 +700,18 @@ test('after a batch, the next look lists everything instead of comparing', async
   assert.equal(after.controls.length, 1);
   assert.match(after.next, /No earlier read/);
 });
+
+test('a read may say what is inside what, but a filtered one leaves it out', async () => {
+  const nested = { op: 'snapshot', windowId: 'w1', nested: true };
+  assert.deepEqual(parseEngineRequest({ ...nested, other: 1 }), nested);
+  const { sent, send } = fakeHost({
+    snapshot: (r) => ({ ok: true, windowId: r.windowId, snapshotId: 's1', complete: true, controls: [
+      { ref: '@s1:e1', role: 'button', name: 'Seven', depth: 1, inside: 1 }, { role: 'text', name: '7', depth: 2 }] }),
+  });
+  const ws = new AgentWorkspace();
+  const whole = (await ws.run(engine(nested), send)) as any;
+  assert.deepEqual(sent.at(-1), nested);
+  assert.equal(whole.controls[0].inside, 1);
+  const found = (await ws.run(engine({ ...nested, query: 'Seven' }), send)) as any;
+  assert.deepEqual(found.controls, [{ ref: '@s1:e1', role: 'button', name: 'Seven' }]);
+});
