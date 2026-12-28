@@ -152,6 +152,16 @@ pub fn cells(tree: &V) -> HashMap<String, Cell> {
     look(tree, &mut (0, 0), &mut out);
     out
 }
+/// What the part with this ref is called.
+pub fn name_of<'a>(n: &'a V, reference: &str) -> Option<&'a str> {
+    if n["ref_id"] == reference {
+        return Some(n["name"].as_str().unwrap_or_default());
+    }
+    n["children"]
+        .as_array()?
+        .iter()
+        .find_map(|c| name_of(c, reference))
+}
 /// B12 is column 2, row 12.
 fn address(cell: &str) -> Option<(u32, u32)> {
     let at = cell.find(|c: char| c.is_ascii_digit())?;
@@ -197,8 +207,8 @@ pub fn block<'a>(
     }
     ensure!(!out.is_empty(), "Give the text for the cells.");
     ensure!(
-        out.len() <= 300,
-        "That is more than 300 cells, so nothing was typed. Fill them in parts."
+        out.len() <= 150,
+        "That is more than 150 cells, so nothing was typed. Fill them in parts."
     );
     Ok(out)
 }

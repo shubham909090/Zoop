@@ -126,6 +126,17 @@ fn not_begun(e: &anyhow::Error) -> bool {
     e.downcast_ref::<InputRefusal>()
         .is_some_and(|e| e.0["disposition"]["delivery"] == "not_delivered")
 }
+fn timed_out(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<InputRefusal>()
+        .is_some_and(|e| e.0["code"] == "TIMEOUT")
+}
+#[cfg(target_os = "macos")]
+async fn document(pid: u64, id: &str) -> Option<(String, bool)> {
+    let (pid, wid) = (pid.try_into().ok()?, window_number(id)?.try_into().ok()?);
+    tokio::task::spawn_blocking(move || system::document(pid, wid))
+        .await
+        .ok()?
+}
 /// Something else is where it should be, and nothing was sent.
 fn elsewhere(e: &anyhow::Error) -> bool {
     not_begun(e)
@@ -354,6 +365,9 @@ struct Window {
     files: HashMap<String, bool>,
     /// The cells of a spreadsheet, by ref.
     cells: HashMap<String, rows::Cell>,
+    /// The title of a new document that is in no file yet.
+    #[cfg(target_os = "macos")]
+    unnamed: Option<String>,
     /// What is in a panel on a Mac window, by ref.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     sheet: HashMap<String, rows::InSheet>,
@@ -661,35 +675,101 @@ impl Engine {
         tokio::time::sleep(Duration::from_millis(300)).await;
         done
     }
-    /// Fills cells of a spreadsheet. The keyboard stays where it is.
-    async fn fill(&self, home: &Path, app: &str, cells: &[(&str, rows::Cell, &str)]) -> Result<V> {
-        for (n, (cell, at, text)) in cells.iter().enumerate() {
+    /// TextEdit and the like keep a new document in iCloud Drive, and give it a name of their own a
+    /// few seconds later. An open Save panel holds that up. Once the document is saved it still
+    /// comes, and moves the document from where it was saved to there. So the name has to be first.
+    #[cfg(target_os = "macos")]
+    async fn wait_for_name(&self, pid: u64, id: &str, was: &str) -> Result<()> {
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(8) {
+            match document(pid, id).await {
+                Some((title, _)) if title != was => break,
+                // It keeps nothing by itself here.
+                Some((_, false)) if start.elapsed() > Duration::from_secs(2) => break,
+                _ => tokio::time::sleep(Duration::from_millis(200)).await,
+            }
             self.check()?;
-            // It waits for the cell to say this very text. A heading never does, and the app writes
-            // dates and numbers its own way. A write takes 150 ms.
-            let args = ["set-value", cell, "--stdin", "--timeout-ms=800"];
-            let Err(e) = self.desktop(home, &args, text).await else {
-                continue;
-            };
-            if e.to_string().contains("moved the edit out of the cell") {
-                // A formula has a window of its own, and return is what it waits for.
-                let app = format!("--app={app}");
-                self.desktop(home, &["press", "return", &app], "").await?;
-                tokio::time::sleep(Duration::from_millis(150)).await;
-                continue;
-            }
-            if cells.len() == 1 {
-                return Err(e);
-            }
-            bail!(
-                "Only the {n} cells before {} were filled, then: {e}",
-                rows::cell_name(*at)
-            );
         }
+        Ok(())
+    }
+    /// Fills cells of a spreadsheet. The keyboard stays where it is.
+    async fn fill(
+        &self,
+        home: &Path,
+        (selector, app): (&str, &str),
+        cells: &[(&str, rows::Cell, &str)],
+    ) -> Result<V> {
+        // A write takes 150 ms, and does not begin with less than 400 left. Then it waits for the
+        // cell to say this very text. A heading never does, so it is not waited for: a look at the
+        // window tells of them all. What is not there then gets more time.
+        let mut left: Vec<_> = cells
+            .iter()
+            .map(|(cell, at, text)| (cell.to_string(), *at, *text))
+            .collect();
+        for wait in [560, 1500, 4000] {
+            let mut unsure = vec![];
+            for (cell, at, text) in &left {
+                match Box::pin(self.fill_one(home, app, cell, text, wait)).await {
+                    Ok(_) => {}
+                    Err(e) if timed_out(&e) => unsure.push((*at, *text)),
+                    Err(e) if cells.len() == 1 => return Err(e),
+                    Err(e) => bail!(
+                        "Not every cell was filled: {} was not. {e}",
+                        rows::cell_name(*at)
+                    ),
+                }
+            }
+            left.clear();
+            if unsure.is_empty() {
+                break;
+            }
+            self.check()?;
+            let look = ["snapshot", selector, "--max-depth=60", "--timeout-ms=5000"];
+            let tree = self.desktop(home, &look, "").await?["tree"].take();
+            let now: HashMap<_, _> = rows::cells(&tree)
+                .into_iter()
+                .map(|(r, a)| (a, r))
+                .collect();
+            for (at, text) in unsure {
+                let cell = now.get(&at).context("The table changed meanwhile")?;
+                if rows::name_of(&tree, cell).is_none_or(|name| cell_text(name) != text.trim()) {
+                    left.push((cell.clone(), at, text));
+                }
+            }
+        }
+        ensure!(
+            left.is_empty(),
+            "Not every cell was filled: {} did not take the text for sure. Read the window.",
+            rows::cell_name(left[0].1)
+        );
         let last = cells.last().map_or(String::new(), |c| rows::cell_name(c.1));
         Ok(
             json!({"disposition":{"delivery":"delivered_unverified"},"filled":cells.len(),"to":last}),
         )
+    }
+    async fn fill_one(
+        &self,
+        home: &Path,
+        app: &str,
+        cell: &str,
+        text: &str,
+        wait: u32,
+    ) -> Result<()> {
+        self.check()?;
+        // A click on the next cell while a formula is open would become a part of it.
+        let wait = if text.starts_with('=') { 3000 } else { wait };
+        let wait = format!("--timeout-ms={wait}");
+        let write = ["set-value", cell, "--stdin", &wait];
+        match self.desktop(home, &write, text).await {
+            // A formula has a window of its own, and return is what it waits for.
+            Err(e) if e.to_string().contains("moved the edit out of the cell") => {
+                let app = format!("--app={app}");
+                self.desktop(home, &["press", "return", &app], "").await?;
+                tokio::time::sleep(Duration::from_millis(150)).await;
+                Ok(())
+            }
+            other => other.map(|_| ()),
+        }
     }
     /// Turns a box on or off by naming the state it should have. Once only: what a page shows can
     /// be older than what was done to it, and a second try would undo the first. None: it is no
@@ -1806,6 +1886,13 @@ impl Engine {
                     #[cfg(target_os = "macos")]
                     {
                         w.sheet = rows::in_sheets(&d["tree"]);
+                        if matches!(
+                            owner.1.as_str(),
+                            "TextEdit" | "Pages" | "Numbers" | "Keynote"
+                        ) && let Some((title, false)) = document(owner.0, &id).await
+                        {
+                            w.unnamed = Some(title);
+                        }
                     }
                     w.cells = if canvas {
                         rows::cells(&d["tree"])
@@ -2174,6 +2261,12 @@ impl Engine {
                     "Unsupported shortcut"
                 );
                 ensure!(!owner.1.is_empty() && win["minimized"] != true);
+                #[cfg(target_os = "macos")]
+                if key == "cmd+s"
+                    && let Some(title) = w.unnamed.take()
+                {
+                    self.wait_for_name(owner.0, &id, &title).await?;
+                }
                 // A popover or panel of this app in front (no document window focused, or
                 // only its own unreadable surface): focusing the document would close it.
                 // The native check below still requires the focus to sit in this exact
@@ -2427,6 +2520,12 @@ impl Engine {
             }
             "click" if w.menu.contains_key(reference) => {
                 let path = w.menu[reference].clone();
+                #[cfg(target_os = "macos")]
+                if path.last().is_some_and(|item| item.starts_with("Save"))
+                    && let Some(title) = w.unnamed.take()
+                {
+                    self.wait_for_name(owner.0, &id, &title).await?;
+                }
                 // A menu command can open a dialog or change every menu. Read again.
                 w.refs.clear();
                 w.menu.clear();
@@ -2475,7 +2574,7 @@ impl Engine {
                 let text = r["text"].as_str().context("Invalid text")?;
                 ensure!(text.len() <= 131072 && !text.contains('\0'), "Invalid text");
                 let cells = rows::block(&w.cells, reference, text)?;
-                Box::pin(self.fill(&home, &owner.1, &cells)).await?
+                Box::pin(self.fill(&home, (&selector, &owner.1), &cells)).await?
             }
             "setValue" => {
                 let text = r["text"].as_str().context("Invalid text")?;

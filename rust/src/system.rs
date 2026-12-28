@@ -547,6 +547,21 @@ pub fn browser_profile(pid: u32, wid: usize, app: &str) -> Option<String> {
         None
     }
 }
+/// The title of a window, and whether its document is in a file. None when it does not tell.
+#[cfg(target_os = "macos")]
+pub fn document(pid: u32, wid: u32) -> Option<(String, bool)> {
+    unsafe extern "C" {
+        fn zoop_window_title(pid: u32, wid: u32, buf: *mut std::ffi::c_char, n: usize) -> i32;
+        fn zoop_window_filed(pid: u32, wid: u32) -> i32;
+    }
+    let mut buf = [0 as std::ffi::c_char; 1024];
+    let filed = unsafe { zoop_window_filed(pid, wid) };
+    if filed < 0 || unsafe { zoop_window_title(pid, wid, buf.as_mut_ptr(), buf.len()) } != 1 {
+        return None;
+    }
+    let title = unsafe { std::ffi::CStr::from_ptr(buf.as_ptr()) }.to_string_lossy();
+    Some((title.into_owned(), filed == 1))
+}
 /// "Page - Google Chrome – Work" → "Work". Only the part after the app name counts.
 #[cfg(any(target_os = "macos", test))]
 fn profile_of(full: &str, app: &str) -> Option<String> {

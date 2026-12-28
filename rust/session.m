@@ -144,6 +144,23 @@ int zoop_window_title(unsigned int pid, unsigned int wid, char *buffer, size_t c
     }
 }
 
+// Whether a window shows a document that is in a file. 1 yes, 0 no, -1 it does not tell.
+int zoop_window_filed(unsigned int pid, unsigned int wid) {
+    @autoreleasepool {
+        if (!AXIsProcessTrusted()) return -1;
+        AXUIElementRef app = AXUIElementCreateApplication((pid_t)pid);
+        AXUIElementSetMessagingTimeout(app, 0.3);
+        id w = zoop_window(app, wid);
+        CFRelease(app);
+        if (!w) return -1;
+        CFTypeRef file = NULL;
+        AXError error = AXUIElementCopyAttributeValue((__bridge AXUIElementRef)w,kAXDocumentAttribute,&file);
+        NSString *path = CFBridgingRelease(file);
+        if (error == kAXErrorNoValue || (error == kAXErrorSuccess && !path)) return 0;
+        return error == kAXErrorSuccess ? [path isKindOfClass:NSString.class] && path.length : -1;
+    }
+}
+
 // Chromium stops updating the accessibility tree of a covered or background
 // window, so a read after an action can show the page from before it. One
 // hit-test in the middle of the window (read-only) brings the tree up to date.
