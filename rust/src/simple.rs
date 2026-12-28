@@ -461,16 +461,6 @@ fn short(s: &str, max: usize) -> String {
         clean.chars().take(max).collect::<String>() + "…"
     }
 }
-fn same_app(a: &str, b: &str) -> bool {
-    let plain = |s: &str| {
-        s.to_lowercase()
-            .trim_end_matches(".exe")
-            .trim_end_matches(".app")
-            .trim()
-            .to_owned()
-    };
-    plain(a) == plain(b)
-}
 fn window_line(w: &V) -> String {
     let mut line = format!(
         "{} {}: {}",
@@ -506,6 +496,8 @@ fn explain(e: &anyhow::Error) -> String {
         "Another agent is using this window. Wait a few seconds, then try again.".into()
     } else if has("owner-control") || has("Access paused") {
         "The user has taken control. Stop and ask them to tell you when to continue.".into()
+    } else if has("Condition failed") {
+        "The window changed at that moment. Look at it again before the next step.".into()
     } else {
         message
     }
@@ -1442,7 +1434,7 @@ impl Simple {
         let open: Vec<&V> = {
             let exact: Vec<&V> = wins
                 .iter()
-                .filter(|w| same_app(string(&w["app"]), name))
+                .filter(|w| validation::is_app(w, name))
                 .collect();
             if exact.is_empty() {
                 wins.iter()
@@ -1458,6 +1450,17 @@ impl Simple {
             if w["minimized"] == true {
                 self.engine(json!({"op":"window","action":"restore","windowId":id}))
                     .await?;
+                // A Store app sleeps while it is minimized, and takes a moment to be back.
+                for _ in 0..12 {
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                    let wins = self.windows().await?;
+                    if wins
+                        .iter()
+                        .any(|w| w["windowId"] == id && w["accessible"] != false)
+                    {
+                        break;
+                    }
+                }
             }
             let more = if open.len() > 1 {
                 format!(
@@ -1480,6 +1483,7 @@ impl Simple {
         let app = installed(name)?;
         self.leave();
         let v = self.engine(json!({"op":"launch","app":app})).await?;
+        let app = v["app"].as_str().unwrap_or(&app).to_owned();
         self.opened(&app, &v).await
     }
     async fn open_website(&mut self, url: &str) -> Result<String> {
@@ -1907,8 +1911,7 @@ fn listing(wins: &[V]) -> String {
             .join("\n")
     )
 }
-/// The installed app a loose name means: "chrome" is Google Chrome, "vs code" is Visual
-/// Studio Code. Windows resolves names itself.
+/// The installed app a loose name means. On Windows the app that runs all the time knows them.
 #[cfg(windows)]
 fn installed(name: &str) -> Result<String> {
     Ok(name.trim().to_owned())
@@ -1932,42 +1935,8 @@ fn installed(name: &str) -> Result<String> {
     }
     apps.sort();
     apps.dedup();
-    pick(name, &apps)
+    validation::pick(name, &apps)
 }
-#[cfg(any(not(windows), test))]
-fn pick(name: &str, apps: &[String]) -> Result<String> {
-    let wanted = name
-        .trim()
-        .trim_end_matches(".app")
-        .to_lowercase()
-        .replace("vscode", "visual studio code")
-        .replace("vs code", "visual studio code");
-    if let Some(a) = apps.iter().find(|a| a.to_lowercase() == wanted) {
-        return Ok(a.clone());
-    }
-    let near: Vec<&String> = apps
-        .iter()
-        .filter(|a| {
-            let a = a.to_lowercase();
-            a.contains(&wanted) || (wanted.len() > 4 && wanted.contains(&a))
-        })
-        .collect();
-    match near.as_slice() {
-        [one] => Ok((*one).clone()),
-        [] => bail!(
-            "No app named \"{name}\" is installed. Installed apps: {}",
-            apps.join(", ")
-        ),
-        many => bail!(
-            "Several apps match \"{name}\": {}. Use the full name.",
-            many.iter()
-                .map(|a| a.as_str())
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2573,16 +2542,16 @@ mod tests {
             ("notes", "Notes"),
             ("Notes app", "Notes"),
         ] {
-            assert_eq!(pick(name, &apps).unwrap(), want);
+            assert_eq!(validation::pick(name, &apps).unwrap(), want);
         }
         assert!(
-            pick("te", &apps)
+            validation::pick("te", &apps)
                 .unwrap_err()
                 .to_string()
                 .contains("Several")
         );
         assert!(
-            pick("Photoshop", &apps)
+            validation::pick("Photoshop", &apps)
                 .unwrap_err()
                 .to_string()
                 .contains("Installed apps")

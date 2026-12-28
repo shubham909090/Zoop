@@ -1178,6 +1178,9 @@ fn start_hidden() -> Result<()> {
             .context("Install Zoop first.")?;
         std::process::Command::new(app)
             .arg("--background")
+            // An agent inside an Electron app has this set. Apps opened from here must not get it.
+            .env_remove("ELECTRON_RUN_AS_NODE")
+            .env_remove("NODE_OPTIONS")
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())

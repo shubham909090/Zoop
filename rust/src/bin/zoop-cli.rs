@@ -105,7 +105,10 @@ fn start() -> Result<()> {
             "Open the selected profile manually"
         );
         let app = desktop()?;
-        std::process::Command::new(app).spawn()?;
+        std::process::Command::new(app)
+            .env_remove("ELECTRON_RUN_AS_NODE")
+            .env_remove("NODE_OPTIONS")
+            .spawn()?;
         return Ok(());
     }
     tokio::runtime::Builder::new_current_thread()

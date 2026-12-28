@@ -292,9 +292,7 @@ impl History {
                 .arg(path)
                 .spawn()?;
             #[cfg(windows)]
-            std::process::Command::new(windows::installed("explorer")?)
-                .arg(path)
-                .spawn()?;
+            windows::open(&path.to_string_lossy())?;
             return Ok(V::Null);
         }
         if matches!(ch, "history:list" | "history:library") {

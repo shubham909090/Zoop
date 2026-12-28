@@ -37,134 +37,90 @@ fn system() -> Result<PathBuf> {
 pub fn powershell() -> Result<PathBuf> {
     Ok(system()?.join(r"WindowsPowerShell\v1.0\powershell.exe"))
 }
-fn shortcut(file: &Path) -> Option<PathBuf> {
-    use std::os::windows::ffi::{OsStrExt, OsStringExt};
-    unsafe extern "C" {
-        fn zoop_link(file: *const u16, path: *mut u16, capacity: i32) -> i32;
+/// Every app in the Start menu, desktop and Store alike: its name there, and what starts it.
+fn apps() -> Result<Vec<(String, String)>> {
+    use ::windows::Win32::{System::Com::CoTaskMemFree, UI::Shell::*};
+    let _com = Apartment::new()?;
+    let mut apps = vec![];
+    unsafe {
+        let text = |item: &IShellItem, kind| {
+            let raw = item.GetDisplayName(kind).ok()?;
+            let text = raw.to_string().ok();
+            CoTaskMemFree(Some(raw.0.cast()));
+            text
+        };
+        let all: IShellItem = SHGetKnownFolderItem(&FOLDERID_AppsFolder, KF_FLAG_DEFAULT, None)?;
+        let all: IEnumShellItems = all.BindToHandler(None, &BHID_EnumItems)?;
+        loop {
+            let mut next = [None];
+            if all.Next(&mut next, None).is_err() {
+                break;
+            }
+            let [Some(item)] = next else { break };
+            if let (Some(name), Some(id)) = (
+                text(&item, SIGDN_NORMALDISPLAY),
+                text(&item, SIGDN_PARENTRELATIVEPARSING),
+            ) {
+                apps.push((name, id));
+            }
+        }
     }
-    let f: Vec<u16> = file.as_os_str().encode_wide().chain([0]).collect();
-    let mut buf = vec![0; 32768];
-    if unsafe { zoop_link(f.as_ptr(), buf.as_mut_ptr(), 32768) } == 0 {
-        return None;
-    }
-    let len = buf.iter().position(|c| *c == 0)?;
-    let path = PathBuf::from(std::ffi::OsString::from_wide(&buf[..len]));
-    if !matches!(path.components().next(),Some(std::path::Component::Prefix(p)) if matches!(p.kind(),std::path::Prefix::Disk(_)))
-        || !path.is_absolute()
-    {
-        return None;
-    }
-    Some(path)
+    // Links to web pages and uninstallers sit there too. They are not apps to open.
+    apps.retain(|(name, id)| {
+        !id.contains("://") && !name.to_lowercase().starts_with("uninstall") && !own(name)
+    });
+    Ok(apps)
 }
-fn scan(
-    dir: &Path,
-    wanted: &str,
-    budget: &mut usize,
-    depth: u8,
-    paths: &mut Vec<PathBuf>,
-) -> Result<()> {
-    use std::os::windows::fs::MetadataExt;
-    if depth == 0 || !dir.is_dir() {
-        return Ok(());
-    }
-    for item in fs::read_dir(dir)? {
-        let item = item?;
-        *budget = budget
-            .checked_sub(1)
-            .context("Start menu too large for safe discovery")?;
-        if item.metadata()?.file_attributes() & 0x400 != 0 {
-            continue;
-        }
-        if item.file_type()?.is_dir() {
-            scan(&item.path(), wanted, budget, depth - 1, paths)?;
-        } else if item.file_name().to_string_lossy().to_lowercase() == wanted
-            && let Some(path) = shortcut(&item.path())
-        {
-            paths.push(path)
-        }
-    }
-    Ok(())
+fn own(name: &str) -> bool {
+    matches!(
+        name.to_lowercase().as_str(),
+        "zoop" | "zoop lab" | "pairkite" | "windowharbor"
+    )
 }
-pub fn installed(name: &str) -> Result<PathBuf> {
-    let key = name.to_lowercase();
-    match key.as_str() {
-        "explorer" | "file explorer" | "windows explorer" => {
-            return Ok(system()?.parent().unwrap().join("explorer.exe"));
+/// Opens an app by its Start menu name, as if the user had clicked it there. Says which it was.
+pub fn launch(name: &str) -> Result<String> {
+    let apps = apps()?;
+    let names: Vec<String> = apps.iter().map(|(name, _)| name.clone()).collect();
+    let found = validation::pick(name, &names).or_else(|e| {
+        // Windows in another language: Calculator is "Rechner" there, its id stays the same.
+        let part = match name.to_lowercase().as_str() {
+            "settings" => "immersivecontrolpanel".into(),
+            "file explorer" | "windows explorer" => "windows.explorer".into(),
+            other => other.replace(' ', ""),
+        };
+        let mut same = apps
+            .iter()
+            .filter(|(_, id)| part.len() > 3 && id.to_lowercase().contains(&part));
+        match (same.next(), same.next()) {
+            (Some((name, _)), None) => Ok(name.clone()),
+            _ => Err(e),
         }
-        "notepad" => return Ok(system()?.join("notepad.exe")),
-        "calculator" => return Ok(system()?.join("calc.exe")),
-        "paint" => return Ok(system()?.join("mspaint.exe")),
-        _ => {}
-    }
-    let (title, relative) = match key.as_str() {
-        "word" | "microsoft word" => ("word", r"Microsoft Office\root\Office16\WINWORD.EXE"),
-        "powerpoint" | "microsoft powerpoint" => {
-            ("powerpoint", r"Microsoft Office\root\Office16\POWERPNT.EXE")
-        }
-        "excel" | "microsoft excel" => ("excel", r"Microsoft Office\root\Office16\EXCEL.EXE"),
-        "outlook" | "microsoft outlook" => {
-            ("outlook", r"Microsoft Office\root\Office16\OUTLOOK.EXE")
-        }
-        "google chrome" => ("google chrome", r"Google\Chrome\Application\chrome.exe"),
-        "edge" | "microsoft edge" => ("microsoft edge", r"Microsoft\Edge\Application\msedge.exe"),
-        "firefox" => ("firefox", r"Mozilla Firefox\firefox.exe"),
-        _ => (key.as_str(), ""),
+    })?;
+    let (_, id) = apps
+        .iter()
+        .find(|(name, _)| *name == found)
+        .context("No such app")?;
+    open(&format!(r"shell:AppsFolder\{id}"))?;
+    Ok(found)
+}
+/// Opens an app, a folder or a web address the way a double click does. What it starts lives on
+/// its own: never in a job that ends with ours.
+pub fn open(target: &str) -> Result<()> {
+    use ::windows::{
+        Win32::UI::{Shell::*, WindowsAndMessaging::SW_SHOWNORMAL},
+        core::{HSTRING, PCWSTR, w},
     };
-    let mut paths = vec![];
-    let mut budget = 6000;
-    for base in ["APPDATA", "ProgramData"]
-        .iter()
-        .filter_map(std::env::var_os)
-    {
-        scan(
-            &PathBuf::from(base).join(r"Microsoft\Windows\Start Menu\Programs"),
-            &format!("{title}.lnk"),
-            &mut budget,
-            6,
-            &mut paths,
-        )?;
-    }
-    let roots: Vec<_> = ["ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"]
-        .iter()
-        .filter_map(std::env::var_os)
-        .map(PathBuf::from)
-        .chain(std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("Programs")))
-        .filter_map(|p| p.canonicalize().ok())
-        .collect();
-    if !relative.is_empty() {
-        paths.extend(roots.iter().map(|p| p.join(relative)))
-    }
-    let mut found = HashMap::new();
-    for p in paths {
-        let Ok(full) = p.canonicalize() else { continue };
-        if !full.is_file() || !roots.iter().any(|root| full.starts_with(root)) {
-            continue;
-        }
-        let file = full.file_name().unwrap().to_string_lossy().to_lowercase();
-        if !file.ends_with(".exe")
-            || matches!(
-                file.as_str(),
-                "zoop.exe" | "pairkite.exe" | "windowharbor.exe" | "uninstall.exe" | "setup.exe"
-            )
-        {
-            continue;
-        }
-        found.insert(full.to_string_lossy().to_lowercase(), full);
-    }
-    ensure!(
-        found.len() == 1,
-        "No unique installed application. Check the exact Start menu name."
-    );
-    Ok(found.into_values().next().unwrap())
-}
-pub fn launch(path: PathBuf, name: &str) -> Result<V> {
-    ensure!(path.is_file());
-    std::process::Command::new(&path)
-        .current_dir(path.parent().context("No application directory")?)
-        .env_clear()
-        .envs(engine::environment())
-        .spawn()?;
-    Ok(json!({"ok":true,"app":name}))
+    let _com = Apartment::new()?;
+    let target = HSTRING::from(target);
+    let mut what = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+        lpVerb: w!("open"),
+        lpFile: PCWSTR(target.as_ptr()),
+        nShow: SW_SHOWNORMAL.0,
+        ..Default::default()
+    };
+    unsafe { ShellExecuteExW(&mut what) }.context("Windows did not open it")
 }
 
 /// Unicode keyboard input to the foreground focus (proven by keyboard_target).
@@ -197,7 +153,15 @@ pub fn type_text(text: &str) -> bool {
     sent as usize == inputs.len()
 }
 
+/// COM for this thread, as long as it lives.
 struct Apartment;
+impl Apartment {
+    fn new() -> Result<Self> {
+        use ::windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.ok()?;
+        Ok(Self)
+    }
+}
 impl Drop for Apartment {
     fn drop(&mut self) {
         unsafe { ::windows::Win32::System::Com::CoUninitialize() }

@@ -34,6 +34,80 @@ fn only_plain_web_addresses() {
         assert!(!web_address(bad), "{bad}");
     }
 }
+/// The installed app a loose name means: "chrome" is Google Chrome, "vs code" is Visual Studio Code.
+#[cfg_attr(windows, allow(dead_code))] // there the app looks names up, not the command line
+pub fn pick(name: &str, apps: &[String]) -> Result<String> {
+    let wanted = name
+        .trim()
+        .trim_end_matches(".app")
+        .to_lowercase()
+        .replace("vscode", "visual studio code")
+        .replace("vs code", "visual studio code");
+    if let Some(a) = apps.iter().find(|a| a.to_lowercase() == wanted) {
+        return Ok(a.clone());
+    }
+    let near: Vec<&String> = apps
+        .iter()
+        .filter(|a| {
+            let a = a.to_lowercase();
+            a.contains(&wanted) || (wanted.len() > 4 && wanted.contains(&a))
+        })
+        .collect();
+    match near.as_slice() {
+        [one] => Ok((*one).clone()),
+        [] => bail!(
+            "No app named \"{name}\" is installed. Installed apps: {}",
+            apps.join(", ")
+        ),
+        many => bail!(
+            "Several apps match \"{name}\": {}. Use the full name.",
+            many.iter()
+                .map(|a| a.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    }
+}
+/// Whether this window is of the app with this name. Windows only tells the program ("Code.exe"),
+/// but there a title ends with the app: "main.rs - Visual Studio Code".
+pub fn is_app(w: &V, name: &str) -> bool {
+    let plain = |s: &str| {
+        let s = s.to_lowercase().replace('\u{200b}', "");
+        let s = s.trim().trim_end_matches(".exe").trim_end_matches(".app");
+        s.replace(['–', '—'], "-").trim().to_owned()
+    };
+    let (app, name) = (plain(string(&w["app"])), plain(name));
+    // A folder can have any name, also that of an app.
+    if app == name || (app == "explorer" && name == "file explorer") {
+        return true;
+    }
+    string(&w["app"]).to_lowercase().ends_with(".exe")
+        && app != "explorer"
+        && plain(string(&w["title"])).rsplit(" - ").next() == Some(&name)
+}
+#[test]
+fn a_window_tells_its_app() {
+    let w = |app: &str, title: &str| json!({"app":app,"title":title});
+    for (app, title, name) in [
+        ("Notes", "Shopping", "notes"),
+        ("Code.exe", "main.rs - zoop - Visual Studio Code", "Visual Studio Code"),
+        ("msedge.exe", "News - Profile 1 - Microsoft\u{200b} Edge", "Microsoft Edge"),
+        ("ApplicationFrameHost.exe", "Calculator", "calculator"),
+        ("SystemSettings.exe", "Settings", "Settings"),
+        ("explorer.exe", "Home", "File Explorer"),
+        ("firefox.exe", "News — Mozilla Firefox", "Mozilla Firefox"),
+    ] {
+        assert!(is_app(&w(app, title), name), "{name}");
+    }
+    for (app, title, name) in [
+        ("chrome.exe", "Settings - Google Chrome", "Settings"),
+        ("explorer.exe", "Settings", "Settings"),
+        ("Safari", "Notes", "Notes"),
+        ("notepad.exe", "Word - Notepad", "Word"),
+    ] {
+        assert!(!is_app(&w(app, title), name), "{title}");
+    }
+}
 pub fn quit_shortcut(key: &str) -> bool {
     key.ends_with("+q") && key.split('+').any(|part| part == "cmd")
 }

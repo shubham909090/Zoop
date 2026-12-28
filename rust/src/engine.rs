@@ -471,11 +471,17 @@ impl Engine {
                     .iter()
                     .find_map(|&name| w["state"][name].as_bool().or_else(|| w[name].as_bool()))
             };
+            let minimized = flag(["minimized", "is_minimized"]);
+            let mut readable = flag(["accessible", "is_accessible"]);
+            // The app will come: until then there is nothing in this window to use.
+            if empty_frame(string(app)) && minimized != Some(true) {
+                readable = Some(false);
+            }
             wins.push(json!({
                 "pid": pid, "windowId": id, "title": clip(&w["title"]), "app": clip(app),
                 "focused": flag(["is_focused", "focused"]),
-                "minimized": flag(["minimized", "is_minimized"]),
-                "accessible": flag(["accessible", "is_accessible"])
+                "minimized": minimized,
+                "accessible": readable
             }));
         }
         Ok(wins)
@@ -527,23 +533,19 @@ impl Engine {
                 .collect())
         };
         let before = browsers().await?;
-        #[cfg(windows)]
-        let mut c = {
-            let root = std::env::var_os("SystemRoot").context("No system folder")?;
-            let mut c = Command::new(PathBuf::from(root).join("System32/rundll32.exe"));
-            c.arg("url.dll,FileProtocolHandler").arg(address);
-            c
-        };
-        #[cfg(unix)]
-        let mut c = {
-            let mut c = Command::new("/usr/bin/open");
-            c.arg("-g").arg(address);
-            c
-        };
-        c.env_clear().envs(environment());
         self.check()?;
-        let v = self.process(c, "", true).await?;
-        ensure!(v["exitCode"] == 0, "The page did not open.");
+        #[cfg(windows)]
+        {
+            let address = address.to_owned();
+            tokio::task::spawn_blocking(move || windows::open(&address)).await??;
+        }
+        #[cfg(unix)]
+        {
+            let mut c = Command::new("/usr/bin/open");
+            c.arg("-g").arg(address).env_clear().envs(environment());
+            let v = self.process(c, "", true).await?;
+            ensure!(v["exitCode"] == 0, "The page did not open.");
+        }
         let started = Instant::now();
         let mut wins = vec![];
         while started.elapsed() < Duration::from_secs(8) {
@@ -646,11 +648,26 @@ impl Engine {
             };
             #[cfg(windows)]
             {
-                let target = name.to_owned();
-                let path =
-                    tokio::task::spawn_blocking(move || windows::installed(&target)).await??;
+                let before = self.read_list().await?;
+                let wanted = name.to_owned();
                 self.check()?;
-                return windows::launch(path, name);
+                let app = tokio::task::spawn_blocking(move || windows::launch(&wanted)).await??;
+                // Its new window, or the one it already had, brought to the front.
+                let started = Instant::now();
+                loop {
+                    let mut wins = self.read_list().await?;
+                    wins.retain(|w| {
+                        w["accessible"] != false
+                            && crate::validation::is_app(w, &app)
+                            && (w["focused"] == true
+                                || before.iter().all(|b| b["windowId"] != w["windowId"]))
+                    });
+                    if !wins.is_empty() || started.elapsed() > Duration::from_secs(8) {
+                        return Ok(json!({"ok":true,"app":app,"windows":wins,
+                            "next":if wins.is_empty() {"Opened, but no window yet: it may be loading or run without one. List windows again before acting."} else {"Use one of these window IDs."}}));
+                    }
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                }
             }
             #[cfg(unix)]
             {
@@ -862,12 +879,14 @@ impl Engine {
             win["pid"].as_u64().unwrap(),
             string(&win["app"]).to_string(),
         );
+        ensure!(
+            op != "snapshot" || !empty_frame(&owner.1),
+            "This app is asleep or still opening. Restore its window, then read it again."
+        );
         if w.owner.as_ref().is_some_and(|o| o != &owner) {
-            if op == "snapshot" {
-                w.owner = None;
-            }
             w.refs.clear();
-            bail!("Window changed. Inspect again.")
+            // Reading it is how to find out what it is now. Nothing else goes on.
+            ensure!(op == "snapshot", "Window changed. Inspect again.");
         }
         if op != "snapshot" {
             ensure!(
@@ -1070,7 +1089,10 @@ impl Engine {
                 } else {
                     let after = self.read_list().await?;
                     let again = unique(&after, &id)?;
-                    ensure!(again["pid"] == owner.0 && again["app"] == owner.1);
+                    ensure!(
+                        again["pid"] == owner.0 && again["app"] == owner.1,
+                        "Window changed while reading"
+                    );
                 }
                 if !observe {
                     let mut scopes = self.scopes.lock().unwrap();
@@ -1736,6 +1758,23 @@ pub fn environment() -> impl Iterator<Item = (String, String)> {
                 | "APPDATA"
                 | "PROGRAMDATA"
                 | "PROGRAMFILES"
+                | "PROGRAMFILES(X86)"
+                | "PROGRAMW6432"
+                | "COMMONPROGRAMFILES"
+                | "COMMONPROGRAMFILES(X86)"
+                | "COMMONPROGRAMW6432"
+                | "SYSTEMDRIVE"
+                | "HOMEDRIVE"
+                | "HOMEPATH"
+                | "USERNAME"
+                | "USERDOMAIN"
+                | "COMPUTERNAME"
+                | "ALLUSERSPROFILE"
+                | "PUBLIC"
+                | "PATHEXT"
+                | "OS"
+                | "PROCESSOR_ARCHITECTURE"
+                | "NUMBER_OF_PROCESSORS"
                 | "COMSPEC"
                 | "WINDIR"
         )
@@ -1798,6 +1837,11 @@ fn focused(wins: &[V], target: &V) -> bool {
     target["focused"] == true
         && target["minimized"] != true
         && wins.iter().filter(|w| w["focused"] == true).count() == 1
+}
+/// Windows puts a Store app into a frame of this program. The app is missing from it while it opens,
+/// and while it sleeps: Windows suspends it when it is minimized.
+fn empty_frame(app: &str) -> bool {
+    app.eq_ignore_ascii_case("ApplicationFrameHost.exe")
 }
 pub fn protected(w: &V) -> bool {
     let app = string(&w["app"]).to_lowercase();

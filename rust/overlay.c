@@ -1,4 +1,3 @@
-#define COBJMACROS
 // Static click-through windows on the GUI thread. No interaction or capture.
 #include <windows.h>
 static HWND frames[80];
@@ -24,24 +23,4 @@ void zoop_overlay(int active,int refresh){
     if(active && !refresh && count) return;
     while(count) DestroyWindow(frames[--count]);
     if(active) EnumDisplayMonitors(NULL,NULL,monitor,0);
-}
-
-#include <shobjidl.h>
-// Read only the literal target. Never resolve a shortcut, follow a network
-// location, use a working directory from it or execute its arguments.
-int zoop_link(const wchar_t *file, wchar_t *path, int capacity) {
-    HRESULT hr=CoInitializeEx(NULL,COINIT_MULTITHREADED);
-    if(FAILED(hr)) return 0;
-    IShellLinkW *link=NULL;
-    IPersistFile *store=NULL;
-    wchar_t args[2048]={0};
-    int ok=SUCCEEDED(CoCreateInstance(&CLSID_ShellLink,NULL,CLSCTX_INPROC_SERVER,&IID_IShellLinkW,(void**)&link))
-        && SUCCEEDED(IShellLinkW_QueryInterface(link,&IID_IPersistFile,(void**)&store))
-        && SUCCEEDED(IPersistFile_Load(store,file,STGM_READ))
-        && SUCCEEDED(IShellLinkW_GetArguments(link,args,2048)) && !args[0]
-        && IShellLinkW_GetPath(link,path,capacity,NULL,SLGP_RAWPATH)==S_OK;
-    if(store) IPersistFile_Release(store);
-    if(link) IShellLinkW_Release(link);
-    CoUninitialize();
-    return ok;
 }

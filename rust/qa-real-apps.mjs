@@ -4,7 +4,7 @@
 // Prints every call with its time and answer, and at the end what worked. Exit code 1 if anything did not.
 import { spawn, execFileSync } from 'node:child_process';
 import { createServer } from 'node:http';
-import { existsSync, mkdtempSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -29,13 +29,24 @@ async function call(name, args = {}) {
   const text = result?.content?.[0]?.text ?? JSON.stringify(error), ms = Date.now() - t;
   times.push([name, ms]);
   console.log(`\n>>> ${name} ${JSON.stringify(args)}  [${ms} ms${result?.isError ? ', error' : ''}]\n${text.slice(0, max)}${text.length > max ? `\n… ${text.length} characters` : ''}`);
+  if (/^Window w-/m.test(text)) last = text;
   return { text, failed: !!result?.isError, ms };
+}
+// RAW=folder keeps what the engine itself reads from each window, for tests with real content.
+// It replaces the names given before, so only when a job is over, or before a new read.
+let looks = 0, last = '';
+function keep() {
+  const id = last.match(/^Window (w-\d+)/m)?.[1];
+  if (!process.env.RAW || !id) return;
+  mkdirSync(process.env.RAW, { recursive: true });
+  try { writeFileSync(join(process.env.RAW, `${++looks}-${id}.json`), execFileSync(bin, ['--json', 'local', 'snapshot', id], { maxBuffer: 1e8 })); } catch (e) { console.log(`   [raw] ${e.message.slice(0, 200)}`); }
 }
 const results = [];
 async function job(name, run) {
   console.log(`\n================ ${name}`);
   let problem = '';
   try { await run(); } catch (e) { problem = String(e.message ?? e).slice(0, 300); }
+  keep();
   results.push([name, problem]);
   console.log(problem ? `---- NOT OK: ${problem}` : '---- ok');
 }
@@ -123,10 +134,12 @@ await job(`write and save in ${editor}`, async () => {
   let r = await call('open_app', { name: editor });
   if (!win && /New Document/.test(r.text)) r = await call('click', { control: 'New Document' });
   r = await call('type_text', { text: words });
-  if (r.failed) { const box = r.text.match(/(text area|text box|document)[^\n]*/i)?.[0]; r = await call('type_text', { control: box, text: words }); }
+  if (r.failed) { const box = r.text.match(/^text box "([^"]+)"/m)?.[1]; r = await call('type_text', { control: box, text: words }); }
   need(/2 lemons/.test(r.text) || /2 lemons/.test((await call('read_window')).text), 'the text is not there');
   r = await call('press_key', { key: `${mod}+s` });
-  if (!/Save/.test(r.text)) { await pause(1500); r = await call('read_window'); }
+  if (!/Save/.test(r.text)) await pause(1500);
+  keep();
+  r = await call('read_window');
   const file = join(win ? folder : homedir(), 'zoop-list.txt');
   const name = r.text.match(/(?:File name|Save As)[^"\n]*/)?.[0].replace(/:$/, '') ?? (win ? 'File name' : 'Save As');
   r = await call('type_text', { control: win ? 'File name:' : name, text: win ? file : 'zoop-list' });
@@ -146,6 +159,12 @@ await job('calculator', async () => {
     need(!r.failed, `no ${key}`);
   }
   need(/\b12\b/.test(r.text), '7 + 5 is not 12 here');
+  // A Store app sleeps while it is minimized.
+  const id = r.text.match(/^Window (w-\d+)/m)[1];
+  execFileSync(bin, ['local', 'window', 'minimize', id]);
+  await pause(6000);
+  r = await call('open_app', { name: 'Calculator' });
+  need(!r.failed && /\b12\b/.test(r.text) && /button "(Equals|=)"/.test(r.text), 'it did not wake up');
 });
 
 await job('settings', async () => {
