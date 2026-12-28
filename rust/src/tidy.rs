@@ -98,7 +98,8 @@ struct Tabs {
     browser: bool,
     /// A window of the user, in which an agent opened a page.
     theirs: bool,
-    /// The ones there at the last look, and when that was.
+    /// All that were ever there, and when the last look was. A browser that does not answer for a
+    /// moment tells of none, or of a few: what was there before is not new when it is back.
     seen: Vec<i64>,
     at: Instant,
     /// Those that came up in steps of an agent.
@@ -126,9 +127,19 @@ impl Tabs {
             late: None,
         }
     }
+    fn know(&mut self, now: Vec<i64>) {
+        self.seen.extend(now);
+        self.seen.sort_unstable();
+        self.seen.dedup();
+        self.at = Instant::now();
+    }
     /// True when one of them is the user's. `alone`: they did nothing since the last look. In a
     /// window of theirs only what came up then is surely not theirs.
     fn look(&mut self, now: Vec<i64>, step: bool, alone: bool) -> bool {
+        if self.browser && now.is_empty() {
+            self.step |= step;
+            return self.theirs || self.seen.iter().any(|t| !self.own.contains(t));
+        }
         let late = alone && self.late.is_some_and(|l| l.elapsed() < LATE);
         self.late = (self.step && !step).then(Instant::now);
         if late || self.step && (alone || !self.theirs) {
@@ -141,10 +152,10 @@ impl Tabs {
         }
         self.own.retain(|t| now.contains(t));
         self.links.retain(|t| now.contains(t));
-        self.seen = now;
-        self.at = Instant::now();
+        let users = now.iter().any(|t| !self.own.contains(t));
+        self.know(now);
         self.step = step;
-        self.theirs || self.seen.iter().any(|t| !self.own.contains(t))
+        self.theirs || users
     }
 }
 /// What agents on another computer opened here is nobody's any more when they are gone.
@@ -455,7 +466,8 @@ impl Engine {
                 if t.seen.is_empty() {
                     t.look(now, false, true);
                 } else {
-                    (t.seen, t.at, t.late) = (now, Instant::now(), None);
+                    t.know(now);
+                    t.late = None;
                 }
             }
         }
@@ -1016,6 +1028,11 @@ fn tabs_of_the_user_and_of_the_agent() {
     assert!(t.look(vec![1, 2, 3, 4, 5, 6], false, true)); // The page was slow to open it.
     assert!(t.look(vec![1, 2, 3, 4, 5, 6, 7], false, true)); // Nothing was clicked before this.
     assert_eq!(t.links, [4, 6]);
+    // The browser did not answer, and then told of one only: the others are not new after that.
+    assert!(t.look(vec![], true, true));
+    assert!(t.look(vec![4], true, true));
+    assert!(t.look(vec![1, 2, 3, 4, 5, 6, 7], false, true));
+    assert_eq!(t.links, [4]);
 }
 
 #[cfg(target_os = "macos")]
