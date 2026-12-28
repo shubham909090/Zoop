@@ -122,6 +122,10 @@ async fn choose(id: &str, option: &str, cancel: watch::Receiver<bool>) -> Result
 fn window_number(id: &str) -> Option<usize> {
     id.strip_prefix("w-")?.parse().ok()
 }
+fn not_begun(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<InputRefusal>()
+        .is_some_and(|e| e.0["disposition"]["delivery"] == "not_delivered")
+}
 /// The app refused every way to press a control, and nothing happened.
 fn untaken(e: &V) -> bool {
     e["code"] == "ACTION_FAILED"
@@ -1880,14 +1884,40 @@ impl Engine {
                     "Only the mouse pointer can do this, and Zoop may not move it now. Nothing was clicked."
                 )
             } else {
-                match self.desktop(&home, &args, "").await {
+                // After a press that starts a new process, its first window is waited for until
+                // the time is up, and Chrome starts one for each new tab. So little time first,
+                // and all of it only when the press did not even begin.
+                let mut done = Err(anyhow!(""));
+                let mut again = true;
+                if args[0] == "click" && browser(&owner.1) {
+                    let ms = match () {
+                        _ if w.deep => 3000,
+                        _ if cfg!(windows) => 2000,
+                        _ => 1200,
+                    };
+                    let (short, started) = (format!("--timeout-ms={ms}"), Instant::now());
+                    let mut first = args.clone();
+                    for a in &mut first {
+                        if a.starts_with("--timeout-ms=") {
+                            *a = &short;
+                        }
+                    }
+                    done = self.desktop(&home, &first, "").await;
+                    again = done.as_ref().is_err_and(not_begun)
+                        && started.elapsed() + Duration::from_millis(100)
+                            >= Duration::from_millis(ms);
+                }
+                if again {
+                    self.check()?;
+                    done = self.desktop(&home, &args, "").await;
+                }
+                match done {
                     Ok(data) => return Ok(data),
                     // Further up or down the page than what is on screen, something else is there.
                     Err(error)
                         if browser(&owner.1)
                             && error.downcast_ref::<InputRefusal>().is_some_and(|e| {
-                                e.0["disposition"]["delivery"] == "not_delivered"
-                                    && string(&e.0["message"]).contains("occluded by")
+                                not_begun(&error) && string(&e.0["message"]).contains("occluded by")
                             }) =>
                     {
                         let there = ["scroll-to", reference, "--timeout-ms=3000"];
