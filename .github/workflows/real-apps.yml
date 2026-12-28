@@ -44,7 +44,6 @@ jobs:
           New-Item 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\OOBE' -Force | New-ItemProperty -Name DisablePrivacyExperience -Value 1 -PropertyType DWord -Force | Out-Null
           Get-Process | Where-Object { $_.ProcessName -match 'WWAHost|OOBE|CloudExperience' } | Format-Table Id, ProcessName, MainWindowTitle -AutoSize
           Get-Process WWAHost, UserOOBEBroker -ErrorAction SilentlyContinue | Stop-Process -Force
-          Get-Process wsl -ErrorAction SilentlyContinue | Stop-Process -Force # a window asking for an update
           # A browser somebody already uses: no welcome tour.
           New-Item 'HKLM:\SOFTWARE\Policies\Microsoft\Edge' -Force | New-ItemProperty -Name HideFirstRunExperience -Value 1 -PropertyType DWord -Force | Out-Null
       - name: Install
@@ -77,7 +76,11 @@ jobs:
         shell: pwsh
         env:
           RAW: raw
-        run: node rust/qa-real-apps.mjs "$env:LOCALAPPDATA\Programs\Zoop\cli\zoop.exe" --disposable
+        run: |
+          # This computer now and then opens a window of its own that asks to update WSL.
+          $watch = 'while (1) { Get-Process wsl -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 1 }'
+          Start-Process pwsh -WindowStyle Hidden -ArgumentList '-NoProfile', '-Command', $watch
+          node rust/qa-real-apps.mjs "$env:LOCALAPPDATA\Programs\Zoop\cli\zoop.exe" --disposable
       - name: What the screen looks like
         if: always()
         shell: powershell
