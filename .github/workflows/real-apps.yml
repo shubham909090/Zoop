@@ -13,7 +13,7 @@ on:
         required: true
         default: zoop/rust-release-candidate
 permissions:
-  contents: read
+  contents: write # only to see a draft release: a build that is still being tested
 jobs:
   windows:
     if: github.ref == 'refs/heads/main'
@@ -28,6 +28,12 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
           persist-credentials: false
+      - name: Put away the first-run questions of Windows
+        shell: pwsh
+        run: |
+          New-Item 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\OOBE' -Force | New-ItemProperty -Name DisablePrivacyExperience -Value 1 -PropertyType DWord -Force | Out-Null
+          Get-Process | Where-Object { $_.ProcessName -match 'WWAHost|OOBE|CloudExperience' } | Format-Table Id, ProcessName, MainWindowTitle -AutoSize
+          Get-Process WWAHost, UserOOBEBroker -ErrorAction SilentlyContinue | Stop-Process -Force
       - name: Install
         shell: pwsh
         env:
@@ -54,6 +60,8 @@ jobs:
           & "$app\cli\zoop.exe" local start
       - name: Real apps
         shell: pwsh
+        env:
+          RAW: raw
         run: node rust/qa-real-apps.mjs "$env:LOCALAPPDATA\Programs\Zoop\cli\zoop.exe" --disposable
       - name: What the screen looks like
         if: always()
@@ -69,4 +77,6 @@ jobs:
         if: always()
         with:
           name: screen-${{ matrix.os }}
-          path: screen.png
+          path: |
+            screen.png
+            raw
