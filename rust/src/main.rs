@@ -81,12 +81,84 @@ fn request_screen() -> Result<()> {
 fn show_main(app: &App) -> Result<()> {
     #[cfg(target_os = "macos")]
     let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
+    if app.get_webview_window("main").is_none() {
+        // Not from here: Windows cannot make a view while it handles a click.
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let _ = views(&app).await;
+            if app.get_webview_window("main").is_some() {
+                let _ = show_main(&app);
+            }
+        });
+        return Ok(());
+    }
     let w = app.get_webview_window("main").context("Missing UI")?;
     w.show()?;
     w.unminimize()?;
     w.set_focus()?;
     Ok(())
 }
+/// The window and the session bar cost four times the memory of Zoop itself. They load when Zoop
+/// starts, go when nobody has needed them for a while, and come back here.
+async fn views(app: &App) -> Result<()> {
+    let state = app.state::<State>();
+    let loaded = || {
+        let mut c = state.lock().unwrap();
+        c.used = std::time::Instant::now();
+        c.ready && c.banner_ready
+    };
+    for _ in 0..200 {
+        if loaded() {
+            return Ok(());
+        }
+        for conf in &app.config().app.windows {
+            if app.get_webview_window(&conf.label).is_none() {
+                let made = tauri::WebviewWindowBuilder::from_config(app, conf)?.build();
+                // Two requests at once: the other one made it.
+                if made.is_err() && app.get_webview_window(&conf.label).is_none() {
+                    made?;
+                }
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    bail!("Zoop's window did not load. Quit Zoop and open it again.")
+}
+/// Nobody looks at Zoop, shares a screen or is connected, and no agent asked for anything lately.
+fn rest(app: &App) {
+    let shown = |w: &tauri::WebviewWindow| {
+        w.is_visible().unwrap_or(true) || w.is_minimized().unwrap_or(true)
+    };
+    let all: Vec<_> = ["main", "banner"]
+        .iter()
+        .filter_map(|l| app.get_webview_window(l))
+        .collect();
+    let looked = all.iter().any(shown);
+    let state = app.state::<State>();
+    let mut c = state.lock().unwrap();
+    if looked {
+        c.used = std::time::Instant::now();
+    }
+    let quiet = c.s.role == Role::Idle || c.s.role == Role::Local && c.s.quiet;
+    if all.is_empty()
+        || !quiet
+        || !c.ready
+        || c.used.elapsed() < REST
+        || c.capture.ready
+        || !c.capture.layout.is_null()
+        || !c.pending.is_empty()
+        || !c.s.running.is_empty()
+        || c.picking_folder
+    {
+        return;
+    }
+    (c.ready, c.banner_ready) = (false, false);
+    drop(c);
+    for w in all {
+        let _ = w.destroy();
+    }
+}
+const REST: Duration = Duration::from_secs(600);
 /// Windows has no Dock: a background start keeps a tray icon to reopen or quit Zoop.
 #[cfg(windows)]
 fn tray(app: &App) -> Result<()> {
@@ -315,6 +387,8 @@ struct Core {
     network: Result<V, String>,
     ready: bool,
     banner_ready: bool,
+    /// When somebody looked at Zoop, or an agent asked for something, last.
+    used: std::time::Instant,
     picking_folder: bool,
     repairing: bool,
     endpoint: Option<ipc::Endpoint>,
@@ -453,6 +527,7 @@ impl Core {
             );
             show_main(app)?;
         }
+        self.used = std::time::Instant::now();
         self.seq += 1;
         let id = self.seq;
         let (tx, rx) = oneshot::channel();
@@ -501,16 +576,7 @@ async fn agent(app: App, raw: &V) -> Result<V> {
         // A background launch loads both views shortly after the endpoint opens.
         // A Stop in the meantime bumps the epoch, so this start is dropped.
         let epoch = state.lock().unwrap().epoch;
-        for _ in 0..100 {
-            let loaded = {
-                let c = state.lock().unwrap();
-                c.banner_ready && c.ready
-            };
-            if loaded {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
+        views(&app).await?;
         let trusted = local_trusted();
         let mut hidden = false;
         let pending = {
@@ -762,6 +828,9 @@ async fn agent(app: App, raw: &V) -> Result<V> {
         return c.history.agent(req["offset"].as_u64().unwrap_or(0));
     }
     ensure!(req["kind"] == "engine");
+    if local {
+        views(&app).await?;
+    }
     if req["request"]["op"] == "visual"
         && !matches!(
             string(&req["request"]["action"]),
@@ -1352,7 +1421,9 @@ async fn dispatch(window: tauri::WebviewWindow, ch: &str, a: &V) -> Result<V> {
             let prefs = preferences();
             c.ready = true;
             return Ok(
-                json!({"prefs":{"sounds":prefs["sounds"]!=false,"remember":prefs["remember"]!=false,"localTrust":prefs["localTrust"]==true},"platform":if cfg!(windows){"win32"}else{"darwin"},"version":VERSION,"network":c.network.as_ref().ok().cloned().unwrap_or(json!({})),"networkError":c.network.as_ref().err(),"agentCommand":command()?}),
+                json!({"prefs":{"sounds":prefs["sounds"]!=false,"remember":prefs["remember"]!=false,"localTrust":prefs["localTrust"]==true},"platform":if cfg!(windows){"win32"}else{"darwin"},"version":VERSION,"network":c.network.as_ref().ok().cloned().unwrap_or(json!({})),"networkError":c.network.as_ref().err(),"agentCommand":command()?,
+                    // An agent of this computer was at work before this window loaded.
+                    "local":if role==Role::Local{c.s.grants.clone()}else{V::Null}}),
             );
         }
         "app:accessibility" => return Ok(json!(accessible())),
@@ -2054,6 +2125,7 @@ fn start() -> Result<()> {
         history: Default::default(),
         ready: false,
         banner_ready: false,
+        used: std::time::Instant::now(),
         picking_folder: false,
         repairing: false,
         endpoint: None,
@@ -2090,12 +2162,16 @@ fn start() -> Result<()> {
                 loop {
                     timer.tick().await;
                     let state = pulse_app.state::<State>();
-                    let c = state.lock().unwrap();
-                    if c.capture.ready
-                        && c.capture.recording
-                        && c.s.authorize(c.s.role, "visual").is_ok()
-                    {
-                        emit(&pulse_app, "visual:pulse", V::Null);
+                    let recording = {
+                        let c = state.lock().unwrap();
+                        let on = c.capture.ready && c.capture.recording;
+                        if on && c.s.authorize(c.s.role, "visual").is_ok() {
+                            emit(&pulse_app, "visual:pulse", V::Null);
+                        }
+                        on
+                    };
+                    if !recording {
+                        tokio::time::sleep(Duration::from_millis(500)).await;
                     }
                 }
             });
@@ -2139,9 +2215,15 @@ fn start() -> Result<()> {
                 });
             }
             tauri::async_runtime::spawn(async move {
+                let mut looked = std::time::Instant::now();
                 loop {
-                    tokio::time::sleep(Duration::from_millis(75)).await;
                     let state = a.state::<State>();
+                    let idle = state.lock().unwrap().s.role == Role::Idle;
+                    tokio::time::sleep(Duration::from_millis(if idle { 400 } else { 75 })).await;
+                    if looked.elapsed() > Duration::from_secs(20) {
+                        looked = std::time::Instant::now();
+                        rest(&a);
+                    }
                     let mut c = state.lock().unwrap();
                     system::poll(&a, &mut c);
                     c.engine.tick();
@@ -2178,6 +2260,14 @@ fn start() -> Result<()> {
             #[cfg(target_os = "macos")]
             if let tauri::RunEvent::Reopen { .. } = event {
                 let _ = show_main(app);
+            }
+            // The last window went to rest. Zoop itself stays for the agents.
+            if let tauri::RunEvent::ExitRequested {
+                code: None, api, ..
+            } = &event
+            {
+                api.prevent_exit();
+                return;
             }
             if matches!(event, tauri::RunEvent::ExitRequested { .. }) {
                 let a = app.clone();

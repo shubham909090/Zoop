@@ -158,7 +158,7 @@ The executable supports a stdio MCP server with `--mcp` and a JSON CLI with `--c
 | `remote_snapshot` | `snapshot <windowId>` | Accessible controls and current references |
 | `remote_click` | `click <ref>` | Activation attempt |
 | `remote_set_value` | `set-value <ref> <text>` | Field update attempt |
-| `remote_launch` | `launch "Gaurav POS Hub"` | Open an installed application by name |
+| `remote_launch` | `launch "Gaurav POS Hub"` | Open an installed application by name. It opens behind the window somebody works in. `launch --show` puts it in front. |
 | `remote_surface` | `surface start-menu` | Open a supported system panel. Use the returned window ID directly with snapshot, even when the panel is absent from the window list. |
 | `remote_scroll` | `scroll <ref> down 4` | Scroll an element |
 | `remote_press` | `press <windowId> ctrl+f` | App shortcut |
@@ -166,6 +166,7 @@ The executable supports a stdio MCP server with `--mcp` and a JSON CLI with `--c
 | `remote_terminal` | `terminal <command>` | stdout, stderr, exit code, timeout and truncation flags |
 | `remote_visual` | `photo`, `point <frame> <x> <y> [text]`, `clip 5`, `record start`, `record status`, `record stop` | Share screens covers all displays. Visible input also needs Use your apps. Long recordings require Allow recording. |
 | `remote_window` | `window restore <id>`, `window focus <id>`, `window minimize <id>`, `window quit <id> "Exact Mac App"` | Requires Use your apps. Quit on Mac asks the app to exit normally and may leave a save dialog. |
+| `remote_tidy` | `tidy` | Requires Use your apps. Closes what this agent opened, and nothing else. |
 | `local_history` | `history [offset]` | Read the [selected session](#session-history) on the helper, including local media paths. |
 | `remote_shell` | `shell open`, `shell line <id> <text>`, `shell read <id>`, `shell interrupt <id>`, `shell close <id>` | One terminal per worker, up to four on updated hosts |
 

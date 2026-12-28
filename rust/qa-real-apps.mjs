@@ -31,6 +31,8 @@ async function call(name, args = {}) {
   times.push([name, ms]);
   console.log(`\n>>> ${name} ${JSON.stringify(args)}  [${ms} ms${result?.isError ? ', error' : ''}]\n${text.slice(0, max)}${text.length > max ? `\n… ${text.length} characters` : ''}`);
   if (/^Window w-/m.test(text)) last = text;
+  // Sent in the same moment, the next step would count as sent together with the failed one.
+  if (result?.isError) await new Promise((r) => setTimeout(r, 500));
   return { text, failed: !!result?.isError, ms };
 }
 // RAW=folder keeps what the engine itself reads from each window, for tests with real content.

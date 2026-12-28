@@ -19,6 +19,7 @@ fn show(app: &App, c: &mut Core, status: V) -> V {
 pub async fn run(app: &App, apply: bool, background: bool) -> Result<V> {
     let dir = profile()?;
     let state = app.state::<State>();
+    let views = app.get_webview_window("main").is_some();
     let (epoch, version) = {
         let mut c = state.lock().unwrap();
         if c.s.role != Role::Idle
@@ -29,7 +30,8 @@ pub async fn run(app: &App, apply: bool, background: bool) -> Result<V> {
             return Ok(c.update.clone());
         }
         if background
-            && (!c.ready || !c.banner_ready || !c.network.as_ref().is_ok_and(|n| n == &json!({})))
+            && (views && !(c.ready && c.banner_ready)
+                || !c.network.as_ref().is_ok_and(|n| n == &json!({})))
         {
             return Ok(c.update.clone());
         }

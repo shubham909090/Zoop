@@ -531,7 +531,16 @@ pub async fn host(app: &App, r: &V, epoch: u64, engine: &engine::Engine) -> Resu
         } else if !text.is_empty() {
             cmd.arg("1");
         }
-        let result = engine.process(cmd, text, true).await?;
+        // The pointer is the person's. It goes where the click is, and back.
+        engine.pause().await?;
+        let at = crate::tidy::native::pointer();
+        let own = crate::tidy::Own::new();
+        let result = engine.process(cmd, text, true).await;
+        if r["gesture"] != "hover" && crate::tidy::at_work() {
+            crate::tidy::native::pointer_back(at.0, at.1);
+        }
+        drop(own);
+        let result = result?;
         ensure!(
             result["exitCode"] == 0,
             "Input unconfirmed. Inspect before continuing."

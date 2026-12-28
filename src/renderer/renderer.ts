@@ -32,6 +32,8 @@ interface AppConfig {
   network: { peerServer?: Record<string, unknown>; iceServers?: RTCIceServer[] };
   /** Set when network.json exists but cannot be used. Sharing and joining stay off until restart. */
   networkError?: string;
+  /** What agents of this computer may do, when one was at work before this window loaded. */
+  local?: Grants | null;
   agentCommand: { command: string; args: string[] };
 }
 
@@ -1719,7 +1721,7 @@ async function init(): Promise<void> {
     note.hidden=!$('owner-note').hidden;
     note.textContent=available?'Click or type outside Zoop to pause your helper.':'Use Take control before private input.';
   });
-  api.host.onDevice(grants=>{
+  const deviceStarted=(grants:Grants)=>{
     if(joinPending||link||peer){void api.host.end();return}
     $('active-name').textContent='Local agent';
     $('yield-note').hidden=true;
@@ -1743,7 +1745,8 @@ async function init(): Promise<void> {
     resetActivity('host-activity','Nothing yet.');
     renderConnection('host','live',false);
     show('host-active');
-  });
+  };
+  api.host.onDevice(deviceStarted);
   api.host.onShowSharing(()=>{
     if(view!=='host-active')return;
     const share=$<HTMLInputElement>('a-share');
@@ -1890,7 +1893,8 @@ async function init(): Promise<void> {
   // Back online: ask for liveness proof now; the same channel resumes only if the peer answers.
   window.addEventListener('online', () => link?.probe());
 
-  show('home');
+  if (config.local) deviceStarted(config.local);
+  else show('home');
 }
 
 // ---------------------------------------------------------------- accessibility (macOS)

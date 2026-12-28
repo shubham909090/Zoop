@@ -15,7 +15,7 @@ zoop local stop
 
 Substitute real window IDs. Use cmd+2 on Mac. Up to three distinct windows can be read in parallel. Clients share one input queue. A batch keeps its input steps together. A later snapshot of the same window invalidates earlier references, so give each window one agent and coordinate keyboard focus. If a request fails mid-action, inspect the result before continuing. The queue refuses excess work instead of launching unlimited processes.
 
-All programs in your user account share this access. Screen capture and terminal access start off. Turn them on separately in the app if needed. Local captures are explicit files in Downloads/Zoop outside remote History. Use **Take control** on the bar to pause. Typing a local CLI command does not automatically pause local mode. Use **Give back** to resume, then check `zoop local session` and refresh references. **End**, lock, sleep or the 30-minute limit terminates the session.
+All programs in your user account share this access. Screen capture and terminal access start off. Turn them on separately in the app if needed. Local pictures are temporary files outside remote History, deleted after ten minutes. Use **Take control** on the bar to pause. Typing a local CLI command does not automatically pause local mode. Use **Give back** to resume, then check `zoop local session` and refresh references. **End**, lock, sleep or the 30-minute limit terminates the session.
 
 Optional skill installation is offline. Run `zoop skill install codex` for Codex, `zoop skill install claude` for Claude Code or `zoop skill install` for ~/.agents. Restart the agent session. This writes only the pairkite SKILL.md and refuses to overwrite different content. Remove the installed guide to uninstall the skill.
 
@@ -67,6 +67,10 @@ MCP clients can send the same array as `remote_batch({steps, waitFor:"Shipping"}
 **Stop at a decision.** A text match means that text appeared somewhere in the window. It cannot prove a form was submitted. Never batch a confirmation that depends on a previous result. Failed actions can have side effects. Check state and avoid replaying the sequence.
 
 ## Let the owner work
+
+On your own computer, agents stay out of your way. Apps and pages open behind the window you work in. Most clicks and typing need neither the front nor your pointer. A step that does waits until you pause for a second, then puts your window and pointer back. At the end, `zoop local tidy` (the `clean_up` tool) closes what the agent opened and nothing else. If something has unsaved text, it is left open and the agent is asked.
+
+On a computer you are helping:
 
 When automatic pause is available, a local click, scroll or key event outside the app pauses the helper. The observer reports activity only, without key values. **Take control** is always available on the live bar. It pauses capture and closes the interactive terminal. Only the owner can **Give back**, which resumes sharing and recording if still enabled.
 
