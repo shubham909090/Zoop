@@ -18,7 +18,7 @@ button "Submit"
 
 It's also **AnyDesk for AI agents**: with their permission, your agent can help on a friend's or customer's computer. They don't need an AI subscription.
 
-[Download](#downloads) · [Website](https://shubham909090.github.io/Zoop/) · [Small-model test](docs/small-models.md) · [How it works](docs/guide.md)
+[Download](#downloads) · [Website](https://getzoop.vercel.app/) · [Small-model test](docs/small-models.md) · [How it works](docs/guide.md)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/zoop-home.png">
