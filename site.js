@@ -1,14 +1,10 @@
 // Zoop landing page: small progressive enhancements. The page works without this file.
 
-// Edit these two lines when the npm package goes live.
-const NPM_PACKAGE = '@zoophq/cli'
+// Until the package is on npm, the page installs it from the GitHub release. Then set this to true.
 const NPM_LIVE = false
 
 ;(function () {
-  // npm install command, kept in one place.
-  const install = 'npm i -g ' + NPM_PACKAGE
-  document.querySelectorAll('[data-npm-install]').forEach((el) => { el.textContent = install })
-  if (!NPM_LIVE) document.querySelectorAll('[data-npm-note]').forEach((el) => { el.hidden = false })
+  if (NPM_LIVE) document.querySelectorAll('[data-npm-install]').forEach((el) => { el.textContent = 'npm i -g @zoophq/cli' })
 
   // Put the visitor's platform first. Both downloads stay visible.
   const ua = navigator.userAgentData && navigator.userAgentData.platform

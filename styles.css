@@ -288,7 +288,7 @@ code, pre { font-family: var(--mono); font-size: .9em; }
 .stage.play .l1 { animation: type .55s steps(20) .25s backwards; }
 .stage.play .l2 { animation: rise .35s var(--ease) .9s backwards; }
 .stage.play .l3 { animation: rise .35s var(--ease) 1s backwards; }
-.stage.play .tag { animation: pin .45s var(--ease) calc(1.15s + var(--d) * .08s) backwards; }
+
 .stage.play .l4 { animation: type .45s steps(16) 1.9s backwards; }
 .stage.play .t-amount { animation: type .35s steps(5) 2.45s backwards; }
 .stage.play .l5 { animation: type .4s steps(14) 2.95s backwards; }
