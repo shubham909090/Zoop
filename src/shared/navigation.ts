@@ -7,7 +7,8 @@ type ControlAction = typeof controlActions[number];
 /** Next to some words: a box after its label, an empty cell. */
 type Beside = 'left' | 'right' | 'above' | 'below' | 'before' | 'after';
 /** row: all that was in their row, to tell one "Delete" from the next. */
-type Words = { text: string; row?: string; x: number; y: number; place?: Beside; texts?: true };
+// part: they are only a part of what is written there.
+type Words = { text: string; row?: string; x: number; y: number; place?: Beside; texts?: true; part?: true };
 export type Navigation =
   | { op: 'control'; ref: string; action: ControlAction; option?: string }
   | { op: 'window'; windowId: string; action: 'focus' | 'restore' | 'minimize' }
@@ -81,12 +82,12 @@ export function navigation(r: Record<string, unknown>): Navigation {
     case 'point': {
       const places = ['left', 'right', 'above', 'below', 'before', 'after'];
       const spot = (v: unknown) => {
-        const { text, row, x, y, place, texts } = (v ?? {}) as Record<string, unknown>;
+        const { text, row, x, y, place, texts, part } = (v ?? {}) as Record<string, unknown>;
         if (typeof text !== 'string' || !text.trim() || text.length > 256 || ![x, y].every(n => Number.isInteger(n) && Math.abs(n as number) <= 32768))
           throw new Error('Give words that were seen in the window, and where.');
         if (place !== undefined && !places.includes(place as string)) throw Error('Place is ' + places.join(', ') + '.');
         if (row !== undefined && (typeof row !== 'string' || row.length > 1000)) throw Error('Invalid row');
-        return { text, ...(row ? { row } : {}), x: x as number, y: y as number, ...(place ? { place: place as Beside } : {}), ...(texts === true ? { texts: true as const } : {}) };
+        return { text, ...(row ? { row } : {}), x: x as number, y: y as number, ...(place ? { place: place as Beside } : {}), ...(texts === true ? { texts: true as const } : {}), ...(part === true ? { part: true as const } : {}) };
       };
       if (r.gesture !== undefined && r.gesture !== 'double' && r.gesture !== 'right') throw Error('Gesture is double or right.');
       return { op: 'point', windowId: field('windowId'), ...spot(r), ...(r.gesture ? { gesture: r.gesture } : {}), ...(r.to === undefined ? {} : { to: spot(r.to) }) };

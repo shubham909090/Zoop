@@ -315,8 +315,30 @@ struct Arrivals {
     ended: Option<Instant>,
     /// A step only waited until the user paused.
     waited: bool,
+    /// Which agent did something in which app, from when until when.
+    acts: Vec<Act>,
+    /// When a window came up.
+    came: HashMap<String, Instant>,
+}
+struct Act {
+    who: String,
+    pid: u64,
+    from: Instant,
+    to: Option<Instant>,
 }
 impl Arrivals {
+    /// Another agent did something in this app when this window came up there, so it can be from
+    /// that.
+    fn of_two(&self, who: &str, id: &str, pid: u64) -> bool {
+        let Some(came) = self.came.get(id) else {
+            return false;
+        };
+        let near = |a: &&Act| {
+            a.from <= *came && a.to.is_none_or(|to| to + Duration::from_secs(3) >= *came)
+        };
+        let mut acts = self.acts.iter().filter(near);
+        acts.any(|a| a.pid == pid && a.who != who)
+    }
     fn look<'a>(&mut self, now: impl Iterator<Item = &'a str>) {
         let now: HashSet<String> = now.map(str::to_owned).collect();
         // Some apps take their time. Then it was the step only when the user did nothing since.
@@ -331,16 +353,39 @@ impl Arrivals {
             let new = now.difference(&self.known).cloned();
             self.theirs.extend(new);
         }
+        if !self.known.is_empty() {
+            let new = now.difference(&self.known).cloned();
+            self.came.extend(new.map(|id| (id, Instant::now())));
+        }
+        self.came.retain(|id, _| now.contains(id));
         self.theirs.retain(|id| now.contains(id));
         self.known = now;
     }
 }
 /// A step of an agent, as long as this lives.
-pub struct Step<'a>(&'a Engine);
+pub struct Step<'a>(&'a Engine, Option<Instant>);
 impl<'a> Step<'a> {
     fn new(engine: &'a Engine) -> Self {
         engine.arrivals.lock().unwrap().steps += 1;
-        Self(engine)
+        Self(engine, None)
+    }
+    /// One in the window of this app.
+    fn of(engine: &'a Engine, who: &str, pid: u64) -> Self {
+        if who.is_empty() {
+            return Self::new(engine);
+        }
+        let from = Instant::now();
+        let mut a = engine.arrivals.lock().unwrap();
+        a.steps += 1;
+        a.acts
+            .retain(|a| a.to.is_none_or(|to| to.elapsed() < Duration::from_secs(60)));
+        a.acts.push(Act {
+            who: who.to_owned(),
+            pid,
+            from,
+            to: None,
+        });
+        Self(engine, Some(from))
     }
 }
 impl Drop for Step<'_> {
@@ -348,6 +393,10 @@ impl Drop for Step<'_> {
         let mut a = self.0.arrivals.lock().unwrap();
         a.steps -= 1;
         a.ended = Some(Instant::now());
+        if let Some(from) = self.1 {
+            let own = a.acts.iter_mut().filter(|a| a.from == from);
+            own.for_each(|a| a.to = Some(Instant::now()));
+        }
     }
 }
 #[derive(Default)]
@@ -365,6 +414,8 @@ struct Window {
     /// Files in a list on a Mac, by ref: only the pointer selects one without opening it.
     /// True for an icon out of view.
     files: HashMap<String, rows::File>,
+    /// Those in a list that are chosen together with others of it.
+    together: HashSet<String>,
     /// The cells of a spreadsheet, by ref.
     cells: HashMap<String, rows::Cell>,
     /// The title of a new document that is in no file yet.
@@ -542,7 +593,7 @@ impl Engine {
             seen["ok"] = json!(true);
             return Ok(seen);
         }
-        let _step = self.step();
+        let _step = Step::of(self, string(&r["for"]), owner.0);
         self.tabs_before(&id).await?;
         let home = private_home()?;
         let selector = format!("--window-id={id}");
@@ -564,7 +615,8 @@ impl Engine {
         );
         let find = |at: &V| {
             let n = |v: &V| v.as_i64().unwrap_or(0);
-            crate::words::again(&seen, string(&at["text"]), string(&at["row"]), n(&at["x"]), n(&at["y"]))
+            let part = at["part"] == true;
+            crate::words::again(&seen, string(&at["text"]), string(&at["row"]), part, n(&at["x"]), n(&at["y"]))
                 .context("These words are not at their place any more, so nothing was clicked. Read the window again.")
         };
         // The window said these are there, and its picture did not: something can be over them.
@@ -648,21 +700,24 @@ impl Engine {
                 cmd.arg(gesture);
             }
         }
-        Ok(self.with_pointer(cmd, "", from, true).await?["exitCode"] == 0)
+        let held = to.map(|_| from);
+        Ok(self.with_pointer(cmd, "", held, true).await?["exitCode"] == 0)
     }
     /// The helper uses the pointer, which is the person's: it goes back to where they left it.
-    /// Stopped on the way, it can still hold what it took. That goes back to its place.
+    /// Stopped on the way of a drag, it can still hold what it took. That goes back to its place.
     pub async fn with_pointer(
         &self,
         cmd: Command,
         input: &str,
-        from: (i64, i64),
+        held: Option<(i64, i64)>,
         back: bool,
     ) -> Result<V> {
         let at = crate::tidy::native::pointer();
         let _own = crate::tidy::Own::new();
         let done = self.process(cmd, input, true).await;
-        if done.is_err() {
+        if done.is_err()
+            && let Some(from) = held
+        {
             crate::tidy::native::let_go(from.0, from.1);
         }
         if back && crate::tidy::at_work() {
@@ -905,7 +960,9 @@ impl Engine {
             .envs(environment())
             .env("AGENT_DESKTOP_HOME", home)
             .current_dir(home);
-        let own = (args[0] == "press" || args.contains(&"--headed")).then(crate::tidy::Own::new);
+        // It can click or press keys for any of them, also where nothing was said of that.
+        let reads = matches!(args[0], "snapshot" | "get" | "find") || args[0].starts_with("list-");
+        let own = (!reads).then(crate::tidy::Own::new);
         let done = Box::pin(self.process(cmd, input, false)).await;
         drop(own);
         done
@@ -1801,6 +1858,10 @@ impl Engine {
                         w["byUser"] = json!(true);
                     } else if pid.is_some_and(|p| crate::tidy::app_of_another(who, p)) {
                         w["ofAgent"] = json!(true);
+                    } else if !crate::tidy::owns(who, id)
+                        && pid.is_some_and(|p| self.arrivals.lock().unwrap().of_two(who, id, p))
+                    {
+                        w["ofTwo"] = json!(true);
                     }
                 }
                 return Ok(json!({"ok":true,"windows":wins}));
@@ -1969,7 +2030,7 @@ impl Engine {
         if window_number(&id).is_some_and(crate::windows::awake::window_needed) {
             tokio::time::sleep(Duration::from_millis(300)).await;
         }
-        let _step = (op != "snapshot").then(|| self.step());
+        let _step = (op != "snapshot").then(|| Step::of(self, string(&r["for"]), owner.0));
         if matches!(op, "click" | "rightClick" | "drag" | "press" | "control") {
             Box::pin(self.tabs_before(&id)).await?;
         }
@@ -2244,6 +2305,7 @@ impl Engine {
                             w.unnamed = Some(title);
                         }
                     }
+                    w.together = rows::chosen_together(&d["tree"]);
                     w.cells = if canvas {
                         rows::cells(&d["tree"])
                     } else {
@@ -3099,11 +3161,16 @@ impl Engine {
                 let whole = |(x, y): (f64, f64)| (x.round() as i64, y.round() as i64);
                 let (from, target) = (whole(from), whole(target));
                 let mut done = true;
-                // Every file that is chosen goes along. So it is this one alone, first. When it was
+                // Every one that is chosen goes along. So it is this one alone, first. When it was
                 // one of several, they stay chosen until a second click cannot come any more.
-                if let Some(f) = file {
+                let several = w.together.contains(reference);
+                if file.is_some() || several {
                     done = self.hand(&id, owner.0, from, None, "").await?;
-                    let wait = if f.chosen { 700 } else { 150 };
+                    let wait = if several || file.is_some_and(|f| f.chosen) {
+                        700
+                    } else {
+                        150
+                    };
                     tokio::time::sleep(Duration::from_millis(wait)).await;
                     self.check()?;
                 }
@@ -4416,6 +4483,23 @@ fn uncertain_input_cannot_retry() {
     assert!(!crate::validation::valid_control(
         &json!({"action":"select","option":"--headed"})
     ));
+}
+#[test]
+fn a_window_that_came_up_while_two_agents_worked() {
+    let mut a = Arrivals::default();
+    let act = |who: &str, pid| Act {
+        who: who.into(),
+        pid,
+        from: Instant::now(),
+        to: None,
+    };
+    a.acts = vec![act("a", 7), act("b", 7), act("c", 8)];
+    a.look(["w-1"].into_iter());
+    a.look(["w-1", "w-2"].into_iter());
+    assert!(a.of_two("a", "w-2", 7) && a.of_two("b", "w-2", 7));
+    assert!(!a.of_two("c", "w-2", 8) && !a.of_two("a", "w-1", 7));
+    a.acts.remove(1);
+    assert!(!a.of_two("a", "w-2", 7));
 }
 #[test]
 fn windows_that_came_up_by_themselves() {

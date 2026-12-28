@@ -54,6 +54,37 @@ pub fn files(tree: &V) -> HashMap<String, File> {
     out
 }
 
+/// What is chosen in a list together with others of it, by ref. A drag takes all of them along.
+pub fn chosen_together(tree: &V) -> std::collections::HashSet<String> {
+    fn look<'a>(n: &'a V, list: usize, lists: &mut usize, out: &mut Vec<(usize, &'a str)>) {
+        let role = string(&n["role"]);
+        let list = match role {
+            "list" | "listbox" | "table" | "grid" | "datagrid" | "outline" | "tree" => {
+                *lists += 1;
+                *lists
+            }
+            _ => list,
+        };
+        let states = n["states"].as_array();
+        let item = !matches!(role, "tab" | "radiobutton" | "button" | "menuitem" | "cell");
+        if list > 0
+            && item
+            && states.is_some_and(|a| a.iter().any(|s| s == "selected"))
+            && let Some(r) = n["ref_id"].as_str()
+        {
+            out.push((list, r));
+        }
+        for c in n["children"].as_array().into_iter().flatten() {
+            look(c, list, lists, out);
+        }
+    }
+    let mut all = vec![];
+    look(tree, 0, &mut 0, &mut all);
+    let several = |list: usize| all.iter().filter(|(l, _)| *l == list).count() > 1;
+    let own = all.iter().filter(|(list, _)| several(*list));
+    own.map(|(_, r)| (*r).to_owned()).collect()
+}
+
 /// How to find a control in a panel again, without its place on the screen.
 #[derive(Clone, Default)]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -524,6 +555,19 @@ mod tests {
     }
     fn t(s: &str) -> V {
         n("statictext", s)
+    }
+    #[test]
+    fn what_is_chosen_together_in_a_list() {
+        let on = |r: &str| json!({"role":"listitem","ref_id":r,"states":["selected"]});
+        let tree = json!({"role":"window","children":[
+        {"role":"tree","children":[{"role":"treeitem","ref_id":"@t","states":["selected"]}]},
+        {"role":"list","children":[on("@1"), {"role":"group","children":[on("@2")]},
+            {"role":"listitem","ref_id":"@3"}]}]});
+        let all = chosen_together(&tree);
+        assert_eq!(
+            all,
+            std::collections::HashSet::from(["@1".to_owned(), "@2".to_owned()])
+        );
     }
     #[test]
     fn a_table_goes_into_the_cells_from_one_on() {

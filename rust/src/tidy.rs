@@ -18,20 +18,32 @@ const AT_WORK: Duration = Duration::from_secs(120);
 #[derive(Default)]
 struct Hands {
     person: Option<Instant>,
-    ours: Option<(Instant, Instant)>,
+    /// What came last, which is known to be the person's or not.
+    seen: Option<Instant>,
+    /// When Zoop did something, the last few times. Without an end it is still doing it: several
+    /// agents can at the same moment.
+    ours: Vec<(Instant, Option<Instant>)>,
 }
 static HANDS: Mutex<Hands> = Mutex::new(Hands {
     person: None,
-    ours: None,
+    seen: None,
+    ours: vec![],
 });
 fn person_at(h: &mut Hands, last: Option<Instant>) -> Option<Instant> {
+    const SAME: Duration = Duration::from_millis(20);
     let own = |at: Instant| {
-        h.ours.is_some_and(|(from, to)| {
-            at + Duration::from_millis(20) >= from && at <= to + Duration::from_millis(250)
+        h.ours.iter().any(|(from, to)| {
+            at + SAME >= *from && to.is_none_or(|to| at <= to + Duration::from_millis(250))
         })
     };
-    if let Some(at) = last.filter(|at| !own(*at)) {
-        h.person = Some(at);
+    if let Some(at) = last
+        && h.seen.is_none_or(|seen| at > seen + SAME)
+    {
+        let own = own(at);
+        h.seen = last;
+        if !own {
+            h.person = last;
+        }
     }
     h.person
 }
@@ -46,12 +58,25 @@ pub struct Own(Instant);
 impl Own {
     pub fn new() -> Self {
         person();
-        Self(Instant::now())
+        let from = Instant::now();
+        let mut h = HANDS.lock().unwrap();
+        // What came before was looked at just now.
+        let old = |to: Instant| from.duration_since(to) > Duration::from_secs(5);
+        h.ours.retain(|(_, to)| !to.is_some_and(old));
+        h.ours.push((from, None));
+        Self(from)
     }
 }
 impl Drop for Own {
     fn drop(&mut self) {
-        HANDS.lock().unwrap().ours = Some((self.0, Instant::now()));
+        let mut h = HANDS.lock().unwrap();
+        if let Some(own) = h
+            .ours
+            .iter_mut()
+            .find(|(f, to)| *f == self.0 && to.is_none())
+        {
+            own.1 = Some(Instant::now());
+        }
     }
 }
 /// Somebody is using this computer: with their hands, or watching something that fills the screen.
@@ -85,6 +110,13 @@ struct Opened {
     what: What,
 }
 static JOURNAL: LazyLock<Mutex<HashMap<String, Vec<Opened>>>> = LazyLock::new(Default::default);
+/// Which agent started which app, by its process. Not one that a link or a button opened.
+static STARTED: LazyLock<Mutex<HashMap<u32, String>>> = LazyLock::new(Default::default);
+/// Windows an agent left open for the person. They are not to be closed by any other agent either.
+static GIVEN: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
+fn give(ids: impl IntoIterator<Item = String>) {
+    GIVEN.lock().unwrap().extend(ids);
+}
 
 /// By agent, windows of other apps that came up during one of its steps. A reminder, a call or a
 /// script of the user can do that too, so they are named at the end and never closed.
@@ -621,6 +653,7 @@ impl Engine {
         let who = string(&r["for"]);
         if r["show"] == true {
             // It is the user's now.
+            give(wins.iter().map(|w| string(&w["windowId"]).to_owned()));
             let mut all = JOURNAL.lock().unwrap();
             if let Some(mine) = all.get_mut(who) {
                 mine.retain(|o| wins.iter().all(|w| pid_of(w) != o.pid));
@@ -646,6 +679,9 @@ impl Engine {
         let age = native::app_age(pid);
         if age.is_some_and(|a| a < since.elapsed() + Duration::from_secs(1)) {
             journal(who, name, pid, What::App(ids()));
+            let mut started = STARTED.lock().unwrap();
+            started.retain(|p, _| native::app_runs(*p));
+            started.insert(pid, who.to_owned());
         }
         // More than one is what the user had open in it the last time.
         if let [one] = ids().as_slice()
@@ -659,6 +695,7 @@ impl Engine {
         let id = string(&r["windowId"]);
         if r["show"] == true {
             // The user wants to have it. It is theirs from now on.
+            give([id.to_owned()]);
             if let Some(t) = TABS.lock().unwrap().get_mut(id) {
                 t.links.clear();
             }
@@ -755,15 +792,17 @@ impl Engine {
             .rev()
             .partition(|o| matches!(o.what, What::App(_)));
         // In an app it started while nobody used the computer, every window came from its steps.
-        for o in &apps {
+        for o in apps.iter().filter(|_| keep.is_empty()) {
             let What::App(first) = &o.what else { continue };
+            let own = STARTED.lock().unwrap().get(&o.pid) == Some(&who);
             let alone = native::app_age(o.pid).is_some_and(|a| person().is_none_or(|p| p > a));
-            if !alone || app_of_another(&who, o.pid.into()) {
+            if !own || !alone || app_of_another(&who, o.pid.into()) {
                 continue;
             }
             for w in wins.iter().filter(|w| pid_of(w) == o.pid) {
                 let id = string(&w["windowId"]);
-                let known = first.iter().any(|f| f == id)
+                let known = GIVEN.lock().unwrap().contains(id)
+                    || first.iter().any(|f| f == id)
                     || things
                         .iter()
                         .any(|t| matches!(&t.what, What::Window(i) | What::Tab(i, _) if i == id));
@@ -943,6 +982,11 @@ impl Engine {
                 }
             }
         }
+        give(stay.iter().cloned());
+        GIVEN
+            .lock()
+            .unwrap()
+            .retain(|id| wins.iter().any(|w| w["windowId"] == id.as_str()));
         if !rest.is_empty() {
             rest.reverse();
             JOURNAL.lock().unwrap().insert(who.clone(), rest);
@@ -1474,10 +1518,20 @@ mod tests {
         let ms = Duration::from_millis;
         let mut h = Hands::default();
         assert_eq!(person_at(&mut h, Some(now)), Some(now));
-        h.ours = Some((now + ms(1000), now + ms(1500)));
+        h.ours = vec![(now + ms(1000), Some(now + ms(1500)))];
         // Zoop's own key came last. The person's was the one before.
         assert_eq!(person_at(&mut h, Some(now + ms(1300))), Some(now));
-        let theirs = now + ms(2500);
+        // It is still the last one after steps that used no key.
+        h.ours = vec![(now + ms(1800), Some(now + ms(1900)))];
+        assert_eq!(person_at(&mut h, Some(now + ms(1301))), Some(now));
+        // And while another agent is still at it.
+        h.ours = vec![
+            (now + ms(2000), None),
+            (now + ms(2100), Some(now + ms(2110))),
+        ];
+        assert_eq!(person_at(&mut h, Some(now + ms(2450))), Some(now));
+        h.ours[0].1 = Some(now + ms(2460));
+        let theirs = now + ms(3000);
         assert_eq!(person_at(&mut h, Some(theirs)), Some(theirs));
     }
     #[test]

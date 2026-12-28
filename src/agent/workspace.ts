@@ -322,6 +322,9 @@ export class AgentWorkspace {
           if(agent)parsed.for=agent;
           else delete parsed.for;
         }
+        // On this computer: two agents in one app at the same moment, and a window comes up.
+        const acts=['click','rightClick','drag','control','press','point','setValue'];
+        if(agent&&acts.includes(parsed.op))Object.assign(parsed,{for:agent});
         if(parsed.op==='tidy'&&parsed.action==='close'){
           parsed.skip=this.team.others(agent);
           parsed.shared=this.team.shared(agent);

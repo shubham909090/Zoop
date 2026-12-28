@@ -538,6 +538,8 @@ pub async fn host(app: &App, r: &V, epoch: u64, engine: &engine::Engine) -> Resu
         } else if !text.is_empty() {
             cmd.arg("1");
         }
+        let carries = matches!(string(&r["gesture"]), "drag" | "drop");
+        let held = (action == "gesture" && carries).then_some(from);
         // The pointer is the person's. It goes where the click is, and back. The picture was
         // compared after the wait above. When they did something since, it may be another place.
         ensure!(
@@ -547,7 +549,7 @@ pub async fn host(app: &App, r: &V, epoch: u64, engine: &engine::Engine) -> Resu
         let id = string(&win["windowId"]);
         engine.tabs_before(id).await?;
         let result = engine
-            .with_pointer(cmd, text, from, r["gesture"] != "hover")
+            .with_pointer(cmd, text, held, r["gesture"] != "hover")
             .await?;
         ensure!(
             result["exitCode"] == 0,

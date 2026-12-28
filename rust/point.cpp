@@ -172,6 +172,8 @@ int wmain(int argc, wchar_t** argv) {
     if(count==4){
         // As fast as a hand: some lists take two clicks at one moment for one.
         for(UINT i=0;i<count;i++){
+            // The first click can open something there, and the person can move the pointer.
+            if(i==2&&!unchanged()) return 0;
             if(SendInput(1,&clicks[i],sizeof(INPUT))!=1) return 7;
             Sleep(i%2?70:25);
         }

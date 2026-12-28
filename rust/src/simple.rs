@@ -644,6 +644,11 @@ fn one_line(role: &str) -> bool {
         "button" | "menubutton" | "menuitem" | "tab" | "option" | "link" | "treeitem"
     ) || ticks(role)
 }
+/// The first row is the second one, or has more after it. "Item 10" is not "Item 1".
+fn grown(now: &str, was: &str) -> bool {
+    now.strip_prefix(was)
+        .is_some_and(|more| more.is_empty() || more.starts_with(" · "))
+}
 /// "#12" as a name would read as a number of ours.
 fn number_name(name: &str) -> bool {
     name.strip_prefix('#')
@@ -699,11 +704,12 @@ fn is_field(role: &str) -> bool {
 }
 /// The sheet in front of everything else in a window, with what is in it. A sheet can hang on
 /// another one: the last with anything to use in it is the top one.
-fn top_sheet(all: &[V]) -> Option<(String, Vec<V>)> {
+fn top_sheet(all: &[V], dialogs: bool) -> Option<(String, Vec<V>)> {
     all.iter().enumerate().rev().find_map(|(i, c)| {
         let inside = c["inside"].as_u64().unwrap_or(0) as usize;
         let own = all.get(i + 1..i + 1 + inside)?;
-        (c["role"] == "sheet" && own.iter().any(|n| n["ref"].is_string())).then(|| {
+        let on_top = c["role"] == "sheet" || dialogs && c["role"] == "dialog";
+        (on_top && own.iter().any(|n| n["ref"].is_string())).then(|| {
             let name = short(string(&c["name"]), 60);
             let name = if name.is_empty() {
                 "A panel".to_owned()
@@ -1380,6 +1386,8 @@ impl Simple {
         let empty = out.ends_with(NOTHING);
         // A word here and there is on every window: an icon, a clock, a badge.
         let much = new >= 5 && new * 10 >= all * 3 || empty && new > 0;
+        // What is behind a panel can be seen there too, and waits.
+        let much = much && (empty || !self.typing.panel);
         if !much {
             self.pictures.often.remove(id);
             return out;
@@ -1462,6 +1470,10 @@ impl Simple {
     }
     /// Something that can be seen in a window and is not in its list.
     async fn words_named(&mut self, window: &str, name: &str) -> Result<Option<Control>> {
+        // What is behind a panel can be seen there too, and waits.
+        if self.typing.panel && self.controls.iter().any(|c| c.window == window) {
+            return Ok(None);
+        }
         let Some(seen) = self.picture_now(window).await else {
             return Ok(None);
         };
@@ -1554,12 +1566,17 @@ impl Simple {
         // or what is behind it reads as if it could be used.
         let mut panel = false;
         let mut filing = MAC && matches!(title, "Open" | "Save");
-        if let Some((name, on_top)) = top_sheet(&all) {
+        // Safari takes the page away while a question of it is open.
+        let asks = MAC
+            && crate::validation::browser(string(&v["app"]))
+            && all.iter().all(|c| c["role"] != "webarea");
+        if let Some((name, on_top)) = top_sheet(&all, asks) {
             panel = true;
             out += &format!(
                 "{name} is open on top. The rest of this window waits behind it until it is closed.\n"
             );
             all = on_top;
+            messages(&mut all);
             filing = MAC && matches!(name.as_str(), "The panel \"save\"" | "The panel \"open\"");
         }
         if filing {
@@ -1658,9 +1675,22 @@ impl Simple {
         }
         labels(&mut all);
         one_cursor(&mut all);
+        for c in &mut all {
+            // An app's button that is not pressed.
+            if c["role"] == "button" && c["value"] == "0" {
+                c["value"] = V::Null;
+            }
+        }
         let mut skip = tidy_rows(&mut all);
         // The browser draws that open list itself: the same options once more, outside of the page.
         let page_ends = page_at.map(|p| p + all[p]["inside"].as_u64().unwrap_or(0) as usize);
+        // Safari keeps the options of a dropdown there when it is closed again.
+        if let (Some(end), true) = (page_ends, MAC) {
+            skip.extend(
+                (end + 1..all.len())
+                    .filter(|i| all[*i]["role"] == "menuitem" && is(&all[*i], "offscreen")),
+            );
+        }
         if let (Some(end), false) = (page_ends, options.is_empty()) {
             skip.extend((end + 1..all.len()).filter(|i| {
                 all[*i]["role"] == "menuitem" && options.contains(string(&all[*i]["name"]))
@@ -1810,7 +1840,7 @@ impl Simple {
             parted
                 && !of_page(i)
                 && !(i < page_at && top(&i))
-                && all[i]["role"] != "tab"
+                && !matches!(string(&all[i]["role"]), "tab" | "menuitem")
                 && (within(i, page_at) || !(0..i).any(|o| asks(o) && within(o, i)))
         };
         // A file in a list has its date and size in text boxes that take no text.
@@ -2099,6 +2129,9 @@ impl Simple {
                 .filter_map(V::as_str)
                 .collect();
             // Say "off" too: a missing word tells a small model nothing.
+            if role == "disclosure" && matches!(&*value, "0" | "1") {
+                line = if value == "1" { " open" } else { " closed" }.into();
+            }
             if ticks(role) {
                 line += if states.contains(&"mixed") || states.contains(&"indeterminate") {
                     " partly on"
@@ -2345,7 +2378,10 @@ impl Simple {
                     && !self.known.contains_key(string(&w["windowId"]))
             };
             // The next window can come a moment after this one went, and a new document later.
-            let begun = self.full.0 == id && self.full.1.contains(TEMPLATES);
+            let begun = self.full.0 == id
+                && (self.full.1.contains(TEMPLATES)
+                    || self.full.1.starts_with(&format!("Window {id}: Open ("))
+                        && !names_it(done, "Cancel"));
             for _ in 0..if begun { 8 } else { 1 } {
                 if open || app.is_empty() || wins.iter().any(|w| fresh(&w) && w["app"] == app) {
                     break;
@@ -2353,10 +2389,12 @@ impl Simple {
                 tokio::time::sleep(Duration::from_millis(400)).await;
                 wins = self.windows().await?;
             }
-            // The user may open things too: follow only a window of the app being used.
+            // The user may open things too: follow only a window of the app being used. When another
+            // agent did something in it at the same moment, it can be from that.
+            let own = |w: &&V| w["ofTwo"] != true || names_it(done, string(&w["title"]));
             let new = wins
                 .iter()
-                .find(|w| fresh(w) && !app.is_empty() && w["app"] == app);
+                .find(|w| fresh(w) && !app.is_empty() && w["app"] == app && own(w));
             // One in an app that another agent works in is of that one.
             let beside = wins.iter().find(|w| fresh(w) && w["ofAgent"] != true);
             let other = match beside {
@@ -2415,6 +2453,7 @@ impl Simple {
                     of_it(w)
                         && w["byUser"] != true
                         && w["byAgent"] != true
+                        && w["ofTwo"] != true
                         && !self.known.contains_key(string(&w["windowId"]))
                 };
                 let Some(w) = wins.iter().find(real) else {
@@ -2520,8 +2559,12 @@ impl Simple {
         if let Some(c) = drawn.map_err(|e| anyhow::anyhow!("{e}\n{now}"))? {
             ensure!(
                 kind == Kind::Any,
-                "\"{}\" can be seen in this window but is no text box or dropdown Zoop can name. Click it first. Then type_text without a control types there, and press_key works too.\n{now}",
-                short(&name, 60)
+                "\"{}\" can be seen in this window but is no text box or dropdown Zoop can name.{}\n{now}",
+                short(&name, 60),
+                match self.of_kind(&window, kind) {
+                    none if none.is_empty() => " Click it first. Then type_text without a control types there, and press_key works too.".to_owned(),
+                    own => format!(" {own}"),
+                }
             );
             return Ok(c);
         }
@@ -2558,6 +2601,7 @@ impl Simple {
             }
         }
         if near.is_empty()
+            && kind == Kind::Any
             && let Some((_, seen)) = self.pictures.last.get(&window)
         {
             let longer = words::parts(seen, &name);
@@ -2568,7 +2612,10 @@ impl Simple {
                 .collect();
             near.dedup();
         }
-        let near = if near.is_empty() {
+        let own = self.of_kind(&window, kind);
+        let near = if near.is_empty() && !own.is_empty() {
+            own
+        } else if near.is_empty() {
             "Use a name from this list:".to_owned()
         } else {
             format!("Did you mean {}?", near.join(" or "))
@@ -2577,6 +2624,20 @@ impl Simple {
             "There is nothing named {} here now, so nothing was done. {near}\n{now}",
             short(&name, 80)
         )
+    }
+    /// What there is of the kind that was asked for, when it is not much.
+    fn of_kind(&self, window: &str, kind: Kind) -> String {
+        let own = |c: &&Control| c.window == window && kind.fits(&c.role) && !ticks(&c.role);
+        let own: Vec<String> = self
+            .controls
+            .iter()
+            .filter(own)
+            .map(|c| format!("{} {}{}", kind_of(&c.role), c.called(), c.state))
+            .collect();
+        match own.len() {
+            1..=5 if kind != Kind::Any => format!("There is: {}.", own.join(", ")),
+            _ => String::new(),
+        }
     }
     /// Where to start when there is nothing to type into yet.
     fn openers(&self, window: &str) -> String {
@@ -2641,12 +2702,22 @@ impl Simple {
                 let in_it = |c: &&Control| c.row.split('·').any(|part| loose(part) == row);
                 all = pick(&name).into_iter().filter(in_it).collect();
             }
+            // "The dropdown", where there is only one.
+            let word = said.trim_start_matches("the ");
+            let mut own = here().filter(|c| kind_of(&c.role) == word);
+            if all.is_empty()
+                && self.typing.whole
+                && self.typing.window == window
+                && let (Some(one), None) = (own.next(), own.next())
+            {
+                all = vec![one];
+            }
         }
         // "Search" is often a text box and the button next to it: typing means the box.
         let fits = |c: &&Control| kind.fits(&c.role);
         let mut fit: Vec<&Control> = all.iter().copied().filter(fits).collect();
-        // So can a box in a layout that has the very name.
-        if fit.is_empty() && kind == Kind::Field {
+        // So can a box in a layout that has the very name, or the first option of a dropdown.
+        if fit.is_empty() {
             fit = pick(&said).into_iter().filter(fits).collect();
         }
         let best = if fit.is_empty() { all } else { fit };
@@ -2743,7 +2814,11 @@ impl Simple {
                     450
                 };
                 let done = if double { "Double-clicked" } else { "Clicked" };
-                self.after(&format!("{done} {}.", c.called()), wait).await?
+                let mut done = format!("{done} {}.", c.called());
+                if kind_of(&c.role) == "dropdown" && c.role != TYPED && !right {
+                    done += " To choose from it, call select_option with one of its options.";
+                }
+                self.after(&done, wait).await?
             }
             "type_text" => self.type_text(args).await?,
             "drag" => {
@@ -3103,11 +3178,18 @@ impl Simple {
             " For a page call open_website with its address: it opens in a window of its own.";
         if own.is_none()
             && let Some(w) = open.first()
-            && validation::browser(string(&w["app"]))
         {
+            let app = string(&w["app"]);
+            if validation::browser(app) {
+                return Ok(format!(
+                    "{app} is open, and another agent works in its windows.{page}"
+                ));
+            }
+            let new = if MAC { "cmd+n" } else { "ctrl+n" };
+            let theirs: Vec<_> = open.iter().map(|w| window_line(w)).collect();
             return Ok(format!(
-                "{} is open, and another agent works in its windows.{page}",
-                string(&w["app"])
+                "{app} is open, and another agent works in its windows. For one of your own press {new} in one of these with press_key, and go on in the new window. Change nothing in theirs.\n{}",
+                theirs.join("\n")
             ));
         }
         // Already open: use it where it is, without bringing it in front of the user.
@@ -3360,6 +3442,10 @@ impl Simple {
         }
         let t = &self.typing;
         let ready = self.cursor.as_ref() == Some(&window) || t.focused;
+        // It goes on in the box that was written to, and the cursor can be in another one.
+        if self.boxed.as_ref().is_some_and(|b| b.window == window) {
+            return Ok(None);
+        }
         // The empty box with the cursor takes several lines whole. Else they are typed.
         if lines && ready {
             let at = |c: &&Control| {
@@ -3551,6 +3637,30 @@ impl Simple {
         Ok(own.inner.as_ref().unwrap_or(&own.reference).clone())
     }
     /// Types a table into a sheet, or several lines into a box, where nothing takes them whole.
+    /// Several lines or cells where the cursor is, or on in the box with this ref.
+    async fn type_more(
+        &mut self,
+        window: &str,
+        at: Option<String>,
+        text: &str,
+        sheet: bool,
+    ) -> Result<String> {
+        let how = if sheet { "cells" } else { "lines" };
+        let mut press = json!({"op":"press","windowId":window,"block":text,"as":how});
+        if let Some(at) = at {
+            press["into"] = json!(at);
+        }
+        self.boxed = None;
+        self.on(window);
+        self.engine(press).await?;
+        self.typed_block(window, text, how).await
+    }
+    async fn typed_block(&mut self, window: &str, text: &str, how: &str) -> Result<String> {
+        self.cursor = Some(window.to_owned());
+        let parts = text.split(['\n', '\t']).count();
+        let done = format!("Typed {parts} {how}, one after the other.");
+        self.after(&done, 400).await
+    }
     async fn type_block(
         &mut self,
         window: &str,
@@ -3558,23 +3668,19 @@ impl Simple {
         text: &str,
         sheet: bool,
     ) -> Result<String> {
+        let Some(c) = into else {
+            return self.type_more(window, None, text, sheet).await;
+        };
         let how = if sheet { "cells" } else { "lines" };
         let mut press = json!({"op":"press","windowId":window,"block":text,"as":how});
+        // Replaces what is in the box, as everywhere.
+        if !sheet {
+            press["over"] = json!(true);
+        }
         self.boxed = None;
         self.on(window);
-        if let Some(c) = into {
-            // Replaces what is in the box, as everywhere.
-            if !sheet {
-                press["over"] = json!(true);
-            }
-            self.enter_box(c, press).await?;
-        } else {
-            self.engine(press).await?;
-        }
-        self.cursor = Some(window.to_owned());
-        let parts = text.split(['\n', '\t']).count();
-        let done = format!("Typed {parts} {how}, one after the other.");
-        self.after(&done, 400).await
+        self.enter_box(c, press).await?;
+        self.typed_block(window, text, how).await
     }
     /// Where a text box is among those of its window, to find it again after the next look.
     fn place_of(&self, c: &Control) -> Boxed {
@@ -3612,7 +3718,7 @@ impl Simple {
         let row = |c: &&&&Control| {
             !was.row.is_empty()
                 && !c.row.is_empty()
-                && (c.row.starts_with(&was.row) || was.row.starts_with(&c.row))
+                && (grown(&c.row, &was.row) || grown(&was.row, &c.row))
         };
         let rows: Vec<_> = named.iter().filter(row).collect();
         let c = match (named.as_slice(), rows.as_slice()) {
@@ -3808,13 +3914,19 @@ impl Simple {
                 self.openers(&window)
             );
             ensure!(ready || t.fields == 0, "{}", self.which_box(&window));
+            let again = self.box_again(&window);
+            ensure!(
+                again.is_some() || self.boxed.as_ref().is_none_or(|b| b.window != window),
+                "{}",
+                self.which_box(&window)
+            );
             if whole.contains(['\n', '\t']) {
                 let sheet = whole.contains('\t');
                 ensure!(!sheet || !form, ONE_BOX);
-                return self.type_block(&window, None, &whole, sheet).await;
+                return self.type_more(&window, again, &whole, sheet).await;
             }
             let mut press = json!({"op":"press","windowId":window,"text":text});
-            if let Some(at) = self.box_again(&window) {
+            if let Some(at) = again {
                 press["into"] = json!(at);
             }
             self.engine(press).await?;
@@ -4077,6 +4189,36 @@ fn in_picture(seen: &V, window: &str, name: &str) -> Result<Option<Control>> {
     }))
 }
 /// "Format:" and the dropdown right after it: on a Mac the text is often its only name.
+/// A panel can have its message in a text box that takes no text. The box for the answer is the
+/// one without a name then, and the message says what goes into it.
+fn messages(all: &mut [V]) {
+    let is = |c: &V, s: &str| {
+        let states = c["states"].as_array();
+        states.is_some_and(|a| a.iter().any(|x| x == s))
+    };
+    let nameless = |c: &V| {
+        matches!(string(&c["role"]), "textfield" | "textarea")
+            && ["name", "description"]
+                .iter()
+                .all(|k| string(&c[*k]).trim().is_empty())
+    };
+    let mut said = None;
+    for c in all.iter_mut() {
+        if nameless(c) && is(c, "readonly") && !string(&c["value"]).trim().is_empty() {
+            c["role"] = json!("statictext");
+            c["ref"] = V::Null;
+            c["name"] = c["value"].clone();
+            said = said.or(c["value"].as_str().map(str::to_owned));
+        }
+    }
+    let mut boxes = all
+        .iter_mut()
+        .filter(|c| nameless(c) && c["ref"].is_string());
+    if let (Some(one), None, Some(said)) = (boxes.next(), boxes.next(), said) {
+        let short = said.chars().count() <= 60 && !said.contains('\n');
+        one["name"] = json!(if short { &said } else { "answer" });
+    }
+}
 fn labels(all: &mut [V]) {
     for i in 1..all.len() {
         let (before, on) = all.split_at_mut(i);
@@ -4173,6 +4315,9 @@ fn point(c: &Control, at: &Spot) -> V {
     }
     if c.told {
         to["texts"] = json!(true);
+    }
+    if words::is_part(&c.label, at) {
+        to["part"] = json!(true);
     }
     to
 }
@@ -4649,6 +4794,45 @@ mod tests {
         s.call("type_text", &json!({"control":"Search","text":"a"}))
             .await;
         assert_eq!(refs(), ["@a:2", "@a:2", "@a:2", "@a:3"]);
+    }
+    #[tokio::test]
+    async fn the_only_dropdown_and_the_box_of_a_question() {
+        let (mut s, _, _, log) = scene(json!([
+            {"role":"combobox","ref":"@a:1","value":"Please select","states":["collapsed","readonly"]},
+            {"role":"menuitem","name":"Please select","ref":"@a:2"},
+            {"role":"button","name":"Send","ref":"@a:3","value":"0"}]));
+        let (text, ..) = s.call("read_window", &json!({})).await;
+        assert!(
+            text.contains("button \"Send\"\n") || text.ends_with("button \"Send\""),
+            "{text}"
+        );
+        for name in ["dropdown", "the dropdown", "Please select"] {
+            let call = json!({"control":name,"option":"Second"});
+            let (text, _, failed) = s.call("select_option", &call).await;
+            assert!(!failed, "{name}: {text}");
+            assert_eq!(log.lock().unwrap().last().unwrap()["ref"], "@a:1");
+        }
+        let (text, ..) = s
+            .call("select_option", &json!({"control":"Color","option":"Red"}))
+            .await;
+        assert!(text.contains("There is: dropdown "), "{text}");
+        // The message of a question can be in a text box too, which takes no text.
+        let mut all = vec![
+            json!({"role":"textfield","ref":"@a:1","value":"Your name?","states":["readonly"]}),
+            json!({"role":"button","ref":"@a:2","name":"OK"}),
+            json!({"role":"textfield","ref":"@a:3","value":"Old name"}),
+        ];
+        messages(&mut all);
+        assert_eq!(
+            (&all[0]["role"], &all[0]["ref"]),
+            (&json!("statictext"), &V::Null)
+        );
+        assert_eq!(all[2]["name"], "Your name?");
+    }
+    #[test]
+    fn a_row_that_grew_is_the_same_one() {
+        assert!(grown("Item 1 · Edited", "Item 1") && grown("Item 1", "Item 1"));
+        assert!(!grown("Item 10", "Item 1") && !grown("Edited · Item 1", "Item 1"));
     }
     #[tokio::test]
     async fn a_row_goes_by_one_whole_part_of_it() {
