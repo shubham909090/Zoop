@@ -1,0 +1,72 @@
+name: Real apps
+# Installs the released app on GitHub's throwaway Windows computers and does small jobs in real apps
+# (Edge, Notepad, Calculator, Settings, File Explorer) through `mcp local`, without a model.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release to install
+        required: true
+        default: zoop-v0.8.0
+      ref:
+        description: Branch or commit with rust/qa-real-apps.mjs
+        required: true
+        default: zoop/rust-release-candidate
+permissions:
+  contents: read
+jobs:
+  windows:
+    if: github.ref == 'refs/heads/main'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - name: Install
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          gh release download $env:TAG -R $env:GITHUB_REPOSITORY -p Zoop-Setup-x64.exe -D setup
+          Start-Process setup/Zoop-Setup-x64.exe -ArgumentList /S -Wait
+          $app = "$env:LOCALAPPDATA\Programs\Zoop"
+          Get-ChildItem $app -Recurse -File | Select-Object -ExpandProperty FullName
+          # This computer's owner is the test: the choice the app saves for "Always allow".
+          & "$app\zoop.exe" --version
+          Start-Process "$app\zoop.exe" -ArgumentList --background
+          Start-Sleep 8
+          Get-Process | Where-Object MainWindowTitle | Format-Table Id, ProcessName, MainWindowTitle -AutoSize
+          Get-ChildItem "$env:APPDATA\Zoop Lab"
+          Get-Process zoop | Stop-Process -Force
+          Start-Sleep 1
+          $p = "$env:APPDATA\Zoop Lab\preferences.json"
+          if (Test-Path $p) { Get-Content $p }
+          Set-Content -LiteralPath $p -Value '{"sounds":true,"remember":true,"localTrust":true}' -NoNewline
+          Start-Process "$app\zoop.exe" -ArgumentList --background
+          Start-Sleep 6
+          & "$app\cli\zoop.exe" local start
+      - name: Real apps
+        shell: pwsh
+        run: node rust/qa-real-apps.mjs "$env:LOCALAPPDATA\Programs\Zoop\cli\zoop.exe" --disposable
+      - name: What the screen looks like
+        if: always()
+        shell: powershell
+        run: |
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $b = [System.Windows.Forms.SystemInformation]::VirtualScreen
+          $i = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+          [System.Drawing.Graphics]::FromImage($i).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+          $i.Save("$pwd\screen.png")
+          Get-Process zoop -ErrorAction SilentlyContinue | Format-Table Id, @{n='MB';e={[int]($_.WorkingSet64/1MB)}}, @{n='PrivateMB';e={[int]($_.PrivateMemorySize64/1MB)}}, CPU
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: screen-${{ matrix.os }}
+          path: screen.png
