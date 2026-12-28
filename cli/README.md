@@ -24,17 +24,17 @@ It answers with a name, like `click "Submit"`. Zoop finds that button, clicks it
 **LM Studio, Cline, Goose, Jan, Cursor, Claude Desktop and other MCP apps**
 
 ```json
-{ "mcpServers": { "zoop": { "command": "npx", "args": ["-y", "@zoophq/cli", "mcp", "local"] } } }
+{ "mcpServers": { "zoop": { "command": "npx", "args": ["-y", "https://github.com/shubham909090/Zoop/releases/latest/download/zoop-cli.tgz", "mcp", "local"] } } }
 ```
 
-One click: [LM Studio](https://lmstudio.ai/install-mcp?name=zoop&config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsIkB6b29waHEvY2xpIiwibWNwIiwibG9jYWwiXX0%3D) · [Cursor](https://cursor.com/en/install-mcp?name=Zoop&config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsIkB6b29waHEvY2xpIiwibWNwIiwibG9jYWwiXX0%3D) · [VS Code](https://insiders.vscode.dev/redirect/mcp/install?name=zoop&config=%7B%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22%40zoophq%2Fcli%22%2C%22mcp%22%2C%22local%22%5D%7D) · [Goose](https://block.github.io/goose/extension?cmd=npx&arg=-y&arg=%40zoophq%2Fcli&arg=mcp&arg=local&id=zoop&name=Zoop&description=Use%20the%20apps%20on%20this%20computer)
+One click on a Mac, once the app is installed: [LM Studio](https://lmstudio.ai/install-mcp?name=zoop&config=eyJjb21tYW5kIjoiL0FwcGxpY2F0aW9ucy9ab29wLmFwcC9Db250ZW50cy9NYWNPUy96b29wLWNsaSIsImFyZ3MiOlsibWNwIiwibG9jYWwiXX0%3D) · [Cursor](https://cursor.com/en/install-mcp?name=Zoop&config=eyJjb21tYW5kIjoiL0FwcGxpY2F0aW9ucy9ab29wLmFwcC9Db250ZW50cy9NYWNPUy96b29wLWNsaSIsImFyZ3MiOlsibWNwIiwibG9jYWwiXX0%3D) · [VS Code](https://insiders.vscode.dev/redirect/mcp/install?name=zoop&config=%7B%22command%22%3A%22%2FApplications%2FZoop.app%2FContents%2FMacOS%2Fzoop-cli%22%2C%22args%22%3A%5B%22mcp%22%2C%22local%22%5D%7D) · [Goose](https://block.github.io/goose/extension?cmd=%2FApplications%2FZoop.app%2FContents%2FMacOS%2Fzoop-cli&arg=mcp&arg=local&id=zoop&name=Zoop&description=Use%20the%20apps%20on%20this%20computer)
 
 Add `"--vision"` at the end if your model can see pictures. Without Node, use the copy inside the app: `/Applications/Zoop.app/Contents/MacOS/zoop-cli` on Mac or `%LOCALAPPDATA%\Programs\Zoop\cli\zoop.exe` on Windows, with `mcp local`.
 
 **Claude Code and Codex**
 
 ```sh
-npm i -g @zoophq/cli          # Node 22+
+npm i -g https://github.com/shubham909090/Zoop/releases/latest/download/zoop-cli.tgz   # Node 22+
 zoop skill install claude     # or: codex
 ```
 

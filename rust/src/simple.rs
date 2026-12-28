@@ -247,8 +247,6 @@ impl Control {
 struct Typing {
     window: String,
     fields: usize,
-    /// The only text box, when it is empty.
-    only: Option<String>,
     focused: bool,
     page: bool,
     /// Nothing was left out, so what is not listed is not there.
@@ -765,9 +763,6 @@ impl Simple {
                 continue;
             }
             typing.fields += 1;
-            typing.only =
-                (typing.fields == 1 && string(&c["value"]).is_empty() && !has("disabled"))
-                    .then(|| string(&c["ref"]).to_owned());
         }
         let mut said = String::new();
         for c in address.chain(all[page_at..].iter()).chain(bar) {
@@ -983,6 +978,11 @@ impl Simple {
     }
     /// After an action: follow a window it opened, notice one it closed, show the result.
     async fn after(&mut self, done: &str, settle: u64) -> Result<String> {
+        let app = self.app.clone();
+        self.after_in(done, settle, &app).await
+    }
+    /// The same, following only new windows of `app`: none when it is empty.
+    async fn after_in(&mut self, done: &str, settle: u64, app: &str) -> Result<String> {
         self.frame = None;
         tokio::time::sleep(Duration::from_millis(settle)).await;
         let shown = async {
@@ -995,7 +995,7 @@ impl Simple {
             // The user may open things too: follow only a window of the app being used.
             let new = wins
                 .iter()
-                .find(|w| fresh(w) && !self.app.is_empty() && w["app"] == self.app);
+                .find(|w| fresh(w) && !app.is_empty() && w["app"] == app);
             let other = match wins.iter().find(fresh) {
                 Some(w) if new.is_none() => format!(" Another window opened: {}.", window_line(w)),
                 _ => String::new(),
@@ -1034,18 +1034,7 @@ impl Simple {
             !name.is_empty(),
             "Say which control: its name as shown, e.g. Save."
         );
-        let mut window = self.target(&window_of(args)).await?;
-        // A number is given once, so it says its own window too.
-        let number = loose(&name);
-        if window_of(args).is_empty()
-            && number_name(&number)
-            && let Some(c) = self
-                .controls
-                .iter()
-                .find(|c| c.number.is_some_and(|n| number == format!("#{n}")))
-        {
-            window = c.window.clone();
-        }
+        let window = self.target(&window_of(args)).await?;
         self.on(&window);
         let found = self.named(&window, &name, kind);
         if let [one] = found.as_slice() {
@@ -1149,6 +1138,20 @@ impl Simple {
                 names.join(", ")
             )
         }
+    }
+    /// The cursor is in none of the text boxes, so which one is for the model to say.
+    fn which_box(&self, window: &str) -> String {
+        let boxes: Vec<String> = self
+            .controls
+            .iter()
+            .filter(|c| c.window == window && is_field(&c.role))
+            .take(8)
+            .map(Control::called)
+            .collect();
+        format!(
+            "Nothing was typed: say which text box. Call type_text again with control set to {}.",
+            boxes.join(" or ")
+        )
     }
     /// The controls whose whole label this is: `Save`, `button "Save"`, `Save button`, `#12`,
     /// `"Delete" in row "Pay rent"`. Anything else is nothing, so it cannot be a wrong one.
@@ -1257,13 +1260,14 @@ impl Simple {
                 );
                 self.engine(json!({"op":"press","windowId":id,"key":key}))
                     .await?;
+                // Where the cursor went after this, only the window itself can say.
                 if key == "tab" {
                     self.cursor = Some(id);
+                } else if key == "escape" || key.contains('+') {
+                    self.cursor = None;
                 }
                 let wait = if key == "return" { 1200 } else { 450 };
                 let shown = self.after(&format!("Pressed {key}."), wait).await?;
-                // A shortcut may have moved the cursor: the empty box is no longer a safe guess.
-                self.typing.only = None;
                 if key.contains('+') {
                     shown.replacen(SAME, CALM, 1)
                 } else {
@@ -1442,7 +1446,10 @@ impl Simple {
                     continue;
                 };
                 let all = v["controls"].as_array().cloned().unwrap_or_default();
-                let at = all[..page_at(&all).unwrap_or(0)]
+                // Here it is a browser, so a document is a page even with nothing to click.
+                let page =
+                    page_at(&all).or_else(|| all.iter().position(|c| c["role"] == "document"));
+                let at = all[..page.unwrap_or(0)]
                     .iter()
                     .filter(|c| is_field(string(&c["role"])))
                     .any(|c| {
@@ -1455,7 +1462,8 @@ impl Simple {
             }
             if let [one] = there.as_slice() {
                 self.expect(one).await?;
-                return self.after(&format!("Opened {url}."), 900).await;
+                // This window is the one, whatever else the browser opens now.
+                return self.after_in(&format!("Opened {url}."), 900, "").await;
             }
             tokio::time::sleep(Duration::from_millis(700)).await;
             maybe = self.windows().await?;
@@ -1595,26 +1603,13 @@ impl Simple {
                 "{NO_TEXT_BOX} {}",
                 self.openers(&window)
             );
+            ensure!(ready || t.fields == 0, "{}", self.which_box(&window));
             ensure!(
-                ready || t.fields < 2,
-                "This window has {} text boxes, so nothing was typed. Call type_text again with control set to the name of the right one.",
-                t.fields
+                !text.contains('\n'),
+                "To type several lines, give the name of the text box as control."
             );
-            ensure!(
-                ready || t.fields == 0 || t.only.is_some(),
-                "It is not clear where the cursor is, so nothing was typed. Call type_text again with control set to the name of the text box."
-            );
-            if let Some(only) = t.only.filter(|_| !ready) {
-                self.engine(json!({"op":"setValue","ref":only,"text":text}))
-                    .await?;
-            } else {
-                ensure!(
-                    !text.contains('\n'),
-                    "To type several lines, give the name of the text box as control."
-                );
-                self.engine(json!({"op":"press","windowId":window,"text":text}))
-                    .await?;
-            }
+            self.engine(json!({"op":"press","windowId":window,"text":text}))
+                .await?;
             self.on(&window);
             self.cursor = Some(window.clone());
             window
@@ -2010,9 +2005,16 @@ mod tests {
             "{text}"
         );
         assert!(string(&last()["ref"]).ends_with(":e6"));
-        // Typing without a name goes to the only empty text box.
+        // Typing without a name, with the cursor in no text box, asks which one. Twice too.
+        for _ in 0..2 {
+            let (text, _, failed) = s.call("type_text", &json!({"text":"Rome"})).await;
+            assert!(failed && text.contains("Nothing was typed"), "{text}");
+        }
         let (text, _, failed) = s
-            .call("type_text", &json!({"text":"Rome","enter":"true"}))
+            .call(
+                "type_text",
+                &json!({"control":"Title","text":"Rome","enter":"true"}),
+            )
             .await;
         assert!(!failed, "{text}");
         let log = log.lock().unwrap();
@@ -2214,7 +2216,7 @@ mod tests {
         assert_eq!(last(), Some(json!("@a:91")));
     }
     #[tokio::test]
-    async fn a_number_knows_its_window_and_the_cursor_too() {
+    async fn a_number_and_the_cursor_belong_to_one_window() {
         let (mut s, _, wins, log) = scene(json!([
             {"role":"button","name":"Go","ref":"@a:1"},
             {"role":"button","name":"Go","ref":"@a:2"},
@@ -2223,14 +2225,18 @@ mod tests {
             {"windowId":"w-2","app":"Mail","title":"M"}]);
         s.call("read_window", &json!({"window":"w-1"})).await;
         s.call("read_window", &json!({"window":"w-2"})).await;
-        let call = json!({"control":"#1","window":"w-2"});
-        assert!(s.call("click", &call).await.2);
-        assert!(!s.call("click", &json!({"control":"#1"})).await.2);
-        assert_eq!(s.window.as_deref(), Some("w-1"));
-        // After a shortcut nobody knows where the cursor is, so the empty box is no guess.
+        // The number is of the other window, and a call does not change windows by itself.
+        assert!(s.call("click", &json!({"control":"#1"})).await.2);
+        assert!(log.lock().unwrap().is_empty());
+        s.call("read_window", &json!({"window":"w-1"})).await;
+        s.call("click", &json!({"control":"Name"})).await;
+        s.call("type_text", &json!({"text":"a"})).await;
+        // After a shortcut nobody knows where the cursor is, however often it is tried.
         s.call("press_key", &json!({"key":"cmd+k"})).await;
         let sent = log.lock().unwrap().len();
-        assert!(s.call("type_text", &json!({"text":"x"})).await.2);
+        for _ in 0..2 {
+            assert!(s.call("type_text", &json!({"text":"x"})).await.2);
+        }
         assert_eq!(log.lock().unwrap().len(), sent);
     }
     #[test]

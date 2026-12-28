@@ -3,7 +3,6 @@
 //! row="Pay rent"`. The label says everything found in that part, so it cannot name another
 //! row by mistake. Where the layout gives a button no part of its own, there is no label.
 use crate::*;
-use std::collections::HashSet;
 
 const LONGEST: usize = 60;
 /// A part with more texts than this is a section, not a row.
@@ -100,100 +99,55 @@ pub fn label(tree: &V, controls: &mut [V], hidden: &dyn Fn(&V) -> bool) {
 type Labels = HashMap<usize, String>;
 
 /// Each twin sits in a part of the window of its own: a table row, a card, a list item. The
-/// smallest one with text in it is the row; it grows only while two rows read the same.
+/// smallest one with text in it is the row, and nothing outside it is ever said.
 fn by_part(all: &[Node], members: &[usize], name: &str) -> Labels {
-    // The parts around each twin with no other twin inside, smallest first.
-    let parts: Vec<Vec<HashSet<usize>>> = members
-        .iter()
-        .enumerate()
-        .map(|(k, &m)| {
-            let before = k.checked_sub(1).map(|k| members[k]);
-            let next = members.get(k + 1);
-            let (mut found, mut at) = (vec![], m);
-            while all[at].parent != at {
-                at = all[at].parent;
-                let end = all[at].end;
-                let alone = before.is_none_or(|b| b < at) && next.is_none_or(|n| *n >= end);
-                // With a private field in it, the label would not say everything.
-                if !alone || (at..end).any(|i| all[i].node.is_null()) {
-                    break;
-                }
-                let texts: HashSet<usize> = (at..end)
-                    .filter(|i| !(m..all[m].end).contains(i))
-                    .filter(|i| words(all[*i].node).is_some_and(|t| t.to_lowercase() != name))
-                    .collect();
-                if texts.len() > TEXTS {
-                    break;
-                }
-                if !texts.is_empty() && found.last() != Some(&texts) {
-                    found.push(texts);
-                }
+    let row = |k: usize| -> Vec<(bool, String)> {
+        let m = members[k];
+        let before = k.checked_sub(1).map(|k| members[k]);
+        let next = members.get(k + 1);
+        let mut at = m;
+        while all[at].parent != at {
+            at = all[at].parent;
+            let end = all[at].end;
+            let alone = before.is_none_or(|b| b < at) && next.is_none_or(|n| *n >= end);
+            // With a private field in it, the label would not say everything.
+            if !alone || (at..end).any(|i| all[i].node.is_null()) {
+                break;
             }
-            found
-        })
-        .collect();
-    let label = |texts: &HashSet<usize>, skip: &HashSet<String>| -> String {
-        let mut order: Vec<usize> = texts.iter().copied().collect();
-        order.sort_unstable();
-        let mut list: Vec<String> = vec![];
-        for i in order {
-            let Some(t) = words(all[i].node) else {
-                continue;
-            };
-            let button = role(all[i].node).contains("button");
-            if !(button && skip.contains(&t)) && !list.iter().any(|l| l.contains(&t)) {
-                list.push(t);
+            let texts: Vec<(bool, String)> = (at..end)
+                .filter(|i| !(m..all[m].end).contains(i))
+                .filter_map(|i| Some((role(all[i].node).contains("button"), words(all[i].node)?)))
+                .filter(|(_, t)| t.to_lowercase() != name)
+                .collect();
+            if texts.len() > TEXTS {
+                break;
+            }
+            if !texts.is_empty() {
+                return texts;
+            }
+        }
+        vec![]
+    };
+    let rows: Vec<Vec<(bool, String)>> = (0..members.len()).map(row).collect();
+    // Buttons that every row has, like Edit and Done, tell nothing.
+    let every = |t: &(bool, String)| t.0 && rows.iter().all(|r| r.is_empty() || r.contains(t));
+    let mut labels = Labels::new();
+    for (m, row) in members.iter().zip(&rows) {
+        let mut list: Vec<&str> = vec![];
+        for t in row.iter().filter(|t| !every(t)) {
+            if !list.contains(&t.1.as_str()) {
+                list.push(&t.1);
             }
         }
         let text = list.join(" · ");
         if text.chars().count() > LONGEST {
-            text.chars().take(LONGEST).collect::<String>() + "…"
-        } else {
-            text
-        }
-    };
-    let none = HashSet::new();
-    let mut size = vec![0; members.len()];
-    loop {
-        let labels: Vec<String> = parts
-            .iter()
-            .zip(&size)
-            .map(|(p, s)| p.get(*s).map(|t| label(t, &none)).unwrap_or_default())
-            .collect();
-        let settled = |i: usize| {
-            !labels[i].is_empty() && labels.iter().filter(|l| **l == labels[i]).count() == 1
-        };
-        let grow: Vec<usize> = (0..members.len())
-            .filter(|i| !settled(*i) && size[*i] + 1 < parts[*i].len())
-            .collect();
-        if grow.is_empty() {
-            // Buttons that every row has, like Edit and Done, tell nothing.
-            let rows: Vec<&HashSet<usize>> = parts
-                .iter()
-                .zip(&size)
-                .filter_map(|(p, s)| p.get(*s))
-                .collect();
-            let buttons = |texts: &HashSet<usize>| -> HashSet<String> {
-                let own = texts.iter().map(|i| all[*i].node);
-                own.filter(|n| role(n).contains("button"))
-                    .filter_map(words)
-                    .collect()
-            };
-            let mut every = rows.first().map(|t| buttons(t)).unwrap_or_default();
-            for t in &rows {
-                let own = buttons(t);
-                every.retain(|b| own.contains(b));
-            }
-            return (0..members.len())
-                .filter(|i| settled(*i))
-                .map(|i| (members[i], label(&parts[i][size[i]], &every)))
-                .filter(|(_, l)| !l.is_empty())
-                .collect();
-        }
-        for i in grow {
-            size[i] += 1;
+            let start: String = text.chars().take(LONGEST).collect();
+            labels.insert(*m, start + "…");
+        } else if !text.is_empty() {
+            labels.insert(*m, text);
         }
     }
+    labels
 }
 
 #[cfg(test)]
@@ -265,6 +219,24 @@ mod tests {
             rows(&within("window", vec![one, two])),
             ["Alice · Bob", "Carol"]
         );
+        // Two rows that read the same stay the same: the list gives them a number. Going
+        // further out could say a neighbour's name.
+        let one = within(
+            "group",
+            vec![
+                row(vec![t("Alice Smith")]),
+                row(vec![t("Alice"), b("Delete", 1)]),
+            ],
+        );
+        let two = within("group", vec![row(vec![t("Alice"), b("Delete", 2)])]);
+        assert_eq!(rows(&within("window", vec![one, two])), ["Alice", "Alice"]);
+        // Nothing that could be another row is left out.
+        let one = row(vec![t("Alice Smith"), t("Alice"), b("Delete", 1)]);
+        let two = row(vec![t("Bob"), b("Delete", 2)]);
+        assert_eq!(
+            rows(&within("window", vec![one, two])),
+            ["Alice Smith · Alice", "Bob"]
+        );
         // A name that comes back in another part does not make the label grow past its row.
         let one = within(
             "group",
@@ -278,22 +250,6 @@ mod tests {
         // A flat list does not say which text belongs to which button.
         let flat = vec![t("Tasks"), b("Delete", 1), t("Alice"), b("Delete", 2)];
         assert_eq!(rows(&within("webarea", flat)), [V::Null, V::Null]);
-    }
-    #[test]
-    fn a_row_that_reads_the_same_says_more() {
-        let card = |title: &str, id| {
-            let foot = within("group", vec![t("2 comments"), b("Delete", id)]);
-            within("group", vec![t(title), foot])
-        };
-        let tree = within("window", vec![card("Rent", 1), card("Bank", 2)]);
-        assert_eq!(rows(&tree), ["Rent · 2 comments", "Bank · 2 comments"]);
-        // A title is often said again by the text inside it. Once is enough.
-        let row = |title: &str, id| {
-            let long = n("button", &format!("{title}, 3 new"));
-            within("group", vec![long, t(title), b("Delete", id)])
-        };
-        let tree = within("window", vec![row("Rent", 1), row("Bank", 2)]);
-        assert_eq!(rows(&tree), ["Rent, 3 new", "Bank, 3 new"]);
     }
     #[test]
     fn private_text_never_names_a_row() {
