@@ -159,7 +159,8 @@ impl Tabs {
                 self.know(vec![]);
             }
             return self.theirs
-                || unread && self.browser
+                || self.browser && unread
+                || self.strip && !self.seen.is_empty()
                 || self.seen.iter().any(|t| !self.own.contains(t));
         };
         let agents = if self.blind {
@@ -493,7 +494,7 @@ impl Engine {
             };
             if let Some(t) = TABS.lock().unwrap().get_mut(&id) {
                 match now {
-                    Some(now) if t.seen.is_empty() => {
+                    Some(now) if t.seen.is_empty() && !t.blind => {
                         t.look(Some(now), false, true);
                     }
                     Some(now) => {
@@ -1092,6 +1093,12 @@ fn tabs_of_the_user_and_of_the_agent() {
     assert!(!t.look(Some(vec![1, 2]), false, false)); // A link opened the second one.
     assert!(t.look(None, false, true));
     assert!(t.look(Some(vec![1, 2, 3]), false, false)); // The user can have opened this one.
+
+    // It always shows a tab. None at all is no answer.
+    let mut t = Tabs::new(1, "chrome.exe");
+    assert!(!t.look(Some(vec![1]), false, true));
+    assert!(t.look(Some(vec![]), false, true));
+    assert!(!t.look(Some(vec![1]), false, true));
 
     // Safari shows no tab for a single page.
     let mut t = Tabs::new(1, "Safari");

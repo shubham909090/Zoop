@@ -842,7 +842,10 @@ int zoop_tab_ids(unsigned int pid, unsigned int wid, long *all, size_t most) {
         CFRelease(app);
         size_t n = 0;
         BOOL cut;
-        for (id tab in zoop_tabs_of(w,&cut)) if (n < most) all[n++] = (long)CFHash((__bridge CFTypeRef)tab);
+        for (id tab in zoop_tabs_of(w,&cut)) {
+            if (n == most) return -1;
+            all[n++] = (long)CFHash((__bridge CFTypeRef)tab);
+        }
         return cut ? -1 : (int)n;
     }
 }

@@ -2943,6 +2943,20 @@ impl Simple {
     }
     /// Replaces what is in a box with keys, as a person does.
     async fn type_over(&mut self, c: &Control, text: &str) -> Result<()> {
+        // In a form return sends it, and tab goes on to the next box.
+        let lines = crate::validation::canvas(&self.app)
+            && !self.typing.panel
+            && c.role != NUMBER
+            && c.role != TYPED;
+        let text = if lines {
+            text
+        } else {
+            text.trim_end_matches(['\r', '\n'])
+        };
+        ensure!(
+            lines || !text.contains(['\n', '\t']),
+            "Nothing was typed: this box takes one line, without tabs. Fill one box at a time."
+        );
         let at = c.inner.as_ref().unwrap_or(&c.reference);
         let key = |k: &str| json!({"op":"press","windowId":c.window,"key":k});
         let all = key(if MAC { "cmd+a" } else { "ctrl+a" });

@@ -277,12 +277,15 @@ pub fn real_key(front: usize, combo: &str) -> Option<bool> {
             return Some(false);
         }
         let mut ready = held.iter().all(|code| send(*code, false));
+        pause(10);
+        let own = input();
         if !held.is_empty() {
-            pause(40);
+            pause(30);
         }
         // Without ctrl it would be a letter, and in another app it would be a wrong one.
         ready = ready && held.iter().all(down) && in_front();
         let there = focus() == place;
+        let theirs = !there && input() != own;
         let done = ready && there && send(code, false);
         if done {
             pause(30);
@@ -291,7 +294,7 @@ pub fn real_key(front: usize, combo: &str) -> Option<bool> {
         for code in held.iter().rev() {
             send(*code, true);
         }
-        if done || !ready {
+        if done || !ready || theirs {
             return Some(done);
         }
     }
