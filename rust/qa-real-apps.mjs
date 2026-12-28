@@ -10,6 +10,7 @@ import { join } from 'node:path';
 
 const [bin, flag] = process.argv.slice(2);
 if (flag !== '--disposable') throw Error('Only on a throwaway computer: add --disposable');
+process.env.ZOOP_AGENT ??= 'qa'; // raw reads below are the same agent's
 const win = process.platform === 'win32', mod = win ? 'ctrl' : 'cmd';
 const max = Number(process.env.MAX ?? 1800);
 
@@ -160,8 +161,7 @@ await job('calculator', async () => {
   }
   need(/\b12\b/.test(r.text), '7 + 5 is not 12 here');
   // A Store app sleeps while it is minimized.
-  const id = r.text.match(/^Window (w-\d+)/m)[1];
-  execFileSync(bin, ['local', 'window', 'minimize', id]);
+  r = await call('click', { control: r.text.match(/button "(Minimize[^"]*)"/)?.[1] ?? 'minimize' });
   await pause(6000);
   r = await call('open_app', { name: 'Calculator' });
   need(!r.failed && /\b12\b/.test(r.text) && /button "(Equals|=)"/.test(r.text), 'it did not wake up');

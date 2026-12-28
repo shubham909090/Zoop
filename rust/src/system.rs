@@ -304,7 +304,11 @@ pub fn keyboard_refusal() -> String {
             .to_string_lossy()
             .into_owned()
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    {
+        windows::in_front()
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     String::new()
 }
 pub fn keyboard_target(pid: u32, wid: usize) -> bool {

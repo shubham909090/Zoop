@@ -256,12 +256,25 @@ pub fn keyboard_target(pid: u32, wid: usize) -> Result<bool> {
         // The target itself, or its own dialog in front (Save As, a message box):
         // Escape, Enter and typing a file name must reach it.
         let hwnd = GetForegroundWindow();
+        if hwnd.0 as usize == wid {
+            // The frame around a Store app is another program's. The focus above is the app's.
+            return Ok(true);
+        }
         let mut actual = 0;
-        Ok(
-            (hwnd.0 as usize == wid || GetAncestor(hwnd, GA_ROOTOWNER).0 as usize == wid)
-                && GetWindowThreadProcessId(hwnd, Some(&mut actual)) != 0
-                && actual == pid,
-        )
+        Ok(GetAncestor(hwnd, GA_ROOTOWNER).0 as usize == wid
+            && GetWindowThreadProcessId(hwnd, Some(&mut actual)) != 0
+            && actual == pid)
+    }
+}
+
+/// What is in front, for when keys cannot go to the window they are meant for.
+pub fn in_front() -> String {
+    use ::windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowTextW};
+    let mut title = [0u16; 128];
+    let n = unsafe { GetWindowTextW(GetForegroundWindow(), &mut title) };
+    match String::from_utf16_lossy(&title[..n.max(0) as usize]).trim() {
+        "" => "another window is in front".into(),
+        title => format!("\"{title}\" is in front"),
     }
 }
 

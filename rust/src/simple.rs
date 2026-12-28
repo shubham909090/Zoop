@@ -154,6 +154,10 @@ pub fn tools(vision: bool) -> Vec<V> {
 #[derive(Clone, Default)]
 struct Control {
     reference: String,
+    /// The text box inside a dropdown that also takes typed text. They read as one control.
+    inner: Option<String>,
+    /// What it shows besides its name: the 7 on the button "Seven".
+    also: String,
     role: String,
     window: String,
     /// As shown, and as compared.
@@ -214,6 +218,9 @@ impl Control {
                     ways.push(format!("{label} {k}"));
                 }
             }
+        }
+        if !self.also.is_empty() {
+            ways.push(loose(&self.also));
         }
         if !self.cell.is_empty() && !name.is_empty() {
             ways.push(format!("{kind} {} {name}", loose(&self.cell)));
@@ -351,6 +358,13 @@ fn kind_of(role: &str) -> &str {
         r => r,
     }
 }
+/// What reads best as one line, with the text on it.
+fn one_line(role: &str) -> bool {
+    matches!(
+        role,
+        "button" | "menubutton" | "menuitem" | "tab" | "option" | "link"
+    ) || ticks(role)
+}
 /// "#12" as a name would read as a number of ours.
 fn number_name(name: &str) -> bool {
     name.strip_prefix('#')
@@ -453,7 +467,9 @@ fn key_name(raw: &str, mac: bool, terminal: bool) -> String {
     }
     parts.join("+")
 }
+/// One line, and without the private characters that icon fonts draw their pictures with.
 fn short(s: &str, max: usize) -> String {
+    let s = s.replace(|c| ('\u{e000}'..='\u{f8ff}').contains(&c), " ");
     let clean = s.split_whitespace().collect::<Vec<_>>().join(" ");
     if clean.chars().count() <= max {
         clean
@@ -684,7 +700,9 @@ impl Simple {
         }
     }
     async fn read(&mut self, id: &str, find: &str, page: usize) -> Result<String> {
-        let whole = self.engine(json!({"op":"snapshot","windowId":id})).await;
+        let whole = self
+            .engine(json!({"op":"snapshot","windowId":id,"nested":true}))
+            .await;
         if find.is_empty() {
             return Ok(self.show(&whole?, id, find, page));
         }
@@ -703,7 +721,7 @@ impl Simple {
             return Ok(self.show(v, id, find, page));
         }
         let v = self
-            .engine(json!({"op":"snapshot","windowId":id,"query":find}))
+            .engine(json!({"op":"snapshot","windowId":id,"query":find,"nested":true}))
             .await?;
         if v["controls"].as_array().is_some_and(|c| !c.is_empty()) {
             return Ok(self.show_part(&v, id, find, page));
@@ -714,7 +732,9 @@ impl Simple {
         ))
     }
     async fn read_all(&mut self, id: &str) -> Result<String> {
-        let v = self.engine(json!({"op":"snapshot","windowId":id})).await?;
+        let v = self
+            .engine(json!({"op":"snapshot","windowId":id,"nested":true}))
+            .await?;
         Ok(self.show(&v, id, "", 1))
     }
     /// Search results: a part of the window never tells where text would go.
@@ -744,13 +764,12 @@ impl Simple {
         }
         // A browser lists its toolbar first. Show the page first, then the toolbar.
         let (is_page, page_at) = (page_at.is_some(), page_at.unwrap_or(0));
-        let address = all[..page_at]
-            .iter()
-            .filter(|c| c["role"] == "textfield" && c["ref"].is_string())
-            .take(1);
-        let bar = all[..page_at]
-            .iter()
-            .filter(|c| !(c["role"] == "textfield" && c["ref"].is_string()));
+        let top = |i: &usize| all[*i]["role"] == "textfield" && all[*i]["ref"].is_string();
+        let address = (0..page_at).filter(top).take(1);
+        let bar = (0..page_at).filter(|i| !top(i));
+        // Whether the second is a part of the first: Windows gives a control piece by piece.
+        let within =
+            |i: usize, j: usize| i < j && j - i <= all[i]["inside"].as_u64().unwrap_or(0) as usize;
         let mut lines: Vec<Line> = vec![];
         let mut typing = Typing {
             window: id.to_owned(),
@@ -772,19 +791,25 @@ impl Simple {
             if i < page_at {
                 continue;
             }
-            typing.fields += 1;
+            let part = |o: usize| {
+                is_field(string(&all[o]["role"])) && all[o]["name"] == c["name"] && within(o, i)
+            };
+            typing.fields += usize::from(!(0..i).any(part));
         }
         let mut said = String::new();
         let mut blank: Vec<Control> = vec![];
-        for c in address.chain(all[page_at..].iter()).chain(bar) {
+        // The last text box or dropdown and its line, the last control, and the last text.
+        let mut outer: Option<(usize, usize)> = None;
+        let mut last = 0;
+        let mut spoken: Option<(usize, String)> = None;
+        for i in address.chain(page_at..all.len()).chain(bar) {
+            let c = &all[i];
             let role = string(&c["role"]);
-            let name = short(
-                [&c["name"], &c["description"]]
-                    .iter()
-                    .find_map(|v| v.as_str().filter(|s| !s.trim().is_empty()))
-                    .unwrap_or(""),
-                160,
-            );
+            let name = [&c["name"], &c["description"]]
+                .iter()
+                .map(|v| short(string(v), 160))
+                .find(|s| !s.is_empty())
+                .unwrap_or_default();
             let value = short(string(&c["value"]), 300);
             let reference = c["ref"].as_str();
             let field = is_field(role);
@@ -806,6 +831,14 @@ impl Simple {
             }
             let Some(reference) = reference else {
                 let words = if name.is_empty() { &value } else { &name };
+                // Windows gives a text again for each of its parts.
+                if role == "statictext" {
+                    spoken = spoken.filter(|(at, _)| within(*at, i));
+                    if spoken.as_ref().is_some_and(|(_, t)| t.contains(words)) {
+                        continue;
+                    }
+                    spoken.get_or_insert((i, words.clone()));
+                }
                 // Text already said by the control around it, and frames named like the window.
                 if (said.contains(words.as_str()) && role == "statictext")
                     || matches!(role, "window" | "webarea")
@@ -814,6 +847,28 @@ impl Simple {
                     continue;
                 }
                 let heading = role == "heading";
+                // What a button shows next to its name: "Seven" has a 7 on it.
+                if let Some(Line {
+                    control: Some(on),
+                    text,
+                    ..
+                }) = lines.last_mut()
+                    && role == "statictext"
+                    && within(last, i)
+                    && one_line(&on.role)
+                    && on.also.chars().count() + words.chars().count() < 120
+                {
+                    if on.also.is_empty() {
+                        on.state += &format!(" ({words})");
+                        on.also = words.clone();
+                    } else {
+                        on.state.pop();
+                        on.state += &format!(", {words})");
+                        on.also += &format!(", {words}");
+                    }
+                    *text = on.state.clone();
+                    continue;
+                }
                 // Neighbouring pieces of plain text read as one line.
                 if !heading
                     && let Some(Line {
@@ -834,6 +889,52 @@ impl Simple {
                 }
                 continue;
             };
+            // The title bar says the title once more, and a grip at the edge says nothing.
+            if name.is_empty() && (role == "handle" || role == "group" && title.contains(&value)) {
+                continue;
+            }
+            // Said again by a piece of the control just listed.
+            let part = within(last, i);
+            if part && role == "statictext" && said.contains(&name) && said.contains(&value) {
+                continue;
+            }
+            // The menu "File" is a button "File" in a menu item "File".
+            if part
+                && role == "button"
+                && let Some(Line {
+                    control: Some(on), ..
+                }) = lines.last()
+                && one_line(&on.role)
+                && on.name == plain(&name)
+            {
+                continue;
+            }
+            let focused = c["states"]
+                .as_array()
+                .is_some_and(|a| a.iter().any(|x| x == "focused"));
+            if field
+                && kind_of(role) != "dropdown"
+                && let Some((at, line)) = outer
+                && within(at, i)
+                && let Some(Line {
+                    control: Some(on),
+                    text,
+                    ..
+                }) = lines.get_mut(line)
+                && on.name == plain(&name)
+                && on.inner.is_none()
+            {
+                on.inner = Some(reference.to_owned());
+                if focused && !text.contains(" focused") {
+                    text.push_str(" focused");
+                    on.state.push_str(" focused");
+                }
+                continue;
+            }
+            if field {
+                outer = Some((i, lines.len()));
+            }
+            last = i;
             said = format!("{name} {value}");
             let mut line = String::new();
             if !value.is_empty() && value != name && !ticks(role) {
@@ -865,6 +966,8 @@ impl Simple {
             lines.push(Line {
                 control: Some(Control {
                     reference: reference.to_owned(),
+                    inner: None,
+                    also: String::new(),
                     role: role.to_owned(),
                     window: id.to_owned(),
                     name: plain(&name),
@@ -1220,9 +1323,10 @@ impl Simple {
         let mut all: Vec<&Control> = here().filter(|c| c.exact().contains(&whole)).collect();
         if all.is_empty() {
             all = pick(&said);
-        }
-        if all.is_empty() && said.parse::<u64>().is_ok() {
-            all = pick(&format!("#{said}"));
+            // A 7 on a button, or the control with the number 7: only one of them can be meant.
+            if said.parse::<u64>().is_ok() {
+                all.extend(pick(&format!("#{said}")));
+            }
         }
         // "Search" is often a text box and the button next to it: typing means the box.
         let fit: Vec<&Control> = all.iter().filter(|c| kind.fits(&c.role)).copied().collect();
@@ -1554,6 +1658,14 @@ impl Simple {
         }
         let wins = self.windows().await?;
         self.remember(&wins);
+        // One browser window, with another site in it: a sign-in page, or a browser's welcome.
+        if let [one] = maybe.as_slice()
+            && wins.iter().filter(|w| w["app"] == one["app"]).count() == 1
+        {
+            self.expect(one).await?;
+            let done = format!("Opened {url}, but the browser shows another page now.");
+            return self.after_in(&done, 0, "").await;
+        }
         Ok(format!(
             "Opened {url}. The site may have moved to another address, so choose its browser window yourself with read_window.\n{}",
             listing(&wins)
@@ -1603,6 +1715,22 @@ impl Simple {
         self.expect(&own).await?;
         self.after(&format!("Opened {what}."), 900).await
     }
+    /// With one text box in the whole window, and nothing in it yet, there is nothing to ask.
+    async fn only_box(&mut self, args: &V) -> Result<Option<Control>> {
+        let window = self.target(&window_of(args)).await?;
+        if self.typing.window != window {
+            self.read(&window, "", 1).await?;
+        }
+        let t = &self.typing;
+        let ready = self.cursor.as_ref() == Some(&window) || t.focused;
+        if ready || t.page || !t.whole || t.fields != 1 {
+            return Ok(None);
+        }
+        let empty = |c: &&Control| {
+            c.window == window && is_field(&c.role) && c.state.starts_with(" (empty)")
+        };
+        Ok(self.controls.iter().find(empty).cloned())
+    }
     async fn type_text(&mut self, args: &V) -> Result<String> {
         let text = match &args["text"] {
             V::Null => arg(args, &["value", "content"]),
@@ -1626,9 +1754,14 @@ impl Simple {
         }
         let enter = flag(args, "enter") || flag(args, "submit");
         let mut done = "Typed the text.".to_owned();
-        let window = if !wanted(args).is_empty() {
-            let c = self.control(args, Kind::Field).await?;
-            let write = json!({"op":"setValue","ref":c.reference,"text":text});
+        let into = if wanted(args).is_empty() {
+            self.only_box(args).await?
+        } else {
+            Some(self.control(args, Kind::Field).await?)
+        };
+        let window = if let Some(c) = into {
+            let write =
+                json!({"op":"setValue","ref":c.inner.as_ref().unwrap_or(&c.reference),"text":text});
             match self.act(&c, write).await {
                 Ok(_) => {}
                 Err(e) if e.to_string().starts_with(CHANGED) => return Err(e),
@@ -1650,7 +1783,8 @@ impl Simple {
                         && e.to_string().contains("not_delivered")
                         && !text.contains('\n') =>
                 {
-                    self.engine(json!({"op":"click","ref":c.reference})).await?;
+                    let at = c.inner.as_ref().unwrap_or(&c.reference);
+                    self.engine(json!({"op":"click","ref":at})).await?;
                     tokio::time::sleep(Duration::from_millis(250)).await;
                     self.engine(json!({"op":"press","windowId":c.window,"text":text}))
                         .await?;
@@ -1667,9 +1801,6 @@ impl Simple {
             c.window
         } else {
             let window = self.target(&window_of(args)).await?;
-            if self.typing.window != window {
-                self.read(&window, "", 1).await?;
-            }
             let t = self.typing.clone();
             let ready = self.cursor.as_ref() == Some(&window) || t.focused;
             ensure!(
@@ -2264,7 +2395,8 @@ mod tests {
         let (mut s, _, wins, log) = scene(json!([
             {"role":"button","name":"Go","ref":"@a:1"},
             {"role":"button","name":"Go","ref":"@a:2"},
-            {"role":"textfield","name":"Name","ref":"@a:3"}]));
+            {"role":"textfield","name":"Name","ref":"@a:3"},
+            {"role":"textfield","name":"Mail","ref":"@a:4"}]));
         *wins.lock().unwrap() = json!([{"windowId":"w-1","app":"Notes","title":"T"},
             {"windowId":"w-2","app":"Mail","title":"M"}]);
         s.call("read_window", &json!({"window":"w-1"})).await;
@@ -2365,8 +2497,95 @@ mod tests {
         }
     }
     #[tokio::test]
+    async fn the_only_box_is_not_asked_for_while_it_is_empty() {
+        for (value, typed) in [("", true), ("Dear Ana", false)] {
+            let (mut s, _, _, log) = scene(json!([
+                {"role":"textfield","name":"Text Editor","value":value,"ref":"@a:1"},
+                {"role":"button","name":"Close","ref":"@a:2"}]));
+            s.call("read_window", &json!({})).await;
+            let (text, _, failed) = s.call("type_text", &json!({"text":"Rome"})).await;
+            assert_eq!(!failed, typed, "{text}");
+            let log = log.lock().unwrap();
+            assert_eq!(
+                log.last().map(|r| r["ref"] == "@a:1"),
+                typed.then_some(true)
+            );
+        }
+    }
+    /// The Save window of Windows, as it is read there.
+    #[tokio::test]
+    async fn a_dropdown_with_a_text_box_in_it_is_one_control() {
+        let (mut s, _, _, log) = scene(json!([
+            {"role":"button","name":"\u{e712}","ref":"@a:9"},
+            {"role":"combobox","name":"File name:","value":"*.txt","ref":"@a:1","inside":2},
+            {"role":"textfield","name":"File name:","value":"*.txt","ref":"@a:2","states":["focused"]},
+            {"role":"button","name":"Open","ref":"@a:3"},
+            {"role":"combobox","name":"Encoding:","value":"UTF-8","ref":"@a:4","inside":1},
+            {"role":"statictext","name":"Encoding:","value":"UTF-8","ref":"@a:5"},
+            {"role":"textfield","name":"Encoding:","ref":"@a:6"}]));
+        let (text, ..) = s.call("read_window", &json!({})).await;
+        assert!(
+            text.contains("dropdown \"File name:\" = \"*.txt\" focused\n"),
+            "{text}"
+        );
+        assert_eq!(text.matches("File name:").count(), 1, "{text}");
+        assert_eq!(text.matches("UTF-8").count(), 1, "{text}");
+        assert!(!text.contains('\u{e712}'), "{text}");
+        // Next to it, not in it: a control of its own.
+        assert_eq!(text.matches("Encoding:").count(), 2, "{text}");
+        let call = json!({"control":"File name:","text":"list.txt"});
+        assert!(!s.call("type_text", &call).await.2);
+        assert_eq!(log.lock().unwrap().last().unwrap()["ref"], "@a:2");
+        s.call("read_window", &json!({})).await;
+        let call = json!({"control":"File name:","option":"b.txt"});
+        assert!(!s.call("select_option", &call).await.2);
+        let log = log.lock().unwrap();
+        assert!(
+            log.iter()
+                .any(|r| r["action"] == "select" && r["ref"] == "@a:1")
+        );
+    }
+    /// Calculator, Notepad and Settings of Windows 11, as they are read there.
+    #[tokio::test]
+    async fn the_text_on_a_control_is_on_its_line() {
+        let (mut s, _, _, log) = scene(json!([
+            {"role":"button","name":"Seven","ref":"@a:1","inside":1},
+            {"role":"statictext","name":"7"},
+            {"role":"statictext","name":"17"},
+            {"role":"menuitem","name":"File","ref":"@a:2","inside":2},
+            {"role":"button","name":"File","ref":"@a:3","inside":1},
+            {"role":"statictext","name":"File"},
+            {"role":"option","name":"Display","ref":"@a:4","inside":4},
+            {"role":"statictext","name":"Display"},
+            {"role":"statictext","name":"\u{e7f4}"},
+            {"role":"statictext","name":"Night light"},
+            {"role":"statictext","name":"Scale"},
+            {"role":"statictext","name":"Total 12","inside":1},
+            {"role":"statictext","name":"12"},
+            {"role":"statictext","name":"12"}]));
+        let (text, ..) = s.call("read_window", &json!({})).await;
+        let lines: Vec<&str> = text.lines().skip(1).collect();
+        assert_eq!(
+            lines,
+            [
+                "button \"Seven\" (7)",
+                "text: 17",
+                "menu item \"File\"",
+                "option \"Display\" (Night light, Scale)",
+                "text: Total 12 · 12",
+            ]
+        );
+        for way in ["Seven", "7", lines[0], "button \"Seven\""] {
+            s.call("read_window", &json!({})).await;
+            let (text, _, failed) = s.call("click", &json!({"control":way})).await;
+            assert!(!failed, "{way}: {text}");
+            assert_eq!(log.lock().unwrap().last().unwrap()["ref"], "@a:1");
+        }
+    }
+    #[tokio::test]
     async fn an_unnamed_box_is_asked_for_by_the_number_shown() {
-        let (mut s, _, _, log) = scene(json!([{"role":"textfield","name":"","ref":"@a:1"}]));
+        let (mut s, _, _, log) = scene(json!([{"role":"textfield","name":"","ref":"@a:1"},
+            {"role":"textfield","name":"","ref":"@a:2"}]));
         s.call("read_window", &json!({})).await;
         let (text, _, failed) = s.call("type_text", &json!({"text":"Rome"})).await;
         assert!(failed && text.contains("as it is in this list"), "{text}");

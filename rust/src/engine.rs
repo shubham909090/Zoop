@@ -1064,6 +1064,7 @@ impl Engine {
                 if menu {
                     prune_menu(&mut d["tree"], &owner.1);
                 }
+                drop_clutter(&mut d["tree"]);
                 let sid = string(&d["snapshot_id"]);
                 ensure!(
                     (3..=64).contains(&sid.len())
@@ -1121,6 +1122,7 @@ impl Engine {
                         query: &string(&r["query"]).to_lowercase(),
                         role: &string(&r["role"]).to_lowercase(),
                         interactive: r["interactive"] == true,
+                        nested: r["nested"] == true,
                     },
                 );
                 // A tree with parts left out could put a button in the wrong row.
@@ -1896,6 +1898,21 @@ fn menu_paths(n: &V, path: &mut Vec<String>, out: &mut HashMap<String, Vec<Strin
 }
 // In the app's own menu, any item naming the app (About, Hide, Quit in every
 // language: "Quit TextEdit", "TextEdit beenden") is dropped too.
+/// Scrollbars have up to eight parts each, and scrolling works on what scrolls. Every window of
+/// Windows has a "System" menu bar with only "System" in it.
+fn drop_clutter(node: &mut V) {
+    if let Some(children) = node["children"].as_array_mut() {
+        children.retain(|c| {
+            let role = string(&c["role"]).to_lowercase();
+            let only = c["children"].as_array().map_or(&[][..], |a| a.as_slice());
+            role != "scrollbar"
+                && !(role == "menubar"
+                    && !string(&c["name"]).is_empty()
+                    && matches!(only, [one] if one["name"] == c["name"] && one["role"] == "menuitem"))
+        });
+        children.iter_mut().for_each(drop_clutter);
+    }
+}
 fn prune_menu(tree: &mut V, app: &str) {
     if let Some(items) = tree["children"].as_array_mut() {
         if let Some(own) = items.iter_mut().find(|n| n["name"] == app) {
@@ -2042,6 +2059,8 @@ struct ReadFilter<'a> {
     query: &'a str,
     role: &'a str,
     interactive: bool,
+    /// Say of each control how many of the next ones are inside it.
+    nested: bool,
 }
 #[cfg(test)]
 fn flatten(
@@ -2062,6 +2081,7 @@ fn flatten(
             query,
             role: "",
             interactive: false,
+            nested: false,
         },
     )
 }
@@ -2109,6 +2129,7 @@ fn flatten_filtered(
         }
         return true;
     }
+    let before = out.len();
     if out.len() < 600
         && (filter.role.is_empty() || role.to_lowercase().contains(filter.role))
         && (!filter.interactive || n["ref_id"].is_string())
@@ -2148,10 +2169,15 @@ fn flatten_filtered(
             out.push(c)
         }
     }
+    let listed = out.len() > before;
     let mut owner_input = false;
     if let Some(children) = n["children"].as_array() {
+        let after = out.len();
         for child in children {
             owner_input |= flatten_filtered(child, depth + 1, out, refs, sid, filter);
+        }
+        if filter.nested && listed && out.len() > after {
+            out[after - 1]["inside"] = json!(out.len() - after);
         }
     }
     owner_input
@@ -2169,6 +2195,7 @@ mod tests {
             query: "b2",
             role: "",
             interactive: false,
+            nested: false,
         };
         flatten_filtered(&tree, 0, &mut out, &mut refs, "snap", &filter);
         assert_eq!(out.len(), 1);
@@ -2176,6 +2203,40 @@ mod tests {
             (out[0]["cell"].clone(), out[0]["ref"].clone()),
             (json!("B2"), json!("@snap:e2"))
         );
+    }
+    #[test]
+    fn clutter_is_left_out() {
+        let mut tree = json!({"role":"window","children":[
+            {"role":"menubar","name":"System","children":[{"role":"menuitem","name":"System","ref_id":"@s:e4"}]},
+            {"role":"menubar","name":"Application","children":[{"role":"menuitem","name":"File","ref_id":"@s:e5"}]},
+            {"role":"list","ref_id":"@s:e1","children":[{"role":"ScrollBar","children":[{"role":"button","name":"Page down","ref_id":"@s:e2"}]},
+                {"role":"option","name":"a.txt","ref_id":"@s:e3"}]}]});
+        drop_clutter(&mut tree);
+        let left = tree.to_string();
+        assert!(left.contains("a.txt") && left.contains("File"), "{left}");
+        assert!(
+            !left.contains("Page down") && !left.contains("System"),
+            "{left}"
+        );
+    }
+    #[test]
+    fn a_read_can_say_what_is_inside_what() {
+        let tree = json!({"role":"window","name":"W","children":[
+            {"role":"button","name":"Seven","children":[{"role":"group","children":[{"role":"statictext","name":"7"}]}]},
+            {"role":"group","children":[{"role":"statictext","name":"next"}]}]});
+        for nested in [true, false] {
+            let filter = ReadFilter {
+                query: "",
+                role: "",
+                interactive: false,
+                nested,
+            };
+            let mut out = vec![];
+            flatten_filtered(&tree, 0, &mut out, &mut HashSet::new(), "s", &filter);
+            let inside: Vec<_> = out.iter().map(|c| c["inside"].as_u64()).collect();
+            let want = [Some(3), Some(1), None, None].map(|n| n.filter(|_| nested));
+            assert_eq!(inside, want);
+        }
     }
     #[test]
     fn punctuation_shortcuts_are_keys() {
@@ -2250,7 +2311,8 @@ mod tests {
             &ReadFilter {
                 role: "button",
                 query: "",
-                interactive: true
+                interactive: true,
+                nested: false
             }
         ));
         assert_eq!(out.len(), 1);

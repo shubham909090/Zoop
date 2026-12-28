@@ -90,8 +90,16 @@ fn a_window_tells_its_app() {
     let w = |app: &str, title: &str| json!({"app":app,"title":title});
     for (app, title, name) in [
         ("Notes", "Shopping", "notes"),
-        ("Code.exe", "main.rs - zoop - Visual Studio Code", "Visual Studio Code"),
-        ("msedge.exe", "News - Profile 1 - Microsoft\u{200b} Edge", "Microsoft Edge"),
+        (
+            "Code.exe",
+            "main.rs - zoop - Visual Studio Code",
+            "Visual Studio Code",
+        ),
+        (
+            "msedge.exe",
+            "News - Profile 1 - Microsoft\u{200b} Edge",
+            "Microsoft Edge",
+        ),
         ("ApplicationFrameHost.exe", "Calculator", "calculator"),
         ("SystemSettings.exe", "Settings", "Settings"),
         ("explorer.exe", "Home", "File Explorer"),
