@@ -241,8 +241,11 @@ await job('a double click, and Enter after typing', async () => {
 });
 
 await job('an app that is already open', async () => {
-  const r = await call('open_app', { name: win ? 'Notepad' : 'TextEdit' });
+  let r = await call('open_app', { name: win ? 'Notepad' : 'TextEdit' });
+  need(!r.failed && /window of your own/.test(r.text) && /in-front/.test(r.text), 'no window of its own, or the one of the person is not named');
+  r = await call('read_window', { window: 'in-front' });
   need(!r.failed && /In front/.test(r.text), 'its text is not shown');
+  await call('clean_up');
   try { win ? execFileSync('taskkill', ['/f', '/im', 'notepad.exe'], { stdio: 'ignore' }) : execFileSync('pkill', ['-x', 'TextEdit']); } catch {}
   await pause(1500);
 });

@@ -1862,18 +1862,24 @@ impl Engine {
                     {
                         w["profile"] = json!(profile);
                     }
-                    let id = string(&w["windowId"]);
+                    let id = &string(&w["windowId"]).to_owned();
                     let who = string(&r["for"]);
                     if crate::tidy::of_another(who, id) || crate::tidy::being_opened(who, w) {
                         w["byAgent"] = json!(true);
                     } else if self.by_itself(id) {
                         w["byUser"] = json!(true);
-                    } else if pid.is_some_and(|p| crate::tidy::app_of_another(who, p)) {
-                        w["ofAgent"] = json!(true);
-                    } else if !crate::tidy::owns(who, id)
-                        && pid.is_some_and(|p| self.arrivals.lock().unwrap().of_two(who, id, p))
-                    {
-                        w["ofTwo"] = json!(true);
+                    } else if let Some(pid) = pid {
+                        if crate::tidy::has_there(who, id, pid) {
+                            w["own"] = json!(true);
+                        }
+                        if crate::tidy::app_of_another(who, pid) {
+                            w["ofAgent"] = json!(true);
+                        }
+                        if !crate::tidy::owns(who, id)
+                            && self.arrivals.lock().unwrap().of_two(who, id, pid)
+                        {
+                            w["ofTwo"] = json!(true);
+                        }
                     }
                 }
                 return Ok(json!({"ok":true,"windows":wins}));

@@ -235,6 +235,14 @@ pub fn owns(who: &str, id: &str) -> bool {
     let mut mine = all.get(who).into_iter().flatten();
     mine.any(|o| matches!(&o.what, What::Window(w) if w == id))
 }
+/// The same, or it opened the app, or something else in it.
+pub fn has_there(who: &str, id: &str, pid: u64) -> bool {
+    owns(who, id) || {
+        let all = JOURNAL.lock().unwrap();
+        let mut mine = all.get(who).into_iter().flatten();
+        mine.any(|o| u64::from(o.pid) == pid && matches!(o.what, What::App(_)))
+    }
+}
 /// Another agent opened this window.
 pub fn of_another(who: &str, id: &str) -> bool {
     let all = JOURNAL.lock().unwrap();
@@ -304,13 +312,17 @@ pub fn forget_remote() {
     UNSURE.lock().unwrap().retain(|who, _| here(who));
 }
 /// An app that another agent still works in is closed by that one, when it is done there too.
-fn hand_on(app: Opened) -> Option<Opened> {
+fn hand_on(who: &str, app: Opened) -> Option<Opened> {
     let mut all = JOURNAL.lock().unwrap();
     let there = |o: &Opened| o.pid == app.pid && !matches!(o.what, What::App(_));
     let Some((next, theirs)) = all.iter_mut().find(|(_, l)| l.iter().any(there)) else {
         return Some(app);
     };
-    STARTED.lock().unwrap().insert(app.pid, next.clone());
+    // One that the person started stays theirs.
+    let mut started = STARTED.lock().unwrap();
+    if started.get(&app.pid).is_some_and(|by| by == who) {
+        started.insert(app.pid, next.clone());
+    }
     theirs.push(app);
     None
 }
@@ -691,7 +703,7 @@ impl Engine {
         if age.is_some_and(|a| a < since.elapsed() + Duration::from_secs(1)) {
             journal(who, name, pid, What::App(ids()));
             let mut started = STARTED.lock().unwrap();
-            started.retain(|p, _| native::app_runs(*p));
+            started.retain(|p, _| cfg!(windows) || native::app_runs(*p));
             started.insert(pid, who.to_owned());
         }
         // More than one is what the user had open in it the last time.
@@ -806,8 +818,16 @@ impl Engine {
             .rev()
             .partition(|o| matches!(o.what, What::App(_)));
         // In an app it started while nobody used the computer, every window came from its steps.
-        for o in apps.iter().filter(|_| keep.is_empty()) {
+        for o in &apps {
             let What::App(first) = &o.what else { continue };
+            let stays = |w: &V| {
+                [&w["app"], &w["title"], &w["windowId"]]
+                    .iter()
+                    .any(|t| string(t).to_lowercase().contains(&keep))
+            };
+            if !keep.is_empty() && wins.iter().any(|w| pid_of(w) == o.pid && stays(w)) {
+                continue;
+            }
             let own = STARTED.lock().unwrap().get(&o.pid) == Some(&who);
             let alone = native::app_age(o.pid).is_some_and(|a| person().is_none_or(|p| p > a));
             if !own || !alone || app_of_another(&who, o.pid.into()) {
@@ -940,7 +960,7 @@ impl Engine {
                     {
                         // It can still go when its last window is gone.
                         let asked = asks.iter().any(|a| a["app"] == o.app.as_str());
-                        match hand_on(o) {
+                        match hand_on(&who, o) {
                             Some(o) => {
                                 rest.push(o);
                                 if !asked {
@@ -999,9 +1019,10 @@ impl Engine {
                 self.check()?;
                 let wid = number(&id);
                 let n = blocking(move || native::tab_by(pid, wid, tab)).await?;
-                if let Some(n) = n
-                    && self.close_tab(pid, &id, n).await
-                {
+                let Some(n) = n else { continue };
+                if used(&id) && blocking(move || native::tab_on(pid, wid, n)).await? {
+                    native::tab_forget(n);
+                } else if self.close_tab(pid, &id, n).await {
                     closed.push(format!("a tab in {app}"));
                 }
             }
@@ -1166,6 +1187,8 @@ impl Engine {
                 let sure = !first || tabs.is_some_and(|t| t.len() == 1);
                 self.came_up(r, string(&one["app"]), before, wins, since, sure);
                 self.look_at_tabs(&id, false).await?;
+            } else {
+                give([string(&one["windowId"]).to_owned()]);
             }
             return Ok(Some((*one).clone()));
         }
@@ -1618,14 +1641,15 @@ fn an_app_goes_on_to_the_agent_that_is_still_in_it() {
         what: What::App(vec!["w-90001".into()]),
     };
     // Nobody else is in it: it stays with the one that opened it.
-    let app = hand_on(app).unwrap();
+    STARTED.lock().unwrap().insert(900_001, "hand-ana".into());
+    let app = hand_on("hand-ana", app).unwrap();
     journal(
         "hand-ben",
         "Handed",
         900_001,
         What::Window("w-90002".into()),
     );
-    assert!(hand_on(app).is_none());
+    assert!(hand_on("hand-ana", app).is_none());
     let has = |o: &Opened| matches!(o.what, What::App(_));
     assert!(JOURNAL.lock().unwrap()["hand-ben"].iter().any(has));
     assert_eq!(STARTED.lock().unwrap()[&900_001], "hand-ben");

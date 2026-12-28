@@ -948,7 +948,7 @@ int zoop_new_window(unsigned int pid, int by_name) {
                     if ([zoop_attr((__bridge AXUIElementRef)item,kAXMenuItemCmdCharAttribute) isEqual:@"N"] &&
                         [zoop_attr((__bridge AXUIElementRef)item,kAXMenuItemCmdModifiersAttribute) isEqual:@0]) {
                         id name = zoop_attr((__bridge AXUIElementRef)item,kAXTitleAttribute);
-                        NSString *own = @"^New( (.* )?(Window|Document|File|Spreadsheet|Presentation|Workbook|Image))?(…|\\.{3})?$";
+                        NSString *own = @"^New( (.* )?(Window|Document|Spreadsheet|Presentation|Workbook)| Window with .*)?(…|\\.{3})?$";
                         if (by_name && !([name isKindOfClass:NSString.class] &&
                             [name rangeOfString:own options:NSRegularExpressionSearch].length)) return 0;
                         return AXUIElementPerformAction((__bridge AXUIElementRef)item,kAXPressAction)==kAXErrorSuccess;

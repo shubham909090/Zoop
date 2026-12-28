@@ -2640,6 +2640,60 @@ impl Simple {
         }
     }
     /// Where to start when there is nothing to type into yet.
+    /// The buttons that make up this text, in a window that is all buttons: a calculator, a dial
+    /// pad, the letters of a word game. Only where every digit, or every letter, has one.
+    fn keypad(&self, window: &str, text: &str) -> Option<Vec<Control>> {
+        let button = |names: &[&str]| -> Option<&Control> {
+            let fits = |c: &&Control| {
+                c.window == window
+                    && c.role == "button"
+                    && names.iter().any(|n| c.name == *n || plain(&c.also) == *n)
+            };
+            let mut all = self.controls.iter().filter(fits);
+            all.next().filter(|_| all.next().is_none())
+        };
+        let key = |c: char| {
+            let c = c.to_lowercase().to_string();
+            button(match c.as_str() {
+                "0" => &["0", "zero"],
+                "1" => &["1", "one"],
+                "2" => &["2", "two"],
+                "3" => &["3", "three"],
+                "4" => &["4", "four"],
+                "5" => &["5", "five"],
+                "6" => &["6", "six"],
+                "7" => &["7", "seven"],
+                "8" => &["8", "eight"],
+                "9" => &["9", "nine"],
+                "+" => &["+", "add", "plus"],
+                "-" | "−" => &["-", "−", "subtract", "minus"],
+                "*" | "×" => &["*", "×", "multiply", "multiply by", "times"],
+                "/" | "÷" => &["/", "÷", "divide", "divide by"],
+                "=" | "\n" => &["=", "equals", "enter"],
+                "." => &[
+                    ".",
+                    "point",
+                    "decimal point",
+                    "decimal separator",
+                    "decimal",
+                ],
+                "%" => &["%", "per cent", "percent"],
+                "(" => &["(", "open parenthesis", "left parenthesis"],
+                ")" => &[")", "close parenthesis", "right parenthesis"],
+                other => return button(&[other]),
+            })
+        };
+        let pad = ('0'..='9').all(|c| key(c).is_some()) || ('a'..='z').all(|c| key(c).is_some());
+        if !pad || self.typing.fields > 0 || text.chars().count() > 100 {
+            return None;
+        }
+        // Like the text of a box, a new number takes the place of what is there.
+        let new = text.starts_with(|c: char| c.is_ascii_digit() || c == '(');
+        let clear = button(&["all clear", "clear", "ac", "c"]).filter(|_| new);
+        let typed = text.chars().filter(|c| *c == '\n' || !c.is_whitespace());
+        let keys: Option<Vec<_>> = typed.map(key).collect();
+        Some(clear.into_iter().chain(keys?).cloned().collect())
+    }
     fn openers(&self, window: &str) -> String {
         let names: Vec<String> = self
             .controls
@@ -3175,6 +3229,34 @@ impl Simple {
         };
         let theirs = |w: &&V| w["byAgent"] != true;
         let own = open.iter().copied().find(theirs);
+        // The agent works in a window of its own. What the user or another agent has open stays
+        // as it is, unless the task is about that.
+        if let Some(w) = open.first()
+            && !validation::browser(string(&w["app"]))
+            && open.iter().all(|w| w["own"] != true)
+            && (own.is_none() || one_more(string(&w["app"])))
+        {
+            let app = string(&w["app"]).to_owned();
+            let ask = json!({"op":"launch","app":installed(name)?,"own":true});
+            let v = self.engine(ask).await?;
+            if v["windows"].as_array().is_some_and(|w| !w.is_empty()) {
+                let user: Vec<_> = open.iter().filter(|w| theirs(w)).take(6).collect();
+                let has = if user.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        ". The user has this open there. Only if the task is about it, use read_window with its id:\n{}\nThis is yours",
+                        user.iter()
+                            .map(|w| window_line(w))
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    )
+                };
+                self.leave();
+                let said = format!("a new window of your own in {app}{has}");
+                return self.opened(&said, &app, &v).await;
+            }
+        }
         let page =
             " For a page call open_website with its address: it opens in a window of its own.";
         if own.is_none()
@@ -3188,22 +3270,22 @@ impl Simple {
             }
             let theirs: Vec<_> = open.iter().map(|w| window_line(w)).collect();
             let app = app.to_owned();
-            // One of its own, the way a person gets one more.
             self.leave();
-            let ask = json!({"op":"launch","app":installed(name)?,"own":true});
-            let v = self.engine(ask).await?;
-            if v["windows"].as_array().is_some_and(|w| !w.is_empty()) {
-                let said = format!("a window of your own in {app}");
-                return self.opened(&said, &app, &v).await;
-            }
             return Ok(format!(
                 "{app} is open, and another agent works in it. There is no second window to have. If your task needs this app, wait a moment, then use read_window with one of these, and leave what the other agent does there as it is.\n{}",
                 theirs.join("\n")
             ));
         }
         // Already open: use it where it is, without bringing it in front of the user.
-        let front = open.iter().copied().filter(theirs);
-        let front = front.clone().find(|w| w["focused"] == true).or(own);
+        let of_mine = open.iter().any(|w| w["own"] == true && theirs(w));
+        let front = open
+            .iter()
+            .copied()
+            .filter(|w| theirs(w) && (!of_mine || w["own"] == true));
+        let front = front
+            .clone()
+            .find(|w| w["focused"] == true)
+            .or(front.clone().next());
         if let Some(w) = front.or(open.first().copied()) {
             let id = string(&w["windowId"]).to_owned();
             if w["minimized"] == true {
@@ -3730,10 +3812,15 @@ impl Simple {
                 && (grown(&c.row, &was.row) || grown(&was.row, &c.row))
         };
         let rows: Vec<_> = named.iter().filter(row).collect();
+        // Of several with this name only the one in its row is meant, also when it is gone.
+        let other = |c: &&&Control| {
+            let twin = !was.called.0.is_empty() && !was.row.is_empty();
+            twin && !rows.iter().any(|r| r.reference == c.reference)
+        };
         let c = match (named.as_slice(), rows.as_slice()) {
-            ([one], _) => **one,
+            ([one], _) if !other(one) => **one,
             (_, [one]) => ***one,
-            _ if all.len() == was.of => all.get(was.at?).filter(same)?,
+            _ if all.len() == was.of => all.get(was.at?).filter(same).filter(|c| !other(c))?,
             _ => return None,
         };
         Some(c)
@@ -3819,6 +3906,26 @@ impl Simple {
                 return self.type_block(&window, into.as_ref(), &whole, true).await;
             }
         }
+        if wanted(args).is_empty() {
+            let window = self.target(&window_of(args)).await?;
+            if self.typing.window != window {
+                self.read(&window, "", 1).await?;
+            }
+            let all = if enter && !text.ends_with('=') {
+                format!("{text}\n")
+            } else {
+                text.clone()
+            };
+            if let Some(keys) = self.keypad(&window, &all) {
+                self.on(&window);
+                for key in &keys {
+                    let press = json!({"op":"click","ref":key.reference});
+                    self.act(key, press).await?;
+                }
+                let done = format!("Pressed the buttons for \"{}\".", short(&text, 60));
+                return self.after(&done, 400).await;
+            }
+        }
         const ONE_BOX: &str = "Nothing was typed: a tab goes on to the next box here. Fill one box at a time, with control set to its name.";
         let into = if !wanted(args).is_empty() {
             Some(self.control(args, Kind::Field).await?)
@@ -3899,9 +4006,14 @@ impl Simple {
                     ensure!(has.is_some_and(|(_, has)| has), ONE_BOX);
                 }
                 Err(_) if !is_field(&c.role) => bail!(
-                    "{} is a {}, not a text box, so nothing was typed. Click it first if it opens one.",
+                    "{} is a {}, not a text box, so nothing was typed. {}",
                     c.called(),
-                    kind_of(&c.role)
+                    kind_of(&c.role),
+                    if self.keypad(&c.window, "").is_some() {
+                        "Leave control out and give all of it at once, e.g. text=\"12+3=\": that presses its buttons one after another."
+                    } else {
+                        "Click it first if it opens one."
+                    }
                 ),
                 Err(e) => return Err(e),
             }
@@ -4151,6 +4263,14 @@ impl Simple {
             near.join("; ")
         )
     }
+}
+/// Whether this app has one more window for whoever asks. On a Mac its menu tells.
+fn one_more(app: &str) -> bool {
+    const THESE: [&str; 7] = [
+        "notepad", "wordpad", "mspaint", "explorer", "winword", "excel", "powerpnt",
+    ];
+    let app = app.to_lowercase();
+    MAC || THESE.contains(&app.trim_end_matches(".exe"))
 }
 /// The words with this name in the picture of a window, when only one thing can be meant.
 fn in_picture(seen: &V, window: &str, name: &str) -> Result<Option<Control>> {
@@ -5596,6 +5716,85 @@ mod tests {
             s.expect(&win("w-8")).await.unwrap();
             assert_eq!(s.window.as_deref(), Some("w-8"));
         }
+    }
+    #[tokio::test]
+    async fn text_on_a_window_of_buttons_presses_them() {
+        let names = [
+            "All Clear",
+            "Divide",
+            "7",
+            "8",
+            "9",
+            "Multiply",
+            "4",
+            "5",
+            "6",
+            "Subtract",
+            "1",
+            "2",
+            "3",
+            "Add",
+            "0",
+            "Point",
+            "Equals",
+            "Mode",
+        ];
+        let pad: Vec<V> = names
+            .iter()
+            .map(|n| json!({"role":"button","name":n,"ref":format!("@a:{n}")}))
+            .collect();
+        let (mut s, view, _, log) = scene(json!(pad));
+        let pressed = |log: &Arc<Mutex<Vec<V>>>| -> String {
+            let all: Vec<V> = std::mem::take(&mut *log.lock().unwrap());
+            let refs = all.iter().map(|r| string(&r["ref"]).replace("@a:", ""));
+            refs.collect::<Vec<_>>().join(" ")
+        };
+        s.call("read_window", &json!({})).await;
+        let (text, _, failed) = s.call("type_text", &json!({"text":"12 × 3.5="})).await;
+        assert!(!failed && text.contains("Pressed the buttons"), "{text}");
+        let all = "All Clear 1 2 Multiply 3 Point 5 Equals";
+        assert_eq!(pressed(&log), all);
+        // It goes on with what is there, and Enter is its button too.
+        s.call("type_text", &json!({"text":"+4","enter":true}))
+            .await;
+        assert_eq!(pressed(&log), "Add 4 Equals");
+        // Not every part has a button: nothing is pressed.
+        let (_, _, failed) = s.call("type_text", &json!({"text":"12 apples"})).await;
+        assert!(failed && pressed(&log).is_empty());
+        // Pages of a list are no keypad.
+        view.lock().unwrap().truncate(5);
+        s.call("read_window", &json!({})).await;
+        let (_, _, failed) = s.call("type_text", &json!({"text":"78"})).await;
+        assert!(failed && pressed(&log).is_empty());
+    }
+    #[tokio::test]
+    async fn an_app_the_user_works_in_gives_the_agent_a_window_of_its_own() {
+        let (mut s, _, wins, log) = scene(json!([{"role":"button","name":"Go","ref":"@a:1"}]));
+        let win = |id: &str, title: &str| json!({"windowId":id,"app":"Finder","title":title});
+        wins.lock()
+            .unwrap()
+            .as_array_mut()
+            .unwrap()
+            .push(win("w-8", "Taxes"));
+        let asked = |log: &Arc<Mutex<Vec<V>>>| {
+            let own = |r: &V| r["op"] == "launch" && r["own"] == true;
+            log.lock().unwrap().iter().any(own)
+        };
+        // It is asked for one more. Here it has none to give, and the open one is shown.
+        let (text, _, failed) = s.call("open_app", &json!({"name":"Finder"})).await;
+        assert!(!failed && text.contains("Finder is open"), "{text}");
+        assert_eq!((asked(&log), s.window.as_deref()), (MAC, Some("w-8")));
+        // With one of its own it goes back to that, whatever is in front.
+        log.lock().unwrap().clear();
+        let mut mine = win("w-9", "Mine");
+        mine["own"] = json!(true);
+        {
+            let mut all = wins.lock().unwrap();
+            all[1]["focused"] = json!(true);
+            all.as_array_mut().unwrap().push(mine);
+        }
+        s.call("open_app", &json!({"name":"Finder"})).await;
+        assert_eq!((asked(&log), s.window.as_deref()), (false, Some("w-9")));
     }
     #[tokio::test]
     async fn what_other_agents_open_is_left_to_them() {
