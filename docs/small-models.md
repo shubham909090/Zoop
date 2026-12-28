@@ -21,7 +21,7 @@ The new jobs are the fair number. Sets 1 and 2 are where we found and fixed prob
 
 The model talks to the real Zoop client. Behind it is a pretend desktop with small, tidy apps, so nothing on a real screen moves and every run starts the same. Each job counts only if the right thing happened (and nothing else, for deletes and switches). Temperature 0, one run per job.
 
-Real apps are larger and messier, so expect lower numbers there. Apps that show their controls to screen readers work best. Games and custom-drawn canvases often show nothing, and need a model with vision (`--vision`).
+Real apps are larger and messier, so expect lower numbers there. Apps that show their controls to screen readers work best. Where an app draws everything itself, Zoop reads the words in its picture, on your computer, so a model without vision can still click them. Fast games are out of reach.
 
 ## Run it yourself
 
