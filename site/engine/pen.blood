@@ -1,0 +1,182 @@
+namespace run
+
+/// Draws the way of the ball. Raw points are 8 numbers: place, up, 1 where there is track, a mark.
+@derive(Copy)
+pub struct Pen { n: u64, at: V3, up: V3, track: f32, step: f32 }
+
+pub const RAW: u64 = 8
+
+pub fn put(mut raw: [f32], mut pen: Pen, p: V3) {
+    let i: u64 = pen.n * RAW
+    if i + RAW <= raw.len() {
+        raw[i] = p.x
+        raw[i + 1] = p.y
+        raw[i + 2] = p.z
+        raw[i + 3] = pen.up.x
+        raw[i + 4] = pen.up.y
+        raw[i + 5] = pen.up.z
+        raw[i + 6] = pen.track
+        raw[i + 7] = 0.0
+        pen.n += 1
+    }
+    pen.at = p
+}
+fn steps(len: f32, step: f32) -> u64 { std.f32.max(1.0, std.f32.ceil(len / step)).to_u64() }
+
+pub fn line(mut raw: [f32], mut pen: Pen, to: V3) {
+    let from: V3 = pen.at
+    let n: u64 = steps(length(sub(to, from)), pen.step)
+    for i in 1..=n { put(mut raw, mut pen, mix3(from, to, i.to_f32() / n.to_f32())) }
+}
+/// A smooth bend from here to there, leaving along `a` and arriving along `b`.
+pub fn bend(mut raw: [f32], mut pen: Pen, a: V3, b: V3, to: V3) {
+    let p0: V3 = pen.at
+    let p1: V3 = add(p0, a)
+    let p2: V3 = sub(to, b)
+    let n: u64 = steps(length(a) + length(b) + length(sub(to, p0)) * 0.6, pen.step)
+    for i in 1..=n {
+        let t: f32 = i.to_f32() / n.to_f32()
+        let q: f32 = 1.0 - t
+        let p: V3 = add(
+            add(mul(p0, q * q * q), mul(p1, 3.0 * q * q * t)),
+            add(mul(p2, 3.0 * q * t * t), mul(to, t * t * t)),
+        )
+        put(mut raw, mut pen, p)
+    }
+}
+/// To a corner and round it with radius `r`, ready to go on to `next`.
+pub fn corner(mut raw: [f32], mut pen: Pen, at: V3, next: V3, r: f32) {
+    let a: V3 = unit(sub(at, pen.at))
+    let b: V3 = unit(sub(next, at))
+    // Half of the turn, as a tangent: that much is cut off on both sides.
+    let c: f32 = dot(a, b)
+    let half: f32 = std.f32.sqrt((1.0 - c) / (1.0 + c))
+    let cut: f32 = r * half
+    let quarter: f32 = half / (1.0 + std.f32.sqrt(1.0 + half * half))
+    let reach: f32 = r * 1.3333 * quarter
+    line(mut raw, mut pen, sub(at, mul(a, cut)))
+    bend(mut raw, mut pen, mul(a, reach), mul(b, reach), add(at, mul(b, cut)))
+}
+/// A circle in the wall, from angle `a0` over `sweep`, rising `lift` on the way.
+pub fn round(mut raw: [f32], mut pen: Pen, c: V3, r: f32, a0: f32, sweep: f32, lift: f32) {
+    let n: u64 = steps(std.f32.max(sweep, -sweep) * r, pen.step)
+    for i in 1..=n {
+        let t: f32 = i.to_f32() / n.to_f32()
+        let (s, k) = std.f32.sin_cos(a0 + sweep * t)
+        put(mut raw, mut pen, v3(c.x + r * k, c.y + r * s, c.z + lift * smooth(t)))
+    }
+}
+/// A hop through the air: no track, `high` above the straight line, towards the viewer by `out`.
+pub fn hop(mut raw: [f32], mut pen: Pen, to: V3, high: f32, out: f32) {
+    let from: V3 = pen.at
+    let was: f32 = pen.track
+    pen.track = 0.0
+    let n: u64 = steps(length(sub(to, from)) + high + out, pen.step)
+    for i in 1..=n {
+        let t: f32 = i.to_f32() / n.to_f32()
+        let arc: f32 = 4.0 * t * (1.0 - t)
+        let p: V3 = mix3(from, to, t)
+        put(mut raw, mut pen, v3(p.x, p.y - high * arc, p.z + out * arc))
+    }
+    pen.track = was
+}
+/// A coil that opens upwards and to the viewer, `turns` times round on the way down.
+pub fn coil(mut raw: [f32], mut pen: Pen, c: V3, rx: f32, drop: f32, turns: f32) {
+    let n: u64 = steps(turns * std.f32.TAU * rx, pen.step)
+    let was: V3 = pen.up
+    for i in 1..=n {
+        let t: f32 = i.to_f32() / n.to_f32()
+        let (s, k) = std.f32.sin_cos(std.f32.TAU * turns * t)
+        let ease: f32 = smooth(std.f32.min(t, 1.0 - t) * 9.0)
+        pen.up = unit(mix3(was, v3(-0.35 * k, -0.8, 0.6), ease))
+        // Starts at the back: behind is higher on the page, in front is lower.
+        put(mut raw, mut pen, v3(c.x + rx * s, c.y + drop * t - rx * 0.34 * k + rx * 0.34, c.z + rx * 0.8 * (1.0 - k)))
+    }
+    pen.up = was
+}
+/// Here something happens: its number, to find it again later.
+pub fn mark(mut raw: [f32], pen: Pen, id: f32) {
+    if pen.n > 0 { raw[(pen.n - 1) * RAW + 7] = id }
+}
+
+pub const PT: u64 = 13
+
+/// Even steps along the drawn way: place, direction, up, length so far, track, mark, and how
+/// far one has scrolled by then.
+pub fn even(mut raw: [f32], n: u64, step: f32, mut pts: [f32]) -> u64 {
+    // Corners get round, but hops and marks stay where they are.
+    for _ in 0..10u64 {
+        let px: f32 = raw[0]
+        let py: f32 = raw[1]
+        let pz: f32 = raw[2]
+        for i in 1..n - 1 {
+            let a: u64 = i * RAW
+            let (x, y, z) = (raw[a], raw[a + 1], raw[a + 2])
+            if raw[a + 6] > 0.5 {
+                raw[a] = x * 0.5 + (px + raw[a + RAW]) * 0.25
+                raw[a + 1] = y * 0.5 + (py + raw[a + RAW + 1]) * 0.25
+                raw[a + 2] = z * 0.5 + (pz + raw[a + RAW + 2]) * 0.25
+            }
+            px = x
+            py = y
+            pz = z
+        }
+    }
+    let count: u64 = 0
+    let done: f32 = 0.0
+    let next: f32 = 0.0
+    let pending: f32 = 0.0
+    for i in 0..n - 1 {
+        let a: u64 = i * RAW
+        let p: V3 = v3(raw[a], raw[a + 1], raw[a + 2])
+        let q: V3 = v3(raw[a + RAW], raw[a + RAW + 1], raw[a + RAW + 2])
+        let len: f32 = length(sub(q, p))
+        if raw[a + 7] > 0.0 { pending = raw[a + 7] }
+        while next <= done + len && len > 0.0 && (count + 1) * PT <= pts.len() {
+            let t: f32 = (next - done) / len
+            let o: u64 = count * PT
+            let at: V3 = mix3(p, q, t)
+            pts[o] = at.x
+            pts[o + 1] = at.y
+            pts[o + 2] = at.z
+            for k: u64 in 0..3 { pts[o + 6 + k] = mix(raw[a + 3 + k], raw[a + RAW + 3 + k], t) }
+            pts[o + 9] = next
+            pts[o + 10] = std.f32.min(raw[a + 6], raw[a + RAW + 6])
+            pts[o + 11] = pending
+            pending = 0.0
+            count += 1
+            next += step
+        }
+        done += len
+    }
+    if count > 0 { pts[(count - 1) * PT + 11] = std.f32.max(pending, raw[(n - 1) * RAW + 7]) }
+    for i in 0..count {
+        let o: u64 = i * PT
+        let b: u64 = if i + 1 < count { o + PT } else { o }
+        let a: u64 = if i > 0 { o - PT } else { o }
+        let t: V3 = unit(v3(pts[b] - pts[a], pts[b + 1] - pts[a + 1], pts[b + 2] - pts[a + 2]))
+        let u: V3 = v3(pts[o + 6], pts[o + 7], pts[o + 8])
+        let up: V3 = unit(sub(u, mul(t, dot(u, t))))
+        pts[o + 3] = t.x
+        pts[o + 4] = t.y
+        pts[o + 5] = t.z
+        pts[o + 6] = up.x
+        pts[o + 7] = up.y
+        pts[o + 8] = up.z
+    }
+    count
+}
+
+/// Where the ball is after `s`, and which way is up there.
+pub fn on_way(pts: [f32], n: u64, step: f32, s: f32) -> (V3, V3, V3) {
+    let f: f32 = std.f32.max(0.0, std.f32.min(s / step, (n - 1).to_f32() - 0.001))
+    let i: u64 = std.f32.floor(f).to_u64()
+    let t: f32 = f - i.to_f32()
+    let a: u64 = i * PT
+    let b: u64 = a + PT
+    (
+        v3(mix(pts[a], pts[b], t), mix(pts[a + 1], pts[b + 1], t), mix(pts[a + 2], pts[b + 2], t)),
+        unit(v3(mix(pts[a + 3], pts[b + 3], t), mix(pts[a + 4], pts[b + 4], t), mix(pts[a + 5], pts[b + 5], t))),
+        unit(v3(mix(pts[a + 6], pts[b + 6], t), mix(pts[a + 7], pts[b + 7], t), mix(pts[a + 8], pts[b + 8], t))),
+    )
+}

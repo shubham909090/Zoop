@@ -1,0 +1,187 @@
+namespace run
+
+/// One moulded part: a box with round corners and edges. A ball is one that is all corner.
+pub const PART: u64 = 32
+pub const INST: u64 = 16
+
+@derive(Copy)
+pub struct Part {
+    at: V3
+    half: V3
+    corner: f32
+    edge: f32
+    color: V3
+    rough: f32 = 0.35
+    /// What it does when the ball is past `mark`: see `Moves`.
+    moves: f32 = 0.0
+    mark: f32 = 0.0
+    amount: f32 = 0.0
+    to: V3 = V3 { x: 0.0, y: 0.0, z: 0.0 }
+    label: f32 = -1.0
+    size: f32 = 0.0
+    shift: f32 = 0.0
+    cream: f32 = 0.0
+    link: f32 = 0.0
+    /// The point it turns around when it falls.
+    pivot: V3 = V3 { x: 0.0, y: 0.0, z: 0.0 }
+}
+
+pub const PRESS: f32 = 1.0
+pub const SLIDE: f32 = 2.0
+pub const LIGHT: f32 = 3.0
+pub const FALL: f32 = 4.0
+pub const TYPED: f32 = 5.0
+pub const LINK: f32 = 6.0
+
+pub const CREAM: V3 = V3 { x: 0.98, y: 0.955, z: 0.9 }
+pub const INK: V3 = V3 { x: 0.115, y: 0.122, z: 0.15 }
+pub const GREEN: V3 = V3 { x: 0.13, y: 0.88, z: 0.56 }
+pub const TOMATO: V3 = V3 { x: 1.0, y: 0.31, z: 0.19 }
+pub const YELLOW: V3 = V3 { x: 1.0, y: 0.76, z: 0.13 }
+pub const BLUE: V3 = V3 { x: 0.18, y: 0.35, z: 1.0 }
+pub const STONE: V3 = V3 { x: 0.83, y: 0.8, z: 0.74 }
+
+pub fn place(mut parts: [f32], mut n: u64, p: Part) {
+    let o: u64 = n * PART
+    if o + PART > parts.len() { return }
+    let all: [f32; 32] = [
+        p.at.x, p.at.y, p.at.z, p.corner,
+        p.half.x, p.half.y, p.half.z, p.edge,
+        p.color.x, p.color.y, p.color.z, p.rough,
+        p.moves, p.mark, p.amount, p.link,
+        p.to.x, p.to.y, p.to.z, 0.0,
+        0.0, p.label, p.size, p.shift,
+        p.cream, p.pivot.x, p.pivot.y, p.pivot.z,
+        0.0, 0.0, 0.0, 0.0,
+    ]
+    for i: u64 in 0..32 { parts[o + i] = all[i] }
+    n += 1
+}
+
+/// The mesh every part is made from: rings around a corner angle and an edge angle. Six numbers
+/// each: which corner (x, y), the corner angle as cos and sin, the edge angle as cos and sin.
+pub fn shape(mut verts: [f32], mut order: [u32]) -> u32 {
+    let around: u64 = 36
+    let up: u64 = 14
+    let n: u64 = 0
+    for j: u64 in 0..up {
+        // Half of the rings round the back edge, half the front one.
+        let back: bool = j < up / 2
+        let k: f32 = (j % (up / 2)).to_f32() / (up / 2 - 1).to_f32()
+        let b: f32 = if back { (k - 1.0) * std.f32.HALF_PI } else { k * std.f32.HALF_PI }
+        let (sb, cb) = std.f32.sin_cos(b)
+        for i: u64 in 0..around {
+            let q: u64 = i / 9
+            let a: f32 = (q.to_f32() + (i % 9).to_f32() / 8.0) * std.f32.HALF_PI
+            let (sa, ca) = std.f32.sin_cos(a)
+            let o: u64 = n * 6
+            verts[o] = if q == 0 || q == 3 { 1.0 } else { -1.0 }
+            verts[o + 1] = if q < 2 { 1.0 } else { -1.0 }
+            verts[o + 2] = ca
+            verts[o + 3] = sa
+            verts[o + 4] = if back && k == 0.0 { 0.0 } else { cb }
+            verts[o + 5] = if back { std.f32.min(sb, -0.00001) } else { std.f32.max(sb, 0.00001) }
+            n += 1
+        }
+    }
+    let at: u64 = 0
+    for j: u64 in 0..up - 1 {
+        for i: u64 in 0..around {
+            let a: u64 = j * around + i
+            let b: u64 = j * around + (i + 1) % around
+            for v: u64 in [a, b, a + around, b, b + around, a + around] {
+                order[at] = v.to_u32()
+                at += 1
+            }
+        }
+    }
+    // The flat front and back.
+    for i: u64 in 1..around - 1 {
+        let top: u64 = (up - 1) * around
+        for v: u64 in [top, top + i, top + i + 1, 0, i + 1, i] {
+            order[at] = v.to_u32()
+            at += 1
+        }
+    }
+    at.to_u32()
+}
+
+/// The track: a gutter with round lips along the way. Eight numbers each: place, the way it
+/// faces, the length so far, and 0 inside the gutter or 1 outside. Leaves in `pts` where the
+/// triangles of each ring start, so that only those near the window need to be drawn.
+pub fn track(mut pts: [f32], n: u64, wide: f32, mut verts: [f32], mut order: [u32]) -> u32 {
+    let ring: u64 = 25
+    let g: f32 = wide * 0.35
+    let lip: f32 = (wide * 0.5 - g * 0.97) * 0.5
+    let high: f32 = g * 0.78
+    let deep: f32 = wide * 0.2
+    let at: u64 = 0
+    let v: u64 = 0
+    for i: u64 in 0..n {
+        let o: u64 = i * PT
+        if (v + 1) * ring * 8 > verts.len() { break }
+        let p: V3 = v3(pts[o], pts[o + 1], pts[o + 2])
+        let t: V3 = v3(pts[o + 3], pts[o + 4], pts[o + 5])
+        let u: V3 = v3(pts[o + 6], pts[o + 7], pts[o + 8])
+        let b: V3 = cross(t, u)
+        for k: u64 in 0..ring {
+            let (x, y, nx, ny, body) = side(k, g, lip, high, deep, wide * 0.5)
+            let q: V3 = add(p, add(mul(b, x), mul(u, y)))
+            let m: V3 = add(mul(b, nx), mul(u, ny))
+            let w: u64 = (v * ring + k) * 8
+            verts[w] = q.x
+            verts[w + 1] = q.y
+            verts[w + 2] = q.z
+            verts[w + 3] = m.x
+            verts[w + 4] = m.y
+            verts[w + 5] = m.z
+            verts[w + 6] = pts[o + 9]
+            verts[w + 7] = body
+        }
+        let on: bool = pts[o + 10] > 0.5
+        let from: bool = on && i > 0 && pts[o - PT + 10] > 0.5
+        pts[o + 11] = at.to_f32()
+        if from {
+            for k: u64 in 0..ring {
+                let a: u64 = (v - 1) * ring + k
+                let c: u64 = (v - 1) * ring + (k + 1) % ring
+                for w: u64 in [a, c, a + ring, c, c + ring, a + ring] {
+                    order[at] = w.to_u32()
+                    at += 1
+                }
+            }
+        }
+        // Both ends are closed, all from the middle of the underside.
+        if on && !(from && i + 1 < n && pts[o + PT + 10] > 0.5) {
+            for k: u64 in 0..ring {
+                for w: u64 in [v * ring + 16, v * ring + k, v * ring + (k + 1) % ring] {
+                    order[at] = w.to_u32()
+                    at += 1
+                }
+            }
+        }
+        v += 1
+    }
+    at.to_u32()
+}
+/// One point of the gutter seen from the front: across, up, the way it faces, inside or not.
+fn side(k: u64, g: f32, lip: f32, high: f32, deep: f32, half: f32) -> (f32, f32, f32, f32, f32) {
+    if k < 9 {
+        let a: f32 = (k.to_f32() / 8.0 - 0.5) * 2.0 * 1.33
+        let (s, c) = std.f32.sin_cos(a)
+        return (g * s, g - g * c, -s, c, 0.0)
+    }
+    if k < 14 {
+        let a: f32 = (1.0 - (k - 9).to_f32() / 4.0) * std.f32.PI
+        let (s, c) = std.f32.sin_cos(a)
+        return (half - lip + lip * c, high + lip * s, c, s, 1.0)
+    }
+    if k == 14 { return (half, -deep, 0.9, -0.44, 1.0) }
+    if k == 15 { return (half - lip, -deep - lip * 0.5, 0.0, -1.0, 1.0) }
+    if k == 16 { return (0.0, -deep - lip * 0.5, 0.0, -1.0, 1.0) }
+    if k == 17 { return (lip - half, -deep - lip * 0.5, 0.0, -1.0, 1.0) }
+    if k == 18 { return (-half, -deep, -0.9, -0.44, 1.0) }
+    let a: f32 = (1.0 - (k - 19).to_f32() / 5.0) * std.f32.PI
+    let (s, c) = std.f32.sin_cos(a)
+    (lip - half + lip * c, high + lip * s, c, s, 1.0)
+}

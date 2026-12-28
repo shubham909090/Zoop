@@ -1,0 +1,367 @@
+namespace run
+
+// What `st` holds.
+const MARKS: u64 = 16
+const KNOTS: u64 = 80
+pub const BALL: u64 = 8
+const FOCUS: f32 = 0.46
+
+/// Finds the marks again on the even points and ties the scrolling to the way of the ball.
+fn tie(inp: [f32], mut pts: [f32], n: u64, mut st: [f32]) {
+    let far: f32 = 0.0
+    let first: f32 = 0.0
+    for i in 0..n {
+        let o: u64 = i * PT
+        if i > 0 {
+            let dy: f32 = pts[o + 1] - pts[o - PT + 1]
+            let dx: f32 = std.f32.max(pts[o] - pts[o - PT], pts[o - PT] - pts[o])
+            let dz: f32 = std.f32.max(pts[o + 2] - pts[o - PT + 2], pts[o - PT + 2] - pts[o + 2])
+            far += std.f32.max(dy, 0.0) + 0.3 * (dx + dz)
+        }
+        pts[o + 12] = far
+        let id: f32 = pts[o + 11]
+        if id >= 100.0 {
+            let k: u64 = KNOTS + (id - 100.0).to_u64() * 3
+            st[k] = pts[o + 9]
+            st[k + 1] = pts[o + 1]
+            st[k + 2] = far
+        } else if id > 0.0 {
+            st[MARKS + id.to_u64()] = pts[o + 9]
+        }
+    }
+    // The page ends before the last places are in the middle of the window: get there earlier.
+    let count: u64 = st[8].to_u64()
+    let limit: f32 = inp[4] + inp[1] * FOCUS - 6.0
+    for j: u64 in 0..count {
+        let k: u64 = KNOTS + (count - 1 - j) * 3
+        st[k + 1] = std.f32.min(st[k + 1], limit)
+        limit = st[k + 1] - inp[1] * 0.04
+    }
+    first = std.f32.max(inp[1] * FOCUS, st[KNOTS + 1])
+    if count > 1 { st[KNOTS + 1] = std.f32.min(first, st[KNOTS + 4] - 10.0) }
+}
+
+/// How far along the ball should be when the page is scrolled this far.
+fn wanted(inp: [f32], pts: [f32], st: [f32], scroll: f32) -> f32 {
+    let y: f32 = scroll + inp[1] * FOCUS
+    let count: u64 = st[8].to_u64()
+    let k: u64 = KNOTS
+    if y <= st[k + 1] || count < 2 { return st[k] }
+    for i in 1..count {
+        let b: u64 = KNOTS + i * 3
+        if y <= st[b + 1] {
+            let a: u64 = b - 3
+            let t: f32 = (y - st[a + 1]) / std.f32.max(1.0, st[b + 1] - st[a + 1])
+            let far: f32 = mix(st[a + 2], st[b + 2], t)
+            // The point that is that far, by halves.
+            let lo: u64 = 0
+            let hi: u64 = st[3].to_u64() - 1
+            while lo + 1 < hi {
+                let m: u64 = (lo + hi) / 2
+                if pts[m * PT + 12] <= far { lo = m } else { hi = m }
+            }
+            let (f0, f1) = (pts[lo * PT + 12], pts[hi * PT + 12])
+            let u: f32 = if f1 > f0 { clamp01((far - f0) / (f1 - f0)) } else { 0.0 }
+            return mix(pts[lo * PT + 9], pts[hi * PT + 9], u)
+        }
+    }
+    st[KNOTS + (count - 1) * 3]
+}
+
+/// Loose marbles, dropped in once so that they lie still when somebody gets there.
+fn fill(inp: [f32], mut balls: [f32], mut st: [f32]) {
+    let pit: Rect = rect(inp, 11)
+    let size: f32 = std.f32.clamp(inp[0] * 0.021, 11.0, 30.0)
+    let across: f32 = std.f32.floor(inp[0] / (size * 2.6))
+    let count: u64 = std.f32.min((balls.len() / BALL).to_f32(), across * 12.0).to_u64()
+    let seed: u32 = 7
+    for i in 0..count {
+        let a: f32 = random(mut seed)
+        let b: f32 = random(mut seed)
+        let o: u64 = i * BALL
+        let r: f32 = size * (0.72 + 0.62 * a * a)
+        let col: f32 = i.to_f32() % across
+        balls[o] = (col + 0.3 + 0.4 * b) * inp[0] / across
+        balls[o + 1] = pit.y + pit.h - size - std.f32.floor(i.to_f32() / across) * size * 1.5
+        balls[o + 2] = r + random(mut seed) * size * 3.6
+        for k: u64 in 0..3 { balls[o + 3 + k] = balls[o + k] }
+        balls[o + 6] = r
+        balls[o + 7] = std.f32.floor(random(mut seed) * 5.999)
+    }
+    st[200] = count.to_f32()
+    st[203] = size
+    let far: V3 = v3(-9999.0, 0.0, 0.0)
+    for _ in 0..150u64 { roll(inp, mut balls, st, far, far, 0.0, 1.0) }
+    st[201] = 0.0
+}
+@overflow(wrap)
+fn random(mut seed: u32) -> f32 {
+    seed = seed * 1664525 + 1013904223
+    ((seed >> 8) & 0xffff).to_f32() / 65536.0
+}
+
+/// One step for all marbles. `hand` pushes them away, `push` tells how hard. Returns the motion.
+fn roll(inp: [f32], mut balls: [f32], st: [f32], hand: V3, move_by: V3, push: f32, dt: f32) -> f32 {
+    let count: u64 = st[200].to_u64()
+    let pit: Rect = rect(inp, 11)
+    let floor: f32 = pit.y + pit.h
+    let size: f32 = st[203]
+    let deep: f32 = size * 5.4
+    let moved: f32 = 0.0
+    for i in 0..count {
+        let o: u64 = i * BALL
+        let r: f32 = balls[o + 6]
+        let p: V3 = v3(balls[o], balls[o + 1], balls[o + 2])
+        let v: V3 = mul(sub(p, v3(balls[o + 3], balls[o + 4], balls[o + 5])), 0.985)
+        let q: V3 = add(p, add(v, v3(0.0, size * 0.021 * dt, 0.0)))
+        let d: V3 = v3(q.x - hand.x, q.y - hand.y, 0.0)
+        let l: f32 = length(d)
+        if l < push && l > 0.01 {
+            q = add(q, add(mul(d, (push - l) / l * 0.18), v3(move_by.x * 0.12, move_by.y * 0.12, 0.0)))
+        }
+        for k: u64 in 0..3 { balls[o + 3 + k] = balls[o + k] }
+        balls[o] = q.x
+        balls[o + 1] = q.y
+        balls[o + 2] = std.f32.max(r, q.z)
+    }
+    for _ in 0..4u64 {
+        for i in 0..count {
+            let a: u64 = i * BALL
+            for j in i + 1..count {
+                let b: u64 = j * BALL
+                let dx: f32 = balls[b] - balls[a]
+                let near: f32 = balls[a + 6] + balls[b + 6]
+                if dx < near && dx > -near {
+                    let dy: f32 = balls[b + 1] - balls[a + 1]
+                    if dy < near && dy > -near {
+                        let dz: f32 = balls[b + 2] - balls[a + 2]
+                        let l2: f32 = dx * dx + dy * dy + dz * dz
+                        if l2 < near * near && l2 > 0.0001 {
+                            let l: f32 = std.f32.sqrt(l2)
+                            let k: f32 = (near - l) / l * 0.47
+                            balls[a] -= dx * k
+                            balls[a + 1] -= dy * k
+                            balls[a + 2] -= dz * k
+                            balls[b] += dx * k
+                            balls[b + 1] += dy * k
+                            balls[b + 2] += dz * k
+                        }
+                    }
+                }
+            }
+            let r: f32 = balls[a + 6]
+            balls[a] = std.f32.max(r, std.f32.min(inp[0] - r, balls[a]))
+            balls[a + 1] = std.f32.min(floor - r, balls[a + 1])
+            balls[a + 2] = std.f32.max(r, std.f32.min(deep - r, balls[a + 2]))
+        }
+    }
+    for i in 0..count {
+        let o: u64 = i * BALL
+        let d: V3 = v3(balls[o] - balls[o + 3], balls[o + 1] - balls[o + 4], balls[o + 2] - balls[o + 5])
+        let l: f32 = length(d)
+        // Rubbing against the floor and each other.
+        let k: f32 = if l < size * 0.012 { 0.6 } else { 0.03 }
+        balls[o + 3] += d.x * k
+        balls[o + 4] += d.y * k * 0.5
+        balls[o + 5] += d.z * k
+        moved = std.f32.max(moved, l)
+    }
+    moved / size
+}
+
+fn write(mut out: [f32], at: u64, p: V3, corner: f32, half: V3, edge: f32, q: Quat, c: V3, last: f32) {
+    let o: u64 = at * INST
+    if o + INST > out.len() { return }
+    let all: [f32; 16] = [
+        p.x, p.y, p.z, corner, half.x, half.y, half.z, edge, q.x, q.y, q.z, q.w, c.x, c.y, c.z, last,
+    ]
+    for i: u64 in 0..16 { out[o + i] = all[i] }
+}
+
+/// Every part as it is now. Returns how many springs still move.
+fn pose(inp: [f32], fin: [f32], mut parts: [f32], mut st: [f32], mut inst: [f32], mut text: [f32], dt: f32) -> f32 {
+    let s: f32 = st[0]
+    let near: f32 = st[6] * 2.4
+    let moving: f32 = 0.0
+    let labels: u64 = 0
+    let on: f32 = 0.0
+    let count: u64 = st[7].to_u64()
+    let (top, end) = (fin[0] - inp[1] * 0.6, fin[0] + inp[1] * 1.6)
+    for i in 0..count {
+        let o: u64 = i * PART
+        let at: V3 = v3(parts[o], parts[o + 1], parts[o + 2])
+        let half: V3 = v3(parts[o + 4], parts[o + 5], parts[o + 6])
+        let color: V3 = v3(parts[o + 8], parts[o + 9], parts[o + 10])
+        let moves: f32 = parts[o + 12]
+        let amount: f32 = parts[o + 14]
+        let p: f32 = parts[o + 19]
+        let v: f32 = parts[o + 20]
+        let q: Quat = Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }
+        if moves > 0.0 {
+            let d: f32 = s - st[MARKS + parts[o + 13].to_u64()]
+            let past: f32 = if d > 0.0 { 1.0 } else { 0.0 }
+            let aim: f32 = past
+            if moves == PRESS { aim = if d < near && d > -near * 0.4 { 1.0 } else { 0.0 } }
+            if moves == LINK { aim = if fin[7] == parts[o + 15] { 0.35 + 0.65 * fin[8] } else { 0.0 } }
+            if moves == FALL || moves == TYPED {
+                let speed: f32 = if moves == TYPED { 3.2 } else if past > 0.5 { 1.15 } else { 3.0 }
+                let to: f32 = if aim > p { std.f32.min(aim, p + speed * dt) } else { std.f32.max(aim, p - speed * dt) }
+                if to != p { moving += 1.0 }
+                p = to
+            } else {
+                for _ in 0..4u64 {
+                    v += ((aim - p) * 620.0 - v * 30.0) * dt * 0.25
+                    p += v * dt * 0.25
+                }
+                let left: f32 = std.f32.max(aim - p, p - aim) + std.f32.max(v, -v) * 0.02
+                if left > 0.002 { moving += 1.0 } else {
+                    p = aim
+                    v = 0.0
+                }
+            }
+            parts[o + 19] = p
+            parts[o + 20] = v
+            if moves == SLIDE {
+                on += past
+                at = add(at, v3(amount * p, 0.0, 0.0))
+            }
+            if moves == PRESS || moves == LINK { at = sub(at, v3(0.0, 0.0, amount * p)) }
+            if moves == LIGHT {
+                color = mix3(color, v3(parts[o + 16], parts[o + 17], parts[o + 18]), clamp01(p))
+                at = add(at, v3(0.0, 0.0, amount * p))
+            }
+            if moves == FALL && p > 0.0 {
+                q = turn(v3(0.0, 0.0, 1.0), amount * p * p)
+                let hinge: V3 = v3(parts[o + 25], parts[o + 26], parts[o + 27])
+                let drop: f32 = inp[1] * 1.7 * std.f32.max(0.0, p - 0.08) * p
+                at = add(add(hinge, rotate(q, sub(at, hinge))), v3(0.0, drop, 90.0 * p))
+            }
+        }
+        // Only what is near the window is drawn.
+        if at.y + half.y < top || at.y - half.y > end || (moves == FALL && p >= 1.0) { continue }
+        // Some parts are only words.
+        if half.y > 1.0 {
+            write(mut inst, st[210].to_u64(), at, parts[o + 3], half, parts[o + 7], q, color, parts[o + 11])
+            st[210] += 1.0
+        }
+        let label: f32 = parts[o + 21]
+        if label >= 0.0 {
+            let l: u64 = 160 + label.to_u64() * 5
+            let shown: f32 = if moves == TYPED { clamp01(p) } else { 1.0 }
+            let size: f32 = parts[o + 22]
+            let w: f32 = size * inp[l + 4] * shown
+            let shift: f32 = parts[o + 23]
+            let x: f32 = if shift < 0.0 { shift * half.x + w * 0.5 } else { 0.0 }
+            let ink: V3 = if parts[o + 24] > 0.5 { CREAM } else { INK }
+            if shown > 0.01 {
+                let place_at: V3 = add(at, rotate(q, v3(x, 0.0, half.z + 0.8)))
+                write(mut text, labels, place_at, w * 0.5, v3(inp[l], inp[l + 1], mix(inp[l], inp[l + 2], shown)), inp[l + 3], q, ink, size * 0.5)
+                labels += 1
+            }
+        }
+    }
+    st[211] = labels.to_f32()
+    st[213] = on
+    moving
+}
+
+pub fn build(inp: [f32], mut raw: [f32], mut pts: [f32], mut parts: [f32], mut st: [f32], mut balls: [f32]) -> u32 {
+    for i in 7..9 { st[i] = 0.0 }
+    let drawn: u64 = draw(inp, mut raw, mut parts, mut st)
+    let step: f32 = std.f32.clamp(st[5] * 0.13, 3.8, 8.0)
+    let n: u64 = even(mut raw, drawn, step, mut pts)
+    st[3] = n.to_f32()
+    st[4] = step
+    tie(inp, mut pts, n, mut st)
+    fill(inp, mut balls, mut st)
+    // Springs start where they belong, so a new layout does not set everything off.
+    st[0] = if st[2] < 1.0 { 0.0 } else { wanted(inp, pts, st, inp[6]) }
+    st[1] = 0.0
+    if st[15] == 0.0 { st[15] = 1.0 }
+    for i in 0..st[7].to_u64() {
+        let o: u64 = i * PART
+        let kind: f32 = parts[o + 12]
+        if kind > 0.0 && kind != PRESS && kind != LINK && st[0] > st[MARKS + parts[o + 13].to_u64()] {
+            parts[o + 19] = 1.0
+        }
+    }
+    n.to_u32()
+}
+
+/// One picture. Returns 1 while something still moves.
+pub fn frame(inp: [f32], fin: [f32], pts: [f32], mut parts: [f32], mut balls: [f32], mut st: [f32], mut inst: [f32], mut text: [f32]) -> u32 {
+    let dt: f32 = std.f32.clamp(fin[1], 0.001, 0.034)
+    let calm: bool = fin[9] > 0.5
+    let n: u64 = st[3].to_u64()
+    let was: f32 = st[0]
+    let aim: f32 = wanted(inp, pts, st, fin[0])
+    // The first time, the ball writes the word by itself.
+    if st[2] < 1.0 {
+        if fin[0] > inp[1] * 0.25 || calm { st[2] = 1.0 } else {
+            st[2] = std.f32.min(1.0, st[2] + dt / 3.1)
+            let t: f32 = st[2]
+            let e: f32 = if t < 0.5 { 2.0 * t * t } else { 1.0 - 2.0 * (1.0 - t) * (1.0 - t) }
+            aim = std.f32.min(aim, aim * mix(t, e, 0.75))
+            st[0] = aim
+            st[1] = 0.0
+        }
+    }
+    if calm { st[0] = aim } else {
+        for _ in 0..4u64 {
+            st[1] += ((aim - st[0]) * 210.0 - st[1] * 27.0) * dt * 0.25
+            st[0] += st[1] * dt * 0.25
+        }
+    }
+    st[0] = std.f32.max(0.0, std.f32.min(st[0], (n - 1).to_f32() * st[4]))
+    let (p, t, u) = on_way(pts, n, st[4], st[0])
+    let r: f32 = st[6]
+    let mid: V3 = add(p, mul(u, r * 1.04))
+    let spin: Quat = turn(cross(u, t), (st[0] - was) / r)
+    let q: Quat = qunit(qmul(spin, Quat { x: st[12], y: st[13], z: st[14], w: st[15] }))
+    st[12] = q.x
+    st[13] = q.y
+    st[14] = q.z
+    st[15] = q.w
+    write(mut inst, 0, mid, r, v3(r, r, r), r * 0.999, q, GREEN, 1.2)
+    st[210] = 1.0
+    st[214] = mid.x
+    st[215] = mid.y
+    st[216] = mid.z
+    let moving: f32 = pose(inp, fin, mut parts, mut st, mut inst, mut text, dt)
+
+    // The pit, only when it can be seen.
+    let pit: Rect = rect(inp, 11)
+    if pit.y < fin[0] + inp[1] * 1.25 {
+        let hand: V3 = v3(fin[3], fin[4], 0.0)
+        let old: V3 = v3(st[204], st[205], 0.0)
+        let by: V3 = if fin[10] > 0.5 && st[206] > 0.5 { sub(hand, old) } else { v3(0.0, 0.0, 0.0) }
+        st[204] = hand.x
+        st[205] = hand.y
+        st[206] = fin[10]
+        let reach: f32 = if fin[10] > 0.5 && length(by) > 0.2 { st[203] * 3.4 } else { 0.0 }
+        let splash: bool = st[0] > st[MARKS + 40] && was < st[MARKS + 40]
+        if reach > 0.0 || splash { st[201] = 40.0 }
+        if st[201] > 0.0 && !calm {
+            let motion: f32 = 0.0
+            for k: u64 in 0..2 {
+                let (h, w) = if splash && k == 0 { (mid, st[203] * 6.0) } else { (hand, reach) }
+                motion = roll(inp, mut balls, st, h, mul(by, 0.5), w, 1.0)
+            }
+            if motion < 0.01 { st[201] -= 1.0 } else { st[201] = std.f32.max(st[201], 20.0) }
+            moving += 1.0
+        }
+        let colors: [V3; 6] = [TOMATO, YELLOW, BLUE, CREAM, GREEN, INK]
+        for i in 0..st[200].to_u64() {
+            let o: u64 = i * BALL
+            let b: f32 = balls[o + 6]
+            let at: u64 = st[210].to_u64()
+            write(
+                mut inst, at, v3(balls[o], balls[o + 1], balls[o + 2]), b, v3(b, b, b), b * 0.999,
+                Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }, colors[balls[o + 7].to_u64()], 0.22,
+            )
+            st[210] += 1.0
+        }
+    }
+    let speed: f32 = std.f32.max(st[1], -st[1])
+    if moving > 0.0 || speed > 0.6 || st[2] < 1.0 { 1 } else { 0 }
+}

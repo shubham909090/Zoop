@@ -1,0 +1,56 @@
+namespace run
+
+@derive(Copy)
+pub struct V3 { x: f32, y: f32, z: f32 }
+
+pub fn v3(x: f32, y: f32, z: f32) -> V3 { V3 { x: x, y: y, z: z } }
+pub fn add(a: V3, b: V3) -> V3 { v3(a.x + b.x, a.y + b.y, a.z + b.z) }
+pub fn sub(a: V3, b: V3) -> V3 { v3(a.x - b.x, a.y - b.y, a.z - b.z) }
+pub fn mul(a: V3, k: f32) -> V3 { v3(a.x * k, a.y * k, a.z * k) }
+pub fn dot(a: V3, b: V3) -> f32 { a.x * b.x + a.y * b.y + a.z * b.z }
+pub fn cross(a: V3, b: V3) -> V3 {
+    v3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)
+}
+pub fn length(a: V3) -> f32 { std.f32.sqrt(dot(a, a)) }
+pub fn unit(a: V3) -> V3 {
+    let l: f32 = length(a)
+    if l < 0.000001 { v3(0.0, 0.0, 1.0) } else { mul(a, 1.0 / l) }
+}
+pub fn mix(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+pub fn mix3(a: V3, b: V3, t: f32) -> V3 { v3(mix(a.x, b.x, t), mix(a.y, b.y, t), mix(a.z, b.z, t)) }
+pub fn clamp01(x: f32) -> f32 { std.f32.max(0.0, std.f32.min(1.0, x)) }
+pub fn smooth(x: f32) -> f32 {
+    let t: f32 = clamp01(x)
+    t * t * (3.0 - 2.0 * t)
+}
+
+@derive(Copy)
+pub struct Quat { x: f32, y: f32, z: f32, w: f32 }
+
+pub fn turn(axis: V3, angle: f32) -> Quat {
+    let (s, c) = std.f32.sin_cos(angle * 0.5)
+    Quat { x: axis.x * s, y: axis.y * s, z: axis.z * s, w: c }
+}
+pub fn qmul(a: Quat, b: Quat) -> Quat {
+    Quat {
+        x: a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+        y: a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+        z: a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
+        w: a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z,
+    }
+}
+pub fn qunit(q: Quat) -> Quat {
+    let l: f32 = std.f32.sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w)
+    let k: f32 = if l > 0.0 { 1.0 / l } else { 1.0 }
+    Quat { x: q.x * k, y: q.y * k, z: q.z * k, w: q.w * k }
+}
+pub fn rotate(q: Quat, v: V3) -> V3 {
+    let u: V3 = v3(q.x, q.y, q.z)
+    let t: V3 = mul(cross(u, v), 2.0)
+    add(add(v, mul(t, q.w)), cross(u, t))
+}
+
+test "a quarter turn about z takes x to y" {
+    let r: V3 = rotate(turn(v3(0.0, 0.0, 1.0), std.f32.HALF_PI), v3(1.0, 0.0, 0.0))
+    assert std.f32.max(r.x, -r.x) < 0.0001 && r.y > 0.9999
+}

@@ -1,5 +1,7 @@
 # Zoop: computer use for any AI model
 
+[![The word zoop as a marble run, with a green ball rolling through it. Give your AI hands.](docs/zoop-hero.jpg)](https://getzoop.vercel.app/)
+
 **Your model can already think. Zoop gives it hands.** It opens, reads, clicks and types in the real apps on your Mac or Windows PC. The model needs no vision and no computer-use training: if it can call a tool, it can use Zoop, from a small open model in LM Studio to Claude Code and Codex.
 
 > **An 8B open model on a laptop: 18 of 18 jobs on our simulated desktop.** Six of those were new jobs we had not tuned for, and it got them on the first try. With tools made for big agents, the same model managed 1 of the first 6. [See the test and run it yourself](docs/small-models.md).
@@ -18,7 +20,7 @@ button "Submit"
 
 It's also **AnyDesk for AI agents**: with their permission, your agent can help on a friend's or customer's computer. They don't need an AI subscription.
 
-[Download](#downloads) · [Website](https://shubham909090.github.io/Zoop/) · [Small-model test](docs/small-models.md) · [How it works](docs/guide.md)
+[Download](#downloads) · [Website](https://getzoop.vercel.app/) · [Small-model test](docs/small-models.md) · [How it works](docs/guide.md)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/zoop-home.png">

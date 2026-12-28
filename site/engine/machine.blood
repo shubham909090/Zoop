@@ -1,0 +1,358 @@
+namespace run
+
+@derive(Copy)
+pub struct Rect { x: f32, y: f32, w: f32, h: f32 }
+
+pub fn rect(inp: [f32], k: u64) -> Rect {
+    let o: u64 = 16 + k * 4
+    Rect { x: inp[o], y: inp[o + 1], w: inp[o + 2], h: inp[o + 3] }
+}
+
+pub const DOWN: V3 = V3 { x: 0.0, y: 1.0, z: 0.0 }
+
+/// Down to a place, in a soft S. The further to the side, the flatter its middle.
+fn fall_to(mut raw: [f32], mut pen: Pen, x: f32, y: f32, z: f32) {
+    let (dx, dy) = (x - pen.at.x, y - pen.at.y)
+    let k: f32 = dy * (0.62 + 0.38 * smooth(std.f32.max(dx, -dx) / std.f32.max(1.0, dy * 2.2)))
+    bend(mut raw, mut pen, mul(DOWN, k), mul(DOWN, k), v3(x, y, z))
+}
+/// Beside the text first, where the page is too narrow to have the machine next to it.
+fn lane(mut raw: [f32], mut pen: Pen, inp: [f32], k: u64) {
+    let o: u64 = 96 + k * 3
+    if inp[o] > 0.0 {
+        let z: f32 = inp[16 + 2] / 5.08 * 0.24
+        fall_to(mut raw, mut pen, inp[o], inp[o + 1], z)
+        line(mut raw, mut pen, v3(inp[o], inp[o + 2], z))
+    }
+}
+/// A place the scrolling keeps to: the ball is here when this is in the middle of the window.
+fn knot(mut raw: [f32], pen: Pen, mut knots: f32) {
+    mark(mut raw, pen, 100.0 + knots)
+    knots += 1.0
+}
+fn key(mut parts: [f32], mut n: u64, r: Rect, z: f32, color: V3, label: f32, cream: f32, link: f32) {
+    let edge: f32 = std.f32.min(r.h * 0.16, 11.0)
+    let mid: V3 = v3(r.x + r.w * 0.5, r.y + r.h * 0.5, z)
+    let deep: f32 = std.f32.min(r.h * 0.34, 26.0)
+    place(mut parts, mut n, Part {
+        at: add(mid, v3(0.0, 0.0, deep * 0.3)), half: v3(r.w * 0.5 + edge * 0.6, r.h * 0.5 + edge * 0.6, deep * 0.45),
+        corner: r.h * 0.34, edge: edge * 0.5, color: INK, rough: 0.5,
+    })
+    place(mut parts, mut n, Part {
+        at: add(mid, v3(0.0, 0.0, deep)), half: v3(r.w * 0.5, r.h * 0.5, deep), corner: r.h * 0.3, edge: edge,
+        color: color, moves: LINK, amount: deep * 0.75, link: link,
+        label: label, size: r.h * 0.41, cream: cream,
+    })
+}
+
+/// The whole machine, from where the page put its parts. Returns how many points were drawn.
+pub fn draw(inp: [f32], mut raw: [f32], mut parts: [f32], mut st: [f32]) -> u64 {
+    let word: Rect = rect(inp, 0)
+    let width: f32 = inp[0]
+    let x: f32 = word.w / 5.08
+    let wide: f32 = x * 0.32
+    let ball: f32 = wide * 0.305
+    let z0: f32 = wide * 0.75
+    let step: f32 = std.f32.clamp(wide * 0.11, 2.4, 7.0)
+    let n: u64 = 0
+    let knots: f32 = 0.0
+    st[5] = wide
+    st[6] = ball
+
+    // The word is the start of the track: z, o, o and a p whose stem goes on down.
+    let top: f32 = word.y + wide * 0.5
+    let base: f32 = top + x
+    let left: f32 = word.x + wide * 0.5
+    let r: f32 = x * 0.5
+    let lift: f32 = wide * 0.95
+    let pen = Pen { n: 0, at: v3(-wide * 3.0, top, z0), up: v3(0.0, 0.0, 1.0), track: 1.0, step: step }
+    let from: V3 = pen.at
+    put(mut raw, mut pen, from)
+    let (up_right, down_left) = (v3(left + x * 0.92, top, z0), v3(left - wide * 0.1, base, z0))
+    corner(mut raw, mut pen, up_right, down_left, wide * 0.6)
+    corner(mut raw, mut pen, down_left, v3(left + x, base, z0), wide * 0.6)
+    let o1: f32 = left + x * 1.6
+    let o2: f32 = o1 + x * 1.33
+    let stem: f32 = o2 + x * 0.86
+    for c: f32 in [o1, o2] {
+        line(mut raw, mut pen, v3(c, base, z0))
+        round(mut raw, mut pen, v3(c, base - r, z0), r, std.f32.HALF_PI, -std.f32.TAU, lift)
+        // Back down before the next letter.
+        line(mut raw, mut pen, v3(c + r * 0.55, base, z0 + lift))
+        let to: f32 = if c == o1 { o2 - r * 0.55 } else { stem - wide * 0.7 }
+        bend(mut raw, mut pen, v3(r * 0.3, 0.0, 0.0), v3(r * 0.3, 0.0, 0.0), v3(to, base, z0))
+    }
+    line(mut raw, mut pen, v3(stem + r, base, z0))
+    round(mut raw, mut pen, v3(stem + r, base - r, z0), r, std.f32.HALF_PI, -std.f32.PI, lift)
+    bend(mut raw, mut pen, v3(-r * 0.75, 0.0, 0.0), v3(0.0, r * 0.75, 0.0), v3(stem, top + r * 0.75, z0 + lift))
+    line(mut raw, mut pen, v3(stem, base + x * 0.3, z0 + lift))
+    knot(mut raw, pen, mut knots)
+    let (k1, k2) = (rect(inp, 12), rect(inp, 13))
+    if inp[96 + 12 * 3] > 0.0 { lane(mut raw, mut pen, inp, 12) } else {
+        // Straight on beside the words, then off to the first window.
+        let under: f32 = std.f32.max(k1.y + k1.h, k2.y + k2.h)
+        fall_to(mut raw, mut pen, stem, std.f32.max(base + x, under), z0)
+    }
+
+    key(mut parts, mut n, rect(inp, 12), 0.0, CREAM, 0.0, 0.0, 1.0)
+    key(mut parts, mut n, rect(inp, 13), 0.0, CREAM, 1.0, 0.0, 2.0)
+
+    window(inp, mut raw, mut pen, mut parts, mut n, mut knots, z0, ball)
+    deletes(inp, mut raw, mut pen, mut parts, mut n, mut knots, z0, ball)
+    switches(inp, mut raw, mut pen, mut parts, mut n, mut knots, z0, wide)
+
+    // Round and round, towards you and away.
+    let c: Rect = rect(inp, 6)
+    lane(mut raw, mut pen, inp, 6)
+    let mid: f32 = c.x + c.w * 0.5
+    let rx: f32 = std.f32.min(c.w * 0.36, c.h * 0.36)
+    let turns: f32 = 4.0
+    let y0: f32 = c.y + c.h * 0.12
+    fall_to(mut raw, mut pen, mid - rx * 1.1, y0 - rx * 0.5, z0)
+    knot(mut raw, pen, mut knots)
+    bend(mut raw, mut pen, v3(0.0, rx * 0.35, 0.0), v3(rx * 0.6, 0.0, 0.0), v3(mid, y0, z0))
+    let drop: f32 = c.h * 0.66
+    coil(mut raw, mut pen, v3(mid, y0, z0), rx, drop, turns)
+    bend(mut raw, mut pen, v3(rx * 0.7, 0.0, 0.0), v3(0.0, rx * 0.4, 0.0), v3(mid + rx * 0.9, y0 + drop + rx * 0.6, z0))
+    knot(mut raw, pen, mut knots)
+    let pole: f32 = rx * 0.2
+    place(mut parts, mut n, Part {
+        at: v3(mid, c.y + c.h * 0.5, z0 + rx * 0.8), half: v3(pole, c.h * 0.5, pole), corner: pole, edge: pole * 0.999,
+        color: YELLOW, rough: 0.3,
+    })
+
+    computers(inp, mut raw, mut pen, mut parts, mut n, mut knots, z0, ball)
+
+    // Three steps, each lit as the ball goes by.
+    lane(mut raw, mut pen, inp, 8)
+    for k: u64 in 0..3 {
+        let s: Rect = rect(inp, 8 + k)
+        let half: f32 = s.w * 0.5
+        let by: f32 = inp[96 + 8 * 3]
+        let side: f32 = if by > 0.0 { by } else { s.x - wide * 0.95 }
+        if k == 0 {
+            fall_to(mut raw, mut pen, side, s.y - half, z0)
+            knot(mut raw, pen, mut knots)
+        }
+        line(mut raw, mut pen, v3(side, s.y + half, z0))
+        mark(mut raw, pen, 31.0 + k.to_f32())
+        place(mut parts, mut n, Part {
+            at: v3(s.x + half, s.y + half, half * 0.36), half: v3(half, half, half * 0.36), corner: half, edge: half * 0.3,
+            color: CREAM, moves: LIGHT, mark: 31.0 + k.to_f32(), amount: half * 0.3, to: GREEN,
+            label: 16.0 + k.to_f32(), size: half * 0.95,
+        })
+        if k == 2 {
+            line(mut raw, mut pen, v3(side, s.y + half * 3.0, z0))
+            knot(mut raw, pen, mut knots)
+        }
+    }
+
+    // Into the pit.
+    key(mut parts, mut n, rect(inp, 14), 0.0, GREEN, 0.0, 0.0, 3.0)
+    key(mut parts, mut n, rect(inp, 15), 0.0, CREAM, 1.0, 0.0, 4.0)
+    lane(mut raw, mut pen, inp, 11)
+    let pit: Rect = rect(inp, 11)
+    let end: f32 = if inp[5] > 0.5 { width - wide } else { width * 0.8 }
+    fall_to(mut raw, mut pen, end, pit.y - wide * 1.5, z0)
+    knot(mut raw, pen, mut knots)
+    hop(mut raw, mut pen, v3(end - wide * 1.5, pit.y + pit.h * 0.35, z0 + wide), wide * 0.4, 0.0)
+    mark(mut raw, pen, 40.0)
+    hop(mut raw, mut pen, v3(end - wide * 1.6, pit.y + pit.h * 0.62, z0 + wide), 0.0, 0.0)
+    knot(mut raw, pen, mut knots)
+    st[7] = n.to_f32()
+    st[8] = knots
+    pen.n
+}
+
+/// A sign-up window: the ball goes from field to field and lands on Submit.
+fn window(inp: [f32], mut raw: [f32], mut pen: Pen, mut parts: [f32], mut n: u64, mut knots: f32, z0: f32, ball: f32) {
+    let r: Rect = rect(inp, 3)
+    lane(mut raw, mut pen, inp, 3)
+    let deep: f32 = r.w * 0.028
+    let face: f32 = deep * 2.0
+    let bar: f32 = r.h * 0.13
+    let mid: f32 = r.x + r.w * 0.5
+    fall_to(mut raw, mut pen, r.x + r.w * 0.3, r.y - r.h * 0.16, z0)
+    knot(mut raw, pen, mut knots)
+    place(mut parts, mut n, Part {
+        at: v3(mid, r.y + r.h * 0.5, deep), half: v3(r.w * 0.5, r.h * 0.5, deep), corner: r.w * 0.05, edge: deep * 0.7,
+        color: CREAM, rough: 0.42,
+    })
+    place(mut parts, mut n, Part {
+        at: v3(mid, r.y + bar * 0.5, face), half: v3(r.w * 0.5, bar * 0.5, deep * 0.6), corner: r.w * 0.05, edge: deep * 0.5,
+        color: INK, rough: 0.45, label: 2.0, size: bar * 0.4, cream: 1.0,
+    })
+    for (i, c): (u64, V3) in [(0u64, TOMATO), (1u64, YELLOW), (2u64, GREEN)] {
+        let d: f32 = bar * 0.15
+        place(mut parts, mut n, Part {
+            at: v3(r.x + bar * (0.55 + i.to_f32() * 0.44), r.y + bar * 0.5, face + deep * 0.7), half: v3(d, d, d),
+            corner: d, edge: d * 0.99, color: c,
+        })
+    }
+    let fw: f32 = r.w * 0.41
+    let fh: f32 = r.h * 0.07
+    for k: u64 in 0..2 {
+        let y: f32 = r.y + r.h * (0.34 + 0.235 * k.to_f32())
+        let id: f32 = 2.0 + k.to_f32()
+        // The name of the field, on the window itself.
+        place(mut parts, mut n, Part {
+            at: v3(mid, y - fh * 1.75, face - 1.0), half: v3(fw, 1.0, 1.0), corner: 1.0, edge: 0.9, color: CREAM,
+            label: 3.0 + 2.0 * k.to_f32(), size: fh * 0.78, shift: -1.0,
+        })
+        place(mut parts, mut n, Part {
+            at: v3(mid, y, face), half: v3(fw, fh, deep * 0.55), corner: fh * 0.45, edge: deep * 0.4,
+            color: v3(1.0, 1.0, 1.0), moves: LIGHT, mark: id, amount: deep * 0.5, to: v3(0.72, 0.97, 0.84),
+        })
+        place(mut parts, mut n, Part {
+            at: v3(mid, y, face + deep * 0.6), half: v3(fw * 0.92, 1.0, deep * 0.5), corner: 1.0, edge: 0.9, color: CREAM,
+            moves: TYPED, mark: id, label: 4.0 + 2.0 * k.to_f32(), size: fh * 0.9, shift: -1.0,
+        })
+        hop(mut raw, mut pen, v3(mid + fw * (0.1 + 0.42 * k.to_f32()), y - fh * 0.4, face + deep * 0.9), r.h * 0.05, ball * 2.0)
+        mark(mut raw, pen, id)
+    }
+    let by: f32 = r.y + r.h * 0.84
+    for (sx, w, c, label, m): (f32, f32, V3, f32, f32) in [(-0.17f32, 0.15f32, STONE, 7.0f32, 0.0f32), (0.22f32, 0.19f32, GREEN, 8.0f32, 4.0f32)] {
+        place(mut parts, mut n, Part {
+            at: v3(mid + r.w * sx, by, face + deep), half: v3(r.w * w, r.h * 0.068, deep * 1.3), corner: r.h * 0.03, edge: deep * 0.6,
+            color: c, moves: if m > 0.0 { PRESS } else { 0.0 }, mark: m, amount: deep * 1.6, label: label, size: r.h * 0.052,
+        })
+    }
+    hop(mut raw, mut pen, v3(mid + r.w * 0.32, by, face + deep * 1.6), r.h * 0.06, ball * 2.0)
+    mark(mut raw, pen, 4.0)
+    hop(mut raw, mut pen, v3(mid + r.w * 0.36, r.y + r.h * 1.14, z0), r.h * 0.05, ball * 3.0)
+    knot(mut raw, pen, mut knots)
+}
+
+/// Three rows with the same button. Only the right one is pressed, and its row goes.
+fn deletes(inp: [f32], mut raw: [f32], mut pen: Pen, mut parts: [f32], mut n: u64, mut knots: f32, z0: f32, ball: f32) {
+    let r: Rect = rect(inp, 4)
+    lane(mut raw, mut pen, inp, 4)
+    let pitch: f32 = r.h / 3.0
+    let hh: f32 = pitch * 0.38
+    let deep: f32 = hh * 0.3
+    let mid: f32 = r.x + r.w * 0.5
+    fall_to(mut raw, mut pen, r.x + r.w * 0.12, r.y - pitch * 0.35, z0)
+    knot(mut raw, pen, mut knots)
+    for k: u64 in 0..3 {
+        let y: f32 = r.y + pitch * (k.to_f32() + 0.5)
+        let gone: bool = k == 1
+        let at: V3 = v3(mid, y, deep)
+        let kind: f32 = if gone { FALL } else { 0.0 }
+        place(mut parts, mut n, Part {
+            at: at, half: v3(r.w * 0.5, hh, deep), corner: hh * 0.35, edge: deep * 0.6, color: CREAM, rough: 0.42,
+            moves: kind, mark: 5.0, amount: 0.7, pivot: at, label: 9.0 + k.to_f32(), size: hh * 0.62, shift: -0.86,
+        })
+        place(mut parts, mut n, Part {
+            at: v3(r.x + r.w * 0.82, y, deep * 2.4), half: v3(r.w * 0.14, hh * 0.56, deep * 0.9), corner: hh * 0.24, edge: deep * 0.45,
+            color: TOMATO, moves: kind, mark: 5.0, amount: 0.7, pivot: at, label: 12.0, size: hh * 0.46, cream: 1.0,
+        })
+    }
+    let y1: f32 = r.y + pitch * 1.5
+    // Past the first row, straight to the button of the second.
+    hop(mut raw, mut pen, v3(r.x + r.w * 0.2, r.y + pitch * 0.5 - hh * 0.3, deep * 2.2), pitch * 0.12, ball * 2.0)
+    hop(mut raw, mut pen, v3(r.x + r.w * 0.82, y1, deep * 3.4), pitch * 0.3, ball * 4.0)
+    mark(mut raw, pen, 5.0)
+    hop(mut raw, mut pen, v3(r.x + r.w * 0.6, r.y + pitch * 2.4, deep * 2.6), pitch * 0.2, ball * 4.0)
+    hop(mut raw, mut pen, v3(r.x + r.w * 0.5, r.y + r.h + pitch * 0.35, z0), pitch * 0.12, ball * 2.0)
+    knot(mut raw, pen, mut knots)
+}
+
+/// Eighteen switches in three rows, with the track in between.
+fn switches(inp: [f32], mut raw: [f32], mut pen: Pen, mut parts: [f32], mut n: u64, mut knots: f32, z0: f32, wide: f32) {
+    let r: Rect = rect(inp, 5)
+    lane(mut raw, mut pen, inp, 5)
+    let pitch: f32 = r.h / 3.0
+    let turn_r: f32 = pitch * 0.5
+    let x0: f32 = r.x + turn_r
+    let w: f32 = r.w - turn_r * 2.0
+    let col: f32 = w / 6.0
+    let sh: f32 = std.f32.min(col * 0.23, (pitch - wide) * 0.33)
+    let sw: f32 = sh * 1.85
+    fall_to(mut raw, mut pen, x0 - turn_r, r.y + pitch * 0.45, z0)
+    knot(mut raw, pen, mut knots)
+    let first: f32 = r.y + pitch * 0.86
+    bend(mut raw, mut pen, v3(0.0, pitch * 0.25, 0.0), v3(turn_r * 0.6, 0.0, 0.0), v3(x0, first, z0))
+    for k: u64 in 0..18 {
+        let row: u64 = k / 6
+        let i: u64 = k % 6
+        let right: bool = row % 2 == 0
+        let c: f32 = if right { i.to_f32() + 0.5 } else { 5.5 - i.to_f32() }
+        let y: f32 = first + pitch * row.to_f32()
+        let sx: f32 = x0 + col * c
+        line(mut raw, mut pen, v3(sx, y, z0))
+        let id: f32 = 10.0 + k.to_f32()
+        mark(mut raw, pen, id)
+        let sy: f32 = y - wide * 0.5 - sh * 1.55
+        place(mut parts, mut n, Part {
+            at: v3(sx, sy, sh * 0.34), half: v3(sw, sh, sh * 0.34), corner: sh, edge: sh * 0.24,
+            color: v3(0.2, 0.36, 0.3), rough: 0.5, moves: LIGHT, mark: id, to: GREEN,
+        })
+        place(mut parts, mut n, Part {
+            at: v3(sx - sw + sh, sy, sh * 0.85), half: v3(sh * 0.76, sh * 0.76, sh * 0.42), corner: sh * 0.76, edge: sh * 0.3,
+            color: CREAM, moves: SLIDE, mark: id, amount: (sw - sh) * 2.0, to: CREAM,
+        })
+        if i == 5 {
+            let edge: f32 = if right { x0 + w } else { x0 }
+            line(mut raw, mut pen, v3(edge, y, z0))
+            if row < 2 {
+                let sweep: f32 = if right { std.f32.PI } else { -std.f32.PI }
+                round(mut raw, mut pen, v3(edge, y + turn_r, z0), turn_r, -std.f32.HALF_PI, sweep, 0.0)
+            }
+        }
+    }
+    bend(mut raw, mut pen, v3(turn_r * 0.6, 0.0, 0.0), v3(0.0, turn_r * 0.6, 0.0), v3(r.x + r.w, first + pitch * 2.0 + turn_r, z0))
+    knot(mut raw, pen, mut knots)
+}
+
+fn monitor(mut parts: [f32], mut n: u64, r: Rect, body: V3, screen: V3, lit: V3, mark: f32, label: f32) {
+    let deep: f32 = r.w * 0.045
+    let mid: f32 = r.x + r.w * 0.5
+    let high: f32 = r.h * 0.76
+    place(mut parts, mut n, Part {
+        at: v3(mid, r.y + high + r.h * 0.1, deep * 0.7), half: v3(r.w * 0.09, r.h * 0.15, deep * 0.5), corner: r.w * 0.02, edge: deep * 0.3, color: body,
+    })
+    place(mut parts, mut n, Part {
+        at: v3(mid, r.y + r.h * 0.965, deep * 1.7), half: v3(r.w * 0.22, r.h * 0.035, deep * 1.6), corner: r.h * 0.034, edge: r.h * 0.03, color: body,
+    })
+    place(mut parts, mut n, Part {
+        at: v3(mid, r.y + high * 0.5, deep * 1.5), half: v3(r.w * 0.5, high * 0.5, deep), corner: r.w * 0.06, edge: deep * 0.7, color: body, rough: 0.4,
+    })
+    place(mut parts, mut n, Part {
+        at: v3(mid, r.y + high * 0.5, deep * 2.5), half: v3(r.w * 0.455, high * 0.43, deep * 0.3), corner: r.w * 0.035, edge: deep * 0.2,
+        color: screen, rough: 0.22, moves: LIGHT, mark: mark, to: lit,
+    })
+    place(mut parts, mut n, Part {
+        at: v3(mid, r.y + high * 0.25, deep * 2.8), half: v3(r.w * 0.4, 1.0, 1.0), corner: 1.0, edge: 0.9, color: screen,
+        label: label, size: high * 0.12, cream: 1.0,
+    })
+}
+
+/// From your computer to theirs: a jump through the air that ends on Allow.
+fn computers(inp: [f32], mut raw: [f32], mut pen: Pen, mut parts: [f32], mut n: u64, mut knots: f32, z0: f32, ball: f32) {
+    let r: Rect = rect(inp, 7)
+    lane(mut raw, mut pen, inp, 7)
+    let w: f32 = r.w * 0.41
+    let a = Rect { x: r.x, y: r.y, w: w, h: r.h }
+    let b = Rect { x: r.x + r.w - w, y: r.y, w: w, h: r.h }
+    let high: f32 = r.h * 0.76
+    let deep: f32 = w * 0.045
+    monitor(mut parts, mut n, a, CREAM, INK, v3(0.1, 0.3, 0.22), 6.0, 13.0)
+    monitor(mut parts, mut n, b, INK, v3(0.2, 0.21, 0.25), v3(0.07, 0.42, 0.27), 30.0, 14.0)
+    fall_to(mut raw, mut pen, a.x + w * 0.5, r.y - r.h * 0.22, z0)
+    knot(mut raw, pen, mut knots)
+    let kx: f32 = b.x + w * 0.5
+    let ky: f32 = r.y + high * 0.62
+    for (x, label, c, m): (f32, f32, V3, f32) in [(a.x + w * 0.5, 19.0f32, YELLOW, 6.0f32), (kx, 15.0f32, GREEN, 30.0f32)] {
+        place(mut parts, mut n, Part {
+            at: v3(x, ky, deep * 3.6), half: v3(w * 0.27, high * 0.12, deep), corner: high * 0.05, edge: deep * 0.45,
+            color: c, moves: PRESS, mark: m, amount: deep * 1.3, label: label,
+            size: std.f32.min(high * 0.1, w * 0.48 / inp[160 + label.to_u64() * 5 + 4]),
+        })
+    }
+    hop(mut raw, mut pen, v3(a.x + w * 0.5, ky, deep * 4.6), r.h * 0.06, ball * 2.0)
+    mark(mut raw, pen, 6.0)
+    hop(mut raw, mut pen, v3(kx, ky, deep * 4.6), r.h * 0.42, std.f32.min(r.w * 0.55, 620.0))
+    mark(mut raw, pen, 30.0)
+    hop(mut raw, mut pen, v3(kx + w * 0.3, r.y + r.h * 1.16, z0), r.h * 0.1, ball * 4.0)
+    knot(mut raw, pen, mut knots)
+}

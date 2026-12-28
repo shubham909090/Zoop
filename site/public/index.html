@@ -1,0 +1,238 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Zoop: computer use for any AI model, even small local ones (MCP)</title>
+<meta name="description" content="Zoop lets any AI model that can call a tool use the real apps on a Mac or Windows PC. No vision needed. Works with LM Studio, Cline, Goose, Claude Code, Codex and any MCP client. Free and open source.">
+<link rel="canonical" href="https://getzoop.vercel.app/">
+<meta name="color-scheme" content="light">
+<meta name="theme-color" content="#ff5a3c">
+
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Zoop">
+<meta property="og:url" content="https://getzoop.vercel.app/">
+<meta property="og:title" content="Zoop: give your AI hands">
+<meta property="og:description" content="Even a small open model can use the real apps on your Mac or Windows PC. No vision needed. Open source, MIT.">
+<meta property="og:image" content="https://getzoop.vercel.app/img/og.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="The word zoop as a marble run, with a green ball rolling through it.">
+<meta name="twitter:card" content="summary_large_image">
+
+<link rel="icon" href="img/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="img/favicon-32.png" type="image/png" sizes="32x32">
+<link rel="apple-touch-icon" href="img/apple-touch-icon.png">
+<link rel="preload" href="fonts/gabarito-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="styles.css">
+<script>
+// The 3D parts take their places before the first paint, or not at all.
+try {
+  if (document.createElement('canvas').getContext('webgl2') && window.WebAssembly) {
+    document.documentElement.className = 'gl'
+    window.engine = fetch('run.wasm')
+    window.engine.catch(() => {})
+  }
+} catch {}
+</script>
+<script src="zoop.js" type="module"></script>
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  "name": "Zoop",
+  "alternateName": "AnyDesk for AI agents",
+  "description": "Open-source computer use for any AI model that can call a tool, including small local ones. Works with MCP clients on Mac and Windows, on your own computer or on another person's with their permission.",
+  "url": "https://getzoop.vercel.app/",
+  "image": "https://getzoop.vercel.app/img/og.jpg",
+  "applicationCategory": "DeveloperApplication",
+  "operatingSystem": "macOS (Apple silicon), Windows (x64)",
+  "softwareVersion": "0.8.0",
+  "license": "https://opensource.org/licenses/MIT",
+  "isAccessibleForFree": true,
+  "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
+  "downloadUrl": [
+    "https://github.com/shubham909090/Zoop/releases/latest/download/Zoop-arm64.dmg",
+    "https://github.com/shubham909090/Zoop/releases/latest/download/Zoop-Setup-x64.exe"
+  ],
+  "sameAs": ["https://github.com/shubham909090/Zoop"]
+}
+</script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="band hero" data-wall="#ff5a3c">
+  <div class="wrap top">
+    <a class="brand" href="./" aria-label="Zoop home">
+      <svg viewBox="100 100 824 824" aria-hidden="true">
+        <rect x="100" y="100" width="824" height="824" rx="198" fill="#17181f"/>
+        <g transform="translate(176 176) scale(21)" fill="none" stroke-linecap="round">
+          <path d="M19 6h4a5 5 0 0 1 5 5v10a5 5 0 0 1-5 5h-4" stroke="#faf4e6" stroke-width="4"/>
+          <path d="M4 22C4 11 13 9 19 16" stroke="#26e795" stroke-width="3.5"/>
+          <circle cx="19" cy="16" r="4" fill="#26e795"/>
+        </g>
+      </svg>
+    </a>
+    <nav aria-label="Main">
+      <a href="#small">Small models</a>
+      <a href="#far">Far away</a>
+      <a href="#setup">Set up</a>
+      <a href="https://github.com/shubham909090/Zoop">GitHub</a>
+    </nav>
+  </div>
+  <div class="wrap">
+    <p class="word" data-r="0" aria-hidden="true"><span>zoop</span></p>
+    <div class="pitch" data-beside="12">
+      <h1>Give your AI&nbsp;hands.</h1>
+      <div>
+        <p class="lede">Zoop lets any AI model use the real apps on your Mac or Windows&nbsp;PC. It opens, reads, clicks and types, even with a small model running on your own laptop.</p>
+        <div class="keys" data-downloads>
+          <a class="key" data-r="12" data-key="1" data-os="mac" href="https://github.com/shubham909090/Zoop/releases/latest/download/Zoop-arm64.dmg"><span>Download for Mac</span></a>
+          <a class="key dark" data-r="13" data-key="2" data-os="win" href="https://github.com/shubham909090/Zoop/releases/latest/download/Zoop-Setup-x64.exe"><span>Download for Windows</span></a>
+        </div>
+        <p class="fine">Free and open source. Version 0.8.0, Apple silicon and Windows x64.</p>
+      </div>
+    </div>
+  </div>
+</header>
+
+<main id="main">
+
+  <section class="band" data-wall="#f6ebdc">
+    <div class="wrap split">
+      <div class="say" data-beside="3">
+        <h2>It reads the screen as&nbsp;words.</h2>
+        <p>No screenshots, no coordinates. Zoop turns a window into a short list of names, and your model answers with one of them. A model that can’t see pictures can still fill in your&nbsp;forms.</p>
+        <pre class="chat" aria-label="Example: the model reads a window, types a name and clicks Submit."><code><b>read_window</b>
+text box "Full name" (empty)
+text box "Email" (empty)
+button "Submit"
+
+<b>type_text</b> "Ana Lopes" in "Full name"
+<b>click</b> "Submit"</code></pre>
+      </div>
+      <div class="box win" data-r="3"></div>
+    </div>
+  </section>
+
+  <section class="band dark" data-wall="#0f4a39">
+    <div class="wrap split flip">
+      <div class="say" data-beside="4">
+        <h2>Three Deletes. Only one is&nbsp;right.</h2>
+        <p>When buttons share a name, Zoop says which row each one belongs to. If your model isn’t clear about which one it means, Zoop asks. It doesn’t&nbsp;guess.</p>
+        <pre class="chat"><code><b>click</b> "Delete" in row "Pay rent"</code></pre>
+      </div>
+      <div class="box rows" data-r="4"></div>
+    </div>
+  </section>
+
+  <section class="band dark" id="small" data-wall="#2b4dff">
+    <div class="wrap split">
+      <div class="say" data-beside="5">
+        <h2><span class="count" aria-hidden="true"><output data-count>18</output> of 18.</span><span class="vh">18 jobs of 18 done.</span> By a model that fits on a&nbsp;laptop.</h2>
+        <p>An open 8B model did all 18 jobs on our simulated desktop. Six of them were new jobs we had not tuned for, and it got those on the first try. With tools made for big agents, the same model managed 1 of the first 6. Real apps are messier: <a href="https://github.com/shubham909090/Zoop/blob/main/docs/small-models.md">see the test and run it yourself</a>.</p>
+        <dl class="facts">
+          <div><dt>10 tools</dt><dd>about 900 tokens in total, so a short context is enough</dd></div>
+          <div><dt>20 to 35 MB</dt><dd>of memory for the app while it waits</dd></div>
+        </dl>
+      </div>
+      <div class="box switches" data-r="5"></div>
+    </div>
+  </section>
+
+  <section class="band tall" data-wall="#ffc42e">
+    <div class="wrap split">
+      <div class="say stick" data-beside="6">
+        <h2>Just ask.</h2>
+        <ul class="asks">
+          <li>“Read what the school wrote in Mail and put the date in my Calendar.”</li>
+          <li>“Copy this month’s totals from our old accounting app into&nbsp;Numbers.”</li>
+          <li>“Click through the sign-up form in Chrome and tell me what&nbsp;breaks.”</li>
+          <li>“This bug only happens on Windows. Try it on that PC and read me the&nbsp;log.”</li>
+        </ul>
+        <p>On your own computer it works in the background, while you keep using yours. With a local model, what it reads stays on your&nbsp;machine.</p>
+      </div>
+      <div class="box coil" data-r="6"></div>
+    </div>
+  </section>
+
+  <section class="band" id="far" data-wall="#f6ebdc">
+    <div class="wrap">
+      <div class="far">
+        <i class="lane" data-lane="7"></i>
+        <div class="say" data-beside="7">
+          <h2>Dad’s printer broke? Send your&nbsp;AI.</h2>
+          <p>Zoop also works on someone else’s computer, when they say so. They send you a code, you both compare six digits, and they choose what your AI may do and press&nbsp;<strong>Allow</strong>.</p>
+          <p>A bar stays on their screen the whole time. They can watch every step, take over, or end it. Screens, files and commands stay off until they turn them&nbsp;on.</p>
+        </div>
+      </div>
+      <div class="box pcs" data-r="7"></div>
+    </div>
+  </section>
+
+  <section class="band" id="setup" data-wall="#ff5a3c">
+    <div class="wrap split steps-wrap">
+      <div class="say stick" data-beside="8">
+        <h2>Three steps, then it’s&nbsp;yours.</h2>
+        <p>The first time, choose <strong>Always allow</strong> once. After that there are no prompts on your own&nbsp;computer.</p>
+      </div>
+      <ol class="steps">
+        <li>
+          <span class="disc" data-r="8" aria-hidden="true">1</span>
+          <div>
+            <h3>Get the app</h3>
+            <p><a href="#download">Download Zoop</a> for Mac or Windows and open it. For most AI apps that is all you&nbsp;install.</p>
+          </div>
+        </li>
+        <li>
+          <span class="disc" data-r="9" aria-hidden="true">2</span>
+          <div>
+            <h3>Connect your AI app</h3>
+            <p>One click on a Mac: <a href="https://lmstudio.ai/install-mcp?name=zoop&amp;config=eyJjb21tYW5kIjoiL0FwcGxpY2F0aW9ucy9ab29wLmFwcC9Db250ZW50cy9NYWNPUy96b29wLWNsaSIsImFyZ3MiOlsibWNwIiwibG9jYWwiXX0%3D">LM&nbsp;Studio</a>, <a href="https://cursor.com/en/install-mcp?name=Zoop&amp;config=eyJjb21tYW5kIjoiL0FwcGxpY2F0aW9ucy9ab29wLmFwcC9Db250ZW50cy9NYWNPUy96b29wLWNsaSIsImFyZ3MiOlsibWNwIiwibG9jYWwiXX0%3D">Cursor</a>, <a href="https://insiders.vscode.dev/redirect/mcp/install?name=zoop&amp;config=%7B%22command%22%3A%22%2FApplications%2FZoop.app%2FContents%2FMacOS%2Fzoop-cli%22%2C%22args%22%3A%5B%22mcp%22%2C%22local%22%5D%7D">VS&nbsp;Code</a> or <a href="https://block.github.io/goose/extension?cmd=%2FApplications%2FZoop.app%2FContents%2FMacOS%2Fzoop-cli&amp;arg=mcp&amp;arg=local&amp;id=zoop&amp;name=Zoop&amp;description=Use%20the%20apps%20on%20this%20computer">Goose</a>. On Windows, and for Cline, Jan or Claude Desktop, copy the settings from <strong>Agent setup</strong> in&nbsp;Zoop.</p>
+            <p>In Claude Code, install the plugin and the command&nbsp;line:</p>
+            <div class="cmd"><pre tabindex="0"><code>/plugin install zoop --marketplace shubham909090/Zoop</code></pre><button type="button" hidden>Copy</button></div>
+            <div class="cmd"><pre tabindex="0"><code>npm i -g https://github.com/shubham909090/Zoop/releases/latest/download/zoop-cli.tgz</code></pre><button type="button" hidden>Copy</button></div>
+          </div>
+        </li>
+        <li>
+          <span class="disc" data-r="10" aria-hidden="true">3</span>
+          <div>
+            <h3>Ask for something</h3>
+            <p>“Open Notes and write down my shopping list.” Every setup in detail, for each app, is in the <a href="https://github.com/shubham909090/Zoop#readme">guide on GitHub</a>.</p>
+          </div>
+        </li>
+      </ol>
+    </div>
+  </section>
+
+  <section class="band dark end" id="download" data-wall="#17181f">
+    <div class="wrap">
+      <div class="know" data-beside="11">
+        <i class="lane" data-lane="11"></i>
+        <div>
+          <h3>The first time you open it</h3>
+          <p><strong>Mac.</strong> macOS says it could not verify Zoop, because Apple has not signed it yet. Open System Settings, then Privacy &amp; Security, scroll down and choose <strong>Open Anyway</strong>. Zoop then asks for Accessibility, to read and use&nbsp;windows.</p>
+          <p><strong>Windows.</strong> SmartScreen says it protected your PC. Choose <strong>More info</strong>, then <strong>Run&nbsp;anyway</strong>.</p>
+        </div>
+        <div>
+          <h3>Before you say Allow</h3>
+          <p>An AI that uses your apps can also send messages and delete things. It can read any open window, so close the private ones first. What it reads may go to the company that runs the model, unless the model is your&nbsp;own.</p>
+          <p>Zoop itself has no accounts and no tracking. <a href="https://github.com/shubham909090/Zoop/blob/main/PRIVACY.md">Privacy</a></p>
+        </div>
+      </div>
+      <div class="close">
+        <h2>Your AI is ready. Hand it the&nbsp;mouse.</h2>
+        <div class="keys" data-downloads>
+          <a class="key mint" data-r="14" data-key="3" data-os="mac" href="https://github.com/shubham909090/Zoop/releases/latest/download/Zoop-arm64.dmg"><span>Download for Mac</span></a>
+          <a class="key" data-r="15" data-key="4" data-os="win" href="https://github.com/shubham909090/Zoop/releases/latest/download/Zoop-Setup-x64.exe"><span>Download for Windows</span></a>
+        </div>
+        <p class="fine links"><a href="https://github.com/shubham909090/Zoop">Source on GitHub</a> <a href="https://github.com/shubham909090/Zoop/releases">All versions and checksums</a> <a href="https://github.com/shubham909090/Zoop/blob/main/LICENSE">MIT License</a> <a href="https://github.com/shubham909090/Zoop/blob/main/THIRD_PARTY_NOTICES.md">Notices</a></p>
+        <p class="fine">Not affiliated with Anthropic, OpenAI, LM&nbsp;Studio or the other products named here. The marble run is written in <a href="https://blood-lang.org">Blood</a> and drawn with plain&nbsp;WebGL.</p>
+      </div>
+    </div>
+    <div class="box pit" data-r="11"></div>
+  </section>
+</main>
+</body>
+</html>

@@ -1,0 +1,9 @@
+/// The marble run on Zoop's website: path, parts, springs and marbles. No imports, no unsafe.
+Package {
+    name: "run"
+    src: "."
+    entry: "run.root"
+    caps: []
+    test_caps: []
+    ffi: Ffi { symbols: ["z_*"] }
+}

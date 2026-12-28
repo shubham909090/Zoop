@@ -1,0 +1,22 @@
+namespace run
+
+/// What the page calls. All memory is the page's, so nothing here keeps state.
+@export("z_shape")
+pub fn z_shape(mut verts: [f32], mut order: [u32]) -> u32 { shape(mut verts, mut order) }
+
+@export("z_build")
+pub fn z_build(inp: [f32], mut raw: [f32], mut pts: [f32], mut parts: [f32], mut st: [f32], mut balls: [f32]) -> u32 {
+    build(inp, mut raw, mut pts, mut parts, mut st, mut balls)
+}
+
+@export("z_track")
+pub fn z_track(mut pts: [f32], st: [f32], mut verts: [f32], mut order: [u32]) -> u32 {
+    track(mut pts, st[3].to_u64(), st[5], mut verts, mut order)
+}
+
+@export("z_frame")
+pub fn z_frame(inp: [f32], fin: [f32], pts: [f32], mut parts: [f32], mut balls: [f32], mut st: [f32], mut inst: [f32], mut text: [f32]) -> u32 {
+    frame(inp, fin, pts, mut parts, mut balls, mut st, mut inst, mut text)
+}
+
+pub fn root() -> u32 { 1 }

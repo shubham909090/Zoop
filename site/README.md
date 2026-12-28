@@ -1,0 +1,18 @@
+# The website
+
+https://getzoop.vercel.app, also at https://shubham909090.github.io/Zoop/
+
+- `public/` is the whole site: plain HTML, CSS and one script. No framework, no build step, 74 KB in all.
+- `engine/` is the marble run in [Blood](https://github.com/anomalyco/blood) (0.0.25): the track, the machine, the ball and the marble physics. It becomes `public/run.wasm` and has no imports.
+- `public/zoop.js` measures the page, asks the engine for the scene and draws it with WebGL 2. Without WebGL 2 the page is a flat poster with the same words.
+
+Build the engine:
+
+```bash
+cd engine
+blood check . && blood test
+blood build run.root --emit cdylib --target wasm32-unknown-unknown -o ../public/run.wasm
+node ../engine-check.mjs   # lays out a page and rolls the ball down, without a browser
+```
+
+Publish: `cd public && vercel deploy --prod`. The same files go to the `gh-pages` branch.

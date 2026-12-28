@@ -68,4 +68,4 @@ zoop session                                     # is it connected, and what is 
 - `zoop help` lists every command. `zoop guide` prints the guide your agent reads.
 - [Full command reference](https://github.com/shubham909090/Zoop/blob/main/docs/cli.md): several agents at once, Node API, no-app mode, recordings, files.
 - [Permissions and safety](https://github.com/shubham909090/Zoop/blob/main/SECURITY.md) · [Privacy](https://github.com/shubham909090/Zoop/blob/main/PRIVACY.md): no accounts, no tracking. Zoop leaves passwords, codes and payments to you.
-- [Website](https://shubham909090.github.io/Zoop/) · [Source](https://github.com/shubham909090/Zoop) · MIT License
+- [Website](https://getzoop.vercel.app/) · [Source](https://github.com/shubham909090/Zoop) · MIT License
