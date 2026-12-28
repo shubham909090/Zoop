@@ -1227,6 +1227,7 @@ pub mod native {
         fn zoop_tab_by(pid: u32, wid: u32, id: std::ffi::c_long) -> std::ffi::c_long;
         fn zoop_tab_ids(pid: u32, wid: u32, all: *mut i64, n: usize) -> i32;
         fn zoop_page_frame(pid: u32, wid: u32, frame: *mut f64) -> i32;
+        fn zoop_text_at(pid: u32, x: f64, y: f64, buffer: *mut c_char, capacity: usize) -> i32;
         fn zoop_page(pid: u32, wid: u32, buf: *mut c_char, n: usize) -> i32;
         fn zoop_default_browser(buf: *mut c_char, n: usize) -> i32;
         fn zoop_main_window(pid: u32) -> u32;
@@ -1355,6 +1356,12 @@ pub mod native {
     pub fn page_frame(pid: u32, wid: usize) -> Option<[f64; 4]> {
         let mut frame = [0.; 4];
         (unsafe { zoop_page_frame(pid, wid as u32, frame.as_mut_ptr()) } == 1).then_some(frame)
+    }
+    /// What is written at a point of the screen, when it is a part of this program.
+    pub fn text_at(pid: u32, x: i64, y: i64) -> Option<String> {
+        let mut buf = [0 as c_char; 1024];
+        let (x, y) = (x as f64, y as f64);
+        (unsafe { zoop_text_at(pid, x, y, buf.as_mut_ptr(), buf.len()) } == 1).then(|| text(&buf))
     }
     pub fn page(pid: u32, wid: usize) -> Option<(String, bool)> {
         let mut buf = [0 as c_char; 4096];

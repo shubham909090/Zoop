@@ -139,6 +139,76 @@ pub fn again(seen: &V, text: &str, row: &str, x: i64, y: i64) -> Option<Spot> {
     let same = near.filter(|s| only || split(&row_of(seen, s)) == was);
     same.min_by_key(far)
 }
+/// What the window itself says is written in it, where its picture could not be read: a letter
+/// alone, a day of a calendar. `area` is the part of the screen where it can show. What lies
+/// outside is kept apart, with the way to it.
+#[allow(dead_code)]
+pub fn add_texts(seen: &mut V, tree: &V, area: [f64; 4]) {
+    fn all<'a>(n: &'a V, out: &mut Vec<&'a V>) {
+        if n["role"] == "statictext" {
+            out.push(n);
+        }
+        for c in n["children"].as_array().into_iter().flatten() {
+            all(c, out);
+        }
+    }
+    let mut texts = vec![];
+    all(tree, &mut texts);
+    let n = |v: &V| v.as_f64().unwrap_or(0.);
+    let (left, top) = (n(&seen["x"]), n(&seen["y"]));
+    let (mut new, mut away) = (vec![], vec![]);
+    for text in texts {
+        let own = ["value", "name"].map(|k| string(&text[k]).trim());
+        let Some(own) = own.into_iter().find(|t| !t.is_empty()) else {
+            continue;
+        };
+        let [x, y, wide, high] = ["x", "y", "width", "height"].map(|k| n(&text["bounds"][k]));
+        let (mid_x, mid_y) = (x + wide / 2., y + high / 2.);
+        // A browser puts what is outside at the edge, with no size.
+        let way = match () {
+            _ if mid_y <= area[1] => "up",
+            _ if mid_y >= area[1] + area[3] => "down",
+            _ if mid_x <= area[0] => "left",
+            _ if mid_x >= area[0] + area[2] => "right",
+            _ => "",
+        };
+        if !way.is_empty() {
+            away.push(json!([own, way]));
+            continue;
+        }
+        if wide < 3. || high < 3. || own.chars().count() > 80 {
+            continue;
+        }
+        let read = |i: &V| {
+            let (x, y) = (n(&i["x"]) + left, n(&i["y"]) + top);
+            let (w, h) = (n(&i["w"]), n(&i["h"]));
+            (x..=x + w).contains(&mid_x) && (y..=y + h).contains(&mid_y)
+                || (mid_x - wide / 2.0..=mid_x + wide / 2.).contains(&(x + w / 2.))
+                    && (mid_y - high / 2.0..=mid_y + high / 2.).contains(&(y + h / 2.))
+        };
+        // One sign can be read as another: 0 as O. The window knows which it is.
+        let sign = |t: &str| t.chars().count() < 2;
+        let own_place = items(seen).all(|i| !read(i) || sign(own) && sign(string(&i["text"])));
+        if own_place {
+            if let Some(items) = seen["items"].as_array_mut() {
+                items.retain(|i| !read(i));
+            }
+            let whole = |v: f64| v.round() as i64;
+            new.push(json!({"text":own,"words":[],"x":whole(x - left),"y":whole(y - top),"w":whole(wide),"h":whole(high)}));
+        }
+    }
+    if let Some(items) = seen["items"].as_array_mut() {
+        items.append(&mut new);
+    }
+    seen["away"] = json!(away);
+}
+/// The way to words that are in the window and not where they can be seen.
+pub fn way_to<'a>(seen: &'a V, text: &str) -> Option<&'a str> {
+    let wanted = split(text);
+    let mut away = seen["away"].as_array().into_iter().flatten();
+    let there = away.find(|a| !wanted.is_empty() && split(string(&a[0])) == wanted)?;
+    there[1].as_str()
+}
 /// All of it from top to bottom, what stands side by side together.
 pub fn rows(seen: &V) -> Vec<Vec<Spot>> {
     let mut all: Vec<Spot> = items(seen).map(whole).collect();
@@ -355,6 +425,33 @@ fn another_order_is_told() {
     let now = list(&["Tasks", "Two", "Three", "One", "Done"]);
     assert_eq!(moved(&old, &now).unwrap(), "Two / Three / One");
     assert_eq!(moved(&old, &old), None);
+}
+#[test]
+fn what_the_picture_misses_the_window_knows() {
+    let mut seen = sheet();
+    let text = |t: &str, x: i64, y: i64, w: i64| json!({"role":"statictext","value":t,"bounds":{"x":x,"y":y,"width":w,"height":16}});
+    seen["items"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"text":"O","words":[["O",400,8]],"x":400,"y":300,"w":8,"h":14}));
+    // The window is at 100, 50. "OK" lies under what is read there as "Lamp".
+    let tree = json!({"role":"window","children":[text("A", 600, 400, 10), text("0", 499, 349, 10),
+        {"role":"group","children":[text("OK", 200, 131, 30), text("Sunday", 300, 2000, 50), text("B", 600, 420, 1), {"role":"statictext","name":"Z","bounds":{"x":130,"y":650,"width":11,"height":0}}]}]});
+    add_texts(&mut seen, &tree, [100., 50., 800., 600.]);
+    let at = |t: &str| {
+        places(&seen, t)
+            .iter()
+            .map(|s| (s.x, s.y))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!((at("A"), at("0")), (vec![(505, 358)], vec![(404, 307)]));
+    assert!(at("O").is_empty() && at("OK").is_empty() && at("B").is_empty());
+    assert!(at("Sunday").is_empty() && at("Lamp").len() == 1);
+    assert_eq!(
+        (way_to(&seen, "sunday"), way_to(&seen, "A")),
+        (Some("down"), None)
+    );
+    assert_eq!(way_to(&seen, "z"), Some("down"));
 }
 #[test]
 fn a_place_next_to_words() {

@@ -216,6 +216,8 @@ struct Control {
     spot: Option<Spot>,
     /// The whole row of it there.
     by: String,
+    /// The window says it is there, and its picture could not be read there.
+    told: bool,
     place: Option<&'static str>,
 }
 impl Control {
@@ -282,6 +284,13 @@ impl Control {
         if !row.is_empty() {
             let own: Vec<String> = ways.iter().map(|w| format!("{w} {row}")).collect();
             ways.extend(own);
+        }
+        // A text box without a name goes by what is in its row, or by a part of that:
+        // "Title, Presentation Title, Textbox".
+        if name.is_empty() && self.cell.is_empty() && is_field(&self.role) {
+            let parts = self.row.split([',', '·']).map(loose);
+            let parts = parts.filter(|p| p.chars().count() > 2 && !number_name(p));
+            ways.extend(parts.chain([row]).filter(|p| !p.is_empty()));
         }
         ways
     }
@@ -1432,48 +1441,24 @@ impl Simple {
             return Ok(None);
         };
         let name = name.trim().trim_matches(['"', '“', '”']);
-        let mut all = words::meant(&seen, name);
-        let (mut name, mut place) = (name, None);
-        if let Some((next, words)) = words::place_in(name).filter(|_| all.is_empty()) {
-            all = words::meant(&seen, words);
-            (name, place) = (words, Some(next));
+        if let Some(c) = in_picture(&seen, window, name)? {
+            return Ok(Some(c));
         }
-        ensure!(
-            all.len() < 2,
-            "\"{}\" can be seen {} times in this window, so nothing was done. Say which one: {}.",
-            short(name, 60),
-            all.len(),
-            all.iter()
-                .take(8)
-                .enumerate()
-                .map(|(i, (_, by))| {
-                    let by = match by.is_empty() {
-                        true => String::new(),
-                        false => format!(" (next to {})", short(by, 60)),
-                    };
-                    format!("\"{}\" #{}{by}", short(name, 60), i + 1)
-                })
-                .collect::<Vec<_>>()
-                .join(" or ")
-        );
-        Ok(all.pop().map(|(spot, _)| {
-            // The words that were asked for. They can be a part of the line.
-            let text = match name.rsplit_once(" in row ").or(name.rsplit_once(" #")) {
-                Some((own, _)) if !words::same(&spot.text, name) => own.trim_matches('"'),
-                _ => name,
-            };
-            Control {
-                window: window.to_owned(),
-                role: "words".into(),
-                label: text.to_owned(),
-                name: text.to_owned(),
-                shown: true,
-                by: words::row_of(&seen, &spot),
-                spot: Some(spot),
-                place,
-                ..Control::default()
-            }
-        }))
+        // A letter alone or a day of a calendar is not read there. The window can still have it.
+        let ask = json!({"op":"look","windowId":window,"texts":true});
+        let Ok(seen) = self.engine(ask).await else {
+            return Ok(None);
+        };
+        if let Some(c) = in_picture(&seen, window, name)? {
+            return Ok(Some(Control { told: true, ..c }));
+        }
+        if let Some(way) = words::way_to(&seen, name) {
+            bail!(
+                "\"{}\" is in this window, further {way} than what can be seen, so nothing was done. Scroll {way} first, then use it.",
+                short(name, 60)
+            );
+        }
+        Ok(None)
     }
     /// A page as long as a book is not read whole: what is in it says where to look.
     async fn contents(&mut self, id: &str, too_long: anyhow::Error) -> Result<String> {
@@ -1935,8 +1920,13 @@ impl Simple {
                     }
                     spoken.get_or_insert((i, words.clone()));
                 }
-                // Text already said by the control around it, and frames named like the window.
-                if (said.contains(words.as_str()) && is_text)
+                // Text already said by the control around it or right before it, and frames named
+                // like the window. Any other text counts, also a 5 on a page at 127.0.0.5.
+                let label = || {
+                    matches!(lines.last(), Some(Line { control: Some(on), .. })
+                    if on.name == plain(words) && words.chars().filter(|c| c.is_alphabetic()).count() > 1)
+                };
+                if is_text && (within(last, i) && said.contains(words.as_str()) || label())
                     || matches!(role, "window" | "webarea")
                     || (role == "group" && title.contains(words.trim_end_matches('…')))
                 {
@@ -2105,6 +2095,7 @@ impl Simple {
                     shown: false,
                     spot: None,
                     by: String::new(),
+                    told: false,
                     place: None,
                 }),
                 heading: false,
@@ -3847,11 +3838,59 @@ impl Simple {
         )
     }
 }
+/// The words with this name in the picture of a window, when only one thing can be meant.
+fn in_picture(seen: &V, window: &str, name: &str) -> Result<Option<Control>> {
+    let mut all = words::meant(seen, name);
+    let (mut name, mut place) = (name, None);
+    if let Some((next, words)) = words::place_in(name).filter(|_| all.is_empty()) {
+        all = words::meant(seen, words);
+        (name, place) = (words, Some(next));
+    }
+    ensure!(
+        all.len() < 2,
+        "\"{}\" can be seen {} times in this window, so nothing was done. Say which one: {}.",
+        short(name, 60),
+        all.len(),
+        all.iter()
+            .take(8)
+            .enumerate()
+            .map(|(i, (_, by))| {
+                let by = match by.is_empty() {
+                    true => String::new(),
+                    false => format!(" (next to {})", short(by, 60)),
+                };
+                format!("\"{}\" #{}{by}", short(name, 60), i + 1)
+            })
+            .collect::<Vec<_>>()
+            .join(" or ")
+    );
+    Ok(all.pop().map(|(spot, _)| {
+        // The words that were asked for. They can be a part of the line.
+        let text = match name.rsplit_once(" in row ").or(name.rsplit_once(" #")) {
+            Some((own, _)) if !words::same(&spot.text, name) => own.trim_matches('"'),
+            _ => name,
+        };
+        Control {
+            window: window.to_owned(),
+            role: "words".into(),
+            label: text.to_owned(),
+            name: text.to_owned(),
+            shown: true,
+            by: words::row_of(seen, &spot),
+            spot: Some(spot),
+            place,
+            ..Control::default()
+        }
+    }))
+}
 /// Where words in a picture were, as the engine wants it.
 fn point(c: &Control, at: &Spot) -> V {
     let mut to = json!({"text":c.label,"row":c.by,"x":at.x,"y":at.y});
     if let Some(place) = c.place {
         to["place"] = json!(place);
+    }
+    if c.told {
+        to["texts"] = json!(true);
     }
     to
 }
@@ -4843,6 +4882,23 @@ mod tests {
             "{text}"
         );
         assert!(s.pictures.last.is_empty());
+    }
+    #[tokio::test(start_paused = true)]
+    async fn a_box_without_a_name_goes_by_its_row() {
+        let (mut s, _, _, log) = scene(json!([
+            {"role":"textfield","ref":"@a:1","row":"Title, Presentation Title, Textbox"},
+            {"role":"textfield","ref":"@a:2","row":"Body, Presentation Subtitle, Textbox"},
+            {"role":"checkbox","ref":"@a:3","row":"Milk"}]));
+        s.call("read_window", &json!({})).await;
+        let ask = json!({"control":"Presentation Title","text":"Garden club"});
+        s.call("type_text", &ask).await;
+        assert_eq!(log.lock().unwrap().last().unwrap()["ref"], "@a:1");
+        // Both have this part, and a checkbox is not its text.
+        for name in ["Textbox", "Milk"] {
+            let before = log.lock().unwrap().len();
+            let (_, _, failed) = s.call("click", &json!({"control":name})).await;
+            assert!(failed && log.lock().unwrap().len() == before);
+        }
     }
     #[tokio::test(start_paused = true)]
     async fn a_named_box_is_no_sheet() {

@@ -8,35 +8,43 @@ const LONGEST: usize = 60;
 /// A part with more texts than this is a section, not a row.
 const TEXTS: usize = 12;
 
+/// A file in a list. `hidden`: an icon out of view, as Finder takes no clicks on icons once a
+/// program has scrolled them. `chosen`: Finder lets go only of what is chosen, and takes the
+/// pointer for one that chooses more when it is anything else.
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+pub struct File {
+    pub hidden: bool,
+    pub chosen: bool,
+}
 /// The files in a Mac file list (Finder, an Open or Save panel), whichever way it shows them.
 /// A row says it can be "opened" but not that it can be selected, so a click that is not made
 /// with the pointer opens the file. A sidebar has one column, and there opening is right.
-/// Whether each is an icon out of view: Finder takes no clicks on icons once a program has
-/// scrolled them.
-pub fn files(tree: &V) -> HashMap<String, bool> {
-    fn all(n: &V, out: &mut HashMap<String, bool>) {
+pub fn files(tree: &V) -> HashMap<String, File> {
+    fn all(n: &V, row: bool, out: &mut HashMap<String, File>) {
+        let is = |s: &str| {
+            let states = n["states"].as_array();
+            states.is_some_and(|a| a.iter().any(|x| x == s))
+        };
+        // The files of an unfolded folder are rows of their own.
+        let chosen = is("selected") || row && n["role"] != "treeitem";
         // The triangle that unfolds a folder is a button.
         if !matches!(string(&n["role"]), "disclosure" | "button" | "checkbox")
             && let Some(r) = n["ref_id"].as_str()
         {
-            let is = |s: &str| {
-                n["states"]
-                    .as_array()
-                    .is_some_and(|a| a.iter().any(|x| x == s))
-            };
-            out.insert(r.into(), n["role"] == "image" && is("offscreen"));
+            let hidden = n["role"] == "image" && is("offscreen");
+            out.insert(r.into(), File { hidden, chosen });
         }
         for c in n["children"].as_array().into_iter().flatten() {
-            all(c, out);
+            all(c, chosen, out);
         }
     }
     // Icons are pictures in a list, in groups of their own when sorted by day.
-    fn look(n: &V, list: bool, out: &mut HashMap<String, bool>) {
+    fn look(n: &V, list: bool, out: &mut HashMap<String, File>) {
         let inside = || n["children"].as_array().into_iter().flatten();
         let role = string(&n["role"]);
         let columns = || inside().filter(|c| c["role"] == "cell").count() > 1;
         if role == "browser" || list && role == "image" || role == "treeitem" && columns() {
-            all(n, out);
+            all(n, false, out);
         } else {
             inside().for_each(|c| look(c, list || role == "list", out));
         }
@@ -540,6 +548,17 @@ mod tests {
         let mut found: Vec<_> = files(&tree).into_keys().collect();
         found.sort();
         assert_eq!(found, ["c1", "c2", "col", "file", "icon"]);
+    }
+    #[test]
+    fn a_chosen_folder_does_not_make_the_files_in_it_chosen() {
+        let name = |r: &str| json!({"role":"cell","children":[{"role":"textfield","ref_id":r}]});
+        let size = json!({"role":"cell"});
+        let tree = json!({"role":"outline","children":[
+            {"role":"treeitem","states":["selected"],"children":[name("folder"),size,
+                {"role":"treeitem","children":[name("inside"),size]}]},
+            {"role":"treeitem","children":[name("other"),size]}]});
+        let found = files(&tree);
+        assert!(found["folder"].chosen && !found["inside"].chosen && !found["other"].chosen);
     }
     #[test]
     fn each_twin_gets_the_text_of_its_own_row() {

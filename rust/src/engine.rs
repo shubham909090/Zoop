@@ -364,7 +364,7 @@ struct Window {
     twins: HashMap<String, rows::Twin>,
     /// Files in a list on a Mac, by ref: only the pointer selects one without opening it.
     /// True for an icon out of view.
-    files: HashMap<String, bool>,
+    files: HashMap<String, rows::File>,
     /// The cells of a spreadsheet, by ref.
     cells: HashMap<String, rows::Cell>,
     /// The title of a new document that is in no file yet.
@@ -492,6 +492,32 @@ impl Engine {
         public()?;
         Ok(seen)
     }
+    /// The words that show in a window. `told`: also the texts it says are there, where its
+    /// picture could not be read.
+    async fn shown(&self, id: &str, owner: &(u64, String), told: bool) -> Result<V> {
+        let mut seen = self.words(id, owner.0).await?;
+        let page = page_area(&owner.1, owner.0, id).await;
+        if told {
+            let home = private_home()?;
+            let window = format!("--window-id={id}");
+            let ask = [
+                "snapshot",
+                &window,
+                "--include-bounds",
+                "--max-depth=60",
+                "--timeout-ms=4000",
+            ];
+            // Too long a page to read whole: then only the picture says what is there.
+            if let Ok(all) = self.desktop(home.path(), &ask, "").await {
+                let window = ["x", "y", "width", "height"].map(|k| seen[k].as_f64().unwrap_or(0.));
+                crate::words::add_texts(&mut seen, &all["tree"], page.unwrap_or(window));
+            }
+        }
+        if let Some(page) = page {
+            only_page(&mut seen, page);
+        }
+        Ok(seen)
+    }
     /// What only shows in the picture of a window: its words, and clicks and drags on them.
     async fn picture(&self, r: &V) -> Result<V> {
         let id = string(&r["windowId"]).to_owned();
@@ -512,9 +538,8 @@ impl Engine {
         );
         if r["op"] == "look" {
             self.check()?;
-            let mut seen = self.words(&id, owner.0).await?;
+            let mut seen = self.shown(&id, &owner, r["texts"] == true).await?;
             seen["ok"] = json!(true);
-            only_page(&mut seen, &owner.1, owner.0, &id).await;
             return Ok(seen);
         }
         let _step = self.step();
@@ -529,17 +554,43 @@ impl Engine {
             tokio::time::sleep(Duration::from_millis(120)).await;
         }
         // Where the words are at this very moment, not where they were when they were read.
-        let mut seen = self.words(&id, owner.0).await?;
-        only_page(&mut seen, &owner.1, owner.0, &id).await;
-        let spot = |at: &V| -> Result<(i64, i64)> {
+        let to = Some(&r["to"]).filter(|to| to.is_object());
+        let ends = || std::iter::once(r).chain(to);
+        let told = ends().any(|at| at["texts"] == true);
+        let seen = self.shown(&id, &owner, told).await?;
+        let (left, top) = (
+            seen["x"].as_i64().unwrap_or(0),
+            seen["y"].as_i64().unwrap_or(0),
+        );
+        let find = |at: &V| {
             let n = |v: &V| v.as_i64().unwrap_or(0);
-            let now = crate::words::again(&seen, string(&at["text"]), string(&at["row"]), n(&at["x"]), n(&at["y"]))
-                .context("These words are not at their place any more, so nothing was clicked. Read the window again.")?;
-            let (x, y) = now.beside(string(&at["place"]));
-            Ok((n(&seen["x"]) + x, n(&seen["y"]) + y))
+            crate::words::again(&seen, string(&at["text"]), string(&at["row"]), n(&at["x"]), n(&at["y"]))
+                .context("These words are not at their place any more, so nothing was clicked. Read the window again.")
+        };
+        // The window said these are there, and its picture did not: something can be over them.
+        for at in ends().filter(|at| at["texts"] == true) {
+            let (spot, pid) = (find(at)?, u32::try_from(owner.0)?);
+            let (x, y) = (left + spot.x, top + spot.y);
+            // A browser answers with a guess, and has the right answer a moment later.
+            let there = tokio::task::spawn_blocking(move || {
+                let _ = crate::tidy::native::text_at(pid, x, y);
+                std::thread::sleep(Duration::from_millis(100));
+                crate::tidy::native::text_at(pid, x, y)
+            });
+            ensure!(
+                there
+                    .await?
+                    .is_some_and(|t| crate::words::same(&t, string(&at["text"]))),
+                "\"{}\" is in this window, and something else is over it now. Nothing was clicked. Scroll, or close what is over it.",
+                string(&at["text"])
+            );
+        }
+        let spot = |at: &V| -> Result<(i64, i64)> {
+            let (x, y) = find(at)?.beside(string(&at["place"]));
+            Ok((left + x, top + y))
         };
         let from = spot(r)?;
-        let to = r["to"].is_object().then(|| spot(&r["to"])).transpose()?;
+        let to = to.map(spot).transpose()?;
         // The person did something since, so it may be another place now.
         ensure!(
             !self.pause().await?,
@@ -553,21 +604,34 @@ impl Engine {
                 w.refs.clear();
             }
         }
+        ensure!(
+            self.hand(&id, owner.0, from, to, string(&r["gesture"]))
+                .await?,
+            "Something else is in front of these words, so nothing was clicked."
+        );
+        Ok(json!({"ok":true,"windowId":id}))
+    }
+    /// The pointer clicks at a place of a window, or takes what is there to another place, and
+    /// goes back to where the person left it. Says whether the window was there to take it.
+    async fn hand(
+        &self,
+        id: &str,
+        pid: u64,
+        from: (i64, i64),
+        to: Option<(i64, i64)>,
+        gesture: &str,
+    ) -> Result<bool> {
         let helper = if cfg!(windows) {
             "PairkitePoint.exe"
         } else {
             "PairkitePoint"
         };
         let mut cmd = Command::new(self.binary.with_file_name(helper));
-        cmd.args([
-            id[2..].to_owned(),
-            owner.0.to_string(),
-            from.0.to_string(),
-            from.1.to_string(),
-        ]);
-        match (&to, string(&r["gesture"])) {
+        cmd.args([&id[2..], &pid.to_string()]);
+        cmd.args([from.0.to_string(), from.1.to_string()]);
+        match (to, gesture) {
             (Some((x, y)), _) => {
-                cmd.args(["drag", &x.to_string(), &y.to_string()]);
+                cmd.args(["take", &x.to_string(), &y.to_string()]);
             }
             (None, "") => {}
             (None, gesture) => {
@@ -581,11 +645,7 @@ impl Engine {
             crate::tidy::native::pointer_back(at.0, at.1);
         }
         drop(own);
-        ensure!(
-            done?["exitCode"] == 0,
-            "Something else is in front of these words, so nothing was clicked."
-        );
-        Ok(json!({"ok":true,"windowId":id}))
+        Ok(done?["exitCode"] == 0)
     }
     pub fn tick(&self) {
         system::ax_rest(Duration::from_secs(600));
@@ -2270,7 +2330,7 @@ impl Engine {
         // Retain the input and window locks across the foreground check. A
         // missing mechanism is not authority to repeat a possibly delivered action.
         let by_hand = op == "click" && (r["double"] == true || w.files.contains_key(reference));
-        if by_hand && w.files.get(reference) == Some(&true) {
+        if by_hand && w.files.get(reference).is_some_and(|f| f.hidden) {
             bail!(ICON);
         }
         let pointer = async |mut args: Vec<&str>| -> Result<V> {
@@ -2906,24 +2966,48 @@ impl Engine {
                     Box::pin(self.to_front(&home, &selector, &id, &owner, &wins)).await?;
                 }
                 let place = string(&r["place"]);
-                let mut target = vec!["--to".to_owned(), to.to_owned()];
-                if !place.is_empty() {
-                    let ask = ["get", to, "--property=bounds", "--timeout-ms=2000"];
+                let frame = async |of: &str| -> Result<[f64; 4]> {
+                    let ask = ["get", of, "--property=bounds", "--timeout-ms=2000"];
                     let at = self.desktop(&home, &ask, "").await?["value"].take();
-                    let [x, y, wide, high] = ["x", "y", "width", "height"].map(|k| at[k].as_f64());
-                    let (Some(x), Some(y), Some(wide), Some(high)) = (x, y, wide, high) else {
-                        bail!("The place to drop it could not be found. Nothing was moved.");
+                    let all = ["x", "y", "width", "height"].map(|k| at[k].as_f64());
+                    let [Some(x), Some(y), Some(wide), Some(high)] = all else {
+                        bail!("The place of one of them could not be found. Nothing was moved.");
                     };
-                    let part = if place == "before" { 0.15 } else { 0.85 };
-                    let point = format!("--to-xy={},{}", x + wide / 2., y + high * part);
-                    target = vec![point];
-                }
+                    Ok([x, y, wide, high])
+                };
+                // The name of a file in a list can be as wide as its column. Only its letters are
+                // the file.
+                let file = w.files.get(reference).copied();
+                ensure!(!file.is_some_and(|f| f.hidden), ICON);
+                let named = |of: &str| w.files.contains_key(of);
+                let letters =
+                    |[x, y, wide, high]: [f64; 4]| (x + (wide / 2.).min(high * 0.8), y + high / 2.);
+                let spot = |of: &str, at: [f64; 4]| match named(of) {
+                    true => letters(at),
+                    false => (at[0] + at[2] / 2., at[1] + at[3] / 2.),
+                };
+                let from = spot(reference, frame(reference).await?);
+                let end = frame(to).await?;
+                let target = match place {
+                    "" => spot(to, end),
+                    "before" => (end[0] + end[2] / 2., end[1] + end[3] * 0.15),
+                    _ => (end[0] + end[2] / 2., end[1] + end[3] * 0.85),
+                };
                 self.check()?;
                 w.refs.clear();
-                let mut args = vec!["drag", "--from", reference];
-                args.extend(target.iter().map(String::as_str));
-                args.extend(["--headed", "--timeout-ms=9000"]);
-                self.desktop(&home, &args, "").await?
+                let whole = |(x, y): (f64, f64)| (x.round() as i64, y.round() as i64);
+                let (from, target) = (whole(from), whole(target));
+                let mut done = true;
+                if file.is_some_and(|f| !f.chosen) {
+                    done = self.hand(&id, owner.0, from, None, "").await?;
+                    tokio::time::sleep(Duration::from_millis(150)).await;
+                    self.check()?;
+                }
+                ensure!(
+                    done && self.hand(&id, owner.0, from, Some(target), "").await?,
+                    "Something else is in front of one of them, or it is outside the window. Nothing was moved."
+                );
+                json!({"ok":true})
             }
             // A long list gives only the rows on screen. Asked for by itself, it gives them all.
             "scroll" if r["to"].is_string() => {
@@ -3171,15 +3255,15 @@ pub fn command_environment(project: Option<&Path>) -> Vec<(String, String)> {
     env
 }
 /// Of a browser only its page counts: around it are its tabs, its address and the bookmarks.
-async fn only_page(seen: &mut V, app: &str, pid: u64, id: &str) {
+async fn page_area(app: &str, pid: u64, id: &str) -> Option<[f64; 4]> {
     if !crate::validation::browser(app) {
-        return;
+        return None;
     }
-    let wid = id[2..].parse::<usize>().unwrap_or(0);
+    let wid = id[2..].parse::<usize>().ok()?;
     let find = move || crate::tidy::native::page_frame(pid as u32, wid);
-    let Ok(Some([x, y, w, h])) = tokio::task::spawn_blocking(find).await else {
-        return;
-    };
+    tokio::task::spawn_blocking(find).await.ok()?
+}
+fn only_page(seen: &mut V, [x, y, w, h]: [f64; 4]) {
     let n = |v: &V| v.as_f64().unwrap_or(0.);
     let (left, top) = (n(&seen["x"]), n(&seen["y"]));
     if let Some(items) = seen["items"].as_array_mut() {

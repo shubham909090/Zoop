@@ -7,7 +7,7 @@ type ControlAction = typeof controlActions[number];
 /** Next to some words: a box after its label, an empty cell. */
 type Beside = 'left' | 'right' | 'above' | 'below' | 'before' | 'after';
 /** row: all that was in their row, to tell one "Delete" from the next. */
-type Words = { text: string; row?: string; x: number; y: number; place?: Beside };
+type Words = { text: string; row?: string; x: number; y: number; place?: Beside; texts?: true };
 export type Navigation =
   | { op: 'control'; ref: string; action: ControlAction; option?: string }
   | { op: 'window'; windowId: string; action: 'focus' | 'restore' | 'minimize' }
@@ -19,7 +19,8 @@ export type Navigation =
   // show: the user has it now.
   | { op: 'tidy'; action: 'note'; windowId: string; maybe?: true; show?: true; for?: string }
   // The words that can be seen in a window, read from its picture on that computer.
-  | { op: 'look'; windowId: string }
+  // texts: also what the window says is written there, where its picture could not be read.
+  | { op: 'look'; windowId: string; texts?: true }
   // The pointer goes to such words, where they are now. x and y: where they were.
   | { op: 'point'; windowId: string; gesture?: 'double' | 'right'; to?: Words } & Words
   | { op: 'surface'; surface: string }
@@ -76,16 +77,16 @@ export function navigation(r: Record<string, unknown>): Navigation {
       const skip = { ...(Array.isArray(r.skip) ? { skip: list(r.skip) } : {}), ...(Array.isArray(r.shared) ? { shared: list(r.shared) } : {}) };
       return { op: 'tidy', action: 'close', ...(r.keep === undefined ? {} : { keep: field('keep') }), ...skip, ...own };
     }
-    case 'look': return { op: 'look', windowId: field('windowId') };
+    case 'look': return { op: 'look', windowId: field('windowId'), ...(r.texts === true ? { texts: true as const } : {}) };
     case 'point': {
       const places = ['left', 'right', 'above', 'below', 'before', 'after'];
       const spot = (v: unknown) => {
-        const { text, row, x, y, place } = (v ?? {}) as Record<string, unknown>;
+        const { text, row, x, y, place, texts } = (v ?? {}) as Record<string, unknown>;
         if (typeof text !== 'string' || !text.trim() || text.length > 256 || ![x, y].every(n => Number.isInteger(n) && Math.abs(n as number) <= 32768))
           throw new Error('Give words that were seen in the window, and where.');
         if (place !== undefined && !places.includes(place as string)) throw Error('Place is ' + places.join(', ') + '.');
         if (row !== undefined && (typeof row !== 'string' || row.length > 1000)) throw Error('Invalid row');
-        return { text, ...(row ? { row } : {}), x: x as number, y: y as number, ...(place ? { place: place as Beside } : {}) };
+        return { text, ...(row ? { row } : {}), x: x as number, y: y as number, ...(place ? { place: place as Beside } : {}), ...(texts === true ? { texts: true as const } : {}) };
       };
       if (r.gesture !== undefined && r.gesture !== 'double' && r.gesture !== 'right') throw Error('Gesture is double or right.');
       return { op: 'point', windowId: field('windowId'), ...spot(r), ...(r.gesture ? { gesture: r.gesture } : {}), ...(r.to === undefined ? {} : { to: spot(r.to) }) };

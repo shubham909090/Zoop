@@ -168,8 +168,8 @@ func safeField(_ owner: pid_t) -> Bool {
 func click() -> Bool {
     let raw = Array(CommandLine.arguments.dropFirst())
     let mode = raw.count > 4 ? raw[4] : "click"
-    let expected = mode == "drop" ? 9 : mode == "drag" ? 7 : mode == "click" ? 4 : 5
-    guard raw.count == expected, ["1","click","hover","double","right","drag","drop"].contains(mode) else { return false }
+    let expected = mode == "drop" ? 9 : mode == "drag" || mode == "take" ? 7 : mode == "click" ? 4 : 5
+    guard raw.count == expected, ["1","click","hover","double","right","drag","take","drop"].contains(mode) else { return false }
     let args = raw.prefix(mode == "1" ? 5 : 4).compactMap { Int($0) }
     guard args.count == (mode == "1" ? 5 : 4) else { return false }
     guard (args.count == 4 || args.count == 5), args[0] > 0, args[1] > 0,
@@ -218,7 +218,7 @@ func click() -> Bool {
         release.post(tap:.cghidEventTap)
         return true
     }
-    if mode == "drag" || mode == "drop" {
+    if mode == "drag" || mode == "take" || mode == "drop" {
         guard let x=Int32(raw[5]), let y=Int32(raw[6]) else { return false }
         let end=CGPoint(x:Int(x),y:Int(y))
         guard end != point else { return false }
@@ -240,9 +240,19 @@ func click() -> Bool {
         guard validDestination() else {return false}
         // Preflight the path and allocate every event before pressing the button.
         var events=[down]
+        var path:[CGPoint]=[]
+        // A list takes a pointer that goes straight up or down for one that selects more rows.
+        // A thing is picked up with a small move to the side. A line that is drawn starts at once.
+        if mode != "drag" {
+            let side:CGFloat = owns(CGPoint(x:point.x+12,y:point.y)) ? 3 : -3
+            for i in 1...4 { path.append(CGPoint(x:point.x+side*CGFloat(i),y:point.y)) }
+        }
+        let start=path.last ?? point
         for i in 1...16 {
             let t=CGFloat(i)/16
-            let p=CGPoint(x:point.x+(end.x-point.x)*t,y:point.y+(end.y-point.y)*t)
+            path.append(CGPoint(x:start.x+(end.x-start.x)*t,y:start.y+(end.y-start.y)*t))
+        }
+        for p in path {
             guard mode == "drop" || owns(p), let move=CGEvent(mouseEventSource:nil,mouseType:.leftMouseDragged,mouseCursorPosition:p,mouseButton:.left) else {return false}
             events.append(move)
         }
@@ -257,7 +267,11 @@ func click() -> Bool {
         // and at the end.
         for (i,event) in events.enumerated() {
             event.flags=[]
-            if i == events.count-1 { usleep(90000) }
+            if i == events.count-1 {
+                usleep(90000)
+                // A slow window has to see that something stays over it before it can take it.
+                for _ in 0..<(mode == "drag" ? 0 : 8) { events[i-1].post(tap:.cghidEventTap); usleep(20000) }
+            }
             event.post(tap:.cghidEventTap)
             usleep(i == 0 ? 90000 : 12000)
         }

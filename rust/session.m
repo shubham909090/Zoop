@@ -994,6 +994,26 @@ int zoop_page_frame(unsigned int pid, unsigned int wid, double *box) {
         return 1;
     }
 }
+// What is written at a point of the screen, when it is a part of this program.
+int zoop_text_at(unsigned int pid, double x, double y, char *buffer, size_t capacity) {
+    @autoreleasepool {
+        if (!AXIsProcessTrusted()) return 0;
+        AXUIElementRef all = AXUIElementCreateSystemWide(), hit = NULL;
+        AXUIElementSetMessagingTimeout(all, 1);
+        AXError error = AXUIElementCopyElementAtPosition(all, (float)x, (float)y, &hit);
+        CFRelease(all);
+        if (error != kAXErrorSuccess || !hit) return 0;
+        pid_t owner = 0;
+        NSString *text = @"";
+        if (AXUIElementGetPid(hit, &owner) == kAXErrorSuccess && owner == (pid_t)pid) {
+            text = zoop_words(hit, kAXValueAttribute);
+            if (!text.length) text = zoop_words(hit, kAXTitleAttribute);
+            if (!text.length) text = zoop_words(hit, kAXDescriptionAttribute);
+        }
+        CFRelease(hit);
+        return text.length && [text getCString:buffer maxLength:capacity encoding:NSUTF8StringEncoding];
+    }
+}
 // The address of the page shown in a browser window. 1 loaded, 2 still loading, 0 no page.
 int zoop_page(unsigned int pid, unsigned int wid, char *buffer, size_t capacity) {
     @autoreleasepool {

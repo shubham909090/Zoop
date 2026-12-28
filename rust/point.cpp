@@ -80,7 +80,7 @@ int wmain(int argc, wchar_t** argv) {
     if (argc == 2 && !wcscmp(argv[1], L"--presence")) return presence();
     auto mode=[&](const wchar_t* s){return argc>5 && !wcscmp(argv[5],s);};
     if (argc!=5 && !(argc==6 && (mode(L"1") || mode(L"right") || mode(L"double") || mode(L"hover")))
-        && !(argc==10 && mode(L"drop")) && !(argc==8 && mode(L"drag"))) return 1;
+        && !(argc==10 && mode(L"drop")) && !(argc==8 && (mode(L"drag") || mode(L"take")))) return 1;
     long long args[4];
     for (int i=0; i<4; ++i) {
         wchar_t* end;
@@ -109,13 +109,17 @@ int wmain(int argc, wchar_t** argv) {
     auto unchanged=[&]{ return GetCursorPos(&actual) && actual.x==p.x && actual.y==p.y && matches(window,pid,p); };
     if (!SetCursorPos(p.x,p.y) || !unchanged()) return 6;
     if(mode(L"hover")) return 0;
-    if(mode(L"drop") || mode(L"drag")) Sleep(65);
-    INPUT clicks[18]{};
-    UINT count=mode(L"drag")||mode(L"drop")?18:mode(L"double")?4:2;
+    // A thing is picked up with a small move to the side (4 steps): a list takes a pointer that
+    // goes straight up or down for one that selects more. A line that is drawn starts at once.
+    const int aside=mode(L"drop")||mode(L"take")?4:0;
+    const bool carry=aside||mode(L"drag");
+    if(carry) Sleep(65);
+    INPUT clicks[22]{};
+    UINT count=carry?18+aside:mode(L"double")?4:2;
     clicks[0].mi.dwFlags=mode(L"right")?MOUSEEVENTF_RIGHTDOWN:MOUSEEVENTF_LEFTDOWN;
     clicks[count-1].mi.dwFlags=mode(L"right")?MOUSEEVENTF_RIGHTUP:MOUSEEVENTF_LEFTUP;
     if(count==4){ clicks[1]=clicks[3]; clicks[2]=clicks[0]; }
-    if(count==18){
+    if(carry){
         wchar_t *a,*b;
         errno=0;
         long x=wcstol(argv[6],&a,10),y=wcstol(argv[7],&b,10);
@@ -132,16 +136,36 @@ int wmain(int argc, wchar_t** argv) {
         int left=GetSystemMetrics(SM_XVIRTUALSCREEN),top=GetSystemMetrics(SM_YVIRTUALSCREEN);
         int width=GetSystemMetrics(SM_CXVIRTUALSCREEN),height=GetSystemMetrics(SM_CYVIRTUALSCREEN);
         if(width<=0||height<=0)return 5;
-        for(int i=1;i<=16;i++){
-            POINT next{LONG(p.x+(int64_t(x)-p.x)*i/16),LONG(p.y+(int64_t(y)-p.y)*i/16)},local=next;
-            if(mode(L"drag")&&(!matches(window,pid,next)||!ScreenToClient(window,&local)||!PtInRect(&bounds,local)))return 5;
+        POINT right{p.x+12,p.y},start=p;
+        const int side=matches(window,pid,right)?3:-3;
+        start.x+=side*aside;
+        for(int i=1;i<=16+aside;i++){
+            const int on=i-aside;
+            POINT next{on<=0?p.x+side*i:LONG(start.x+(int64_t(x)-start.x)*on/16),
+                       on<=0?p.y:LONG(start.y+(int64_t(y)-start.y)*on/16)},local=next;
+            if(!mode(L"drop")&&(!matches(window,pid,next)||!ScreenToClient(window,&local)||!PtInRect(&bounds,local)))return 5;
             auto& m=clicks[i].mi;
             m.dwFlags=MOUSEEVENTF_MOVE|MOUSEEVENTF_MOVE_NOCOALESCE|MOUSEEVENTF_ABSOLUTE|MOUSEEVENTF_VIRTUALDESK;
             m.dx=LONG(((int64_t(next.x)-left)*65536+32768)/width);
             m.dy=LONG(((int64_t(next.y)-top)*65536+32768)/height);
         }
     }
-    if(!unchanged()||SendInput(count,clicks,sizeof(INPUT))!=count) return 7;
+    if(!unchanged()) return 7;
+    if(carry){
+        // As fast as a hand: what is under the pointer has to notice it, at the start, on the way
+        // and at the end. The button never stays down.
+        for(UINT i=0;i<count;i++){
+            // A slow window has to see that something stays over it before it can take it.
+            if(i==count-1) Sleep(aside?250:90);
+            if(SendInput(1,&clicks[i],sizeof(INPUT))!=1){
+                SendInput(1,&clicks[count-1],sizeof(INPUT));
+                return 7;
+            }
+            Sleep(i?12:90);
+        }
+        return 0;
+    }
+    if(SendInput(count,clicks,sizeof(INPUT))!=count) return 7;
     if (!length) return 0;
     Sleep(100);
     if (!visibleField(pid) || !unchanged()) return 8;

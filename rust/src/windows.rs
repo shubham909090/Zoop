@@ -1553,6 +1553,22 @@ pub mod beside {
             Some([r.left, r.top, r.right - r.left, r.bottom - r.top].map(f64::from))
         })
     }
+    /// What is written at a point of the screen.
+    pub fn text_at(_: u32, x: i64, y: i64) -> Option<String> {
+        let at = POINT {
+            x: x as i32,
+            y: y as i32,
+        };
+        with(|ui| unsafe {
+            Some(
+                ui.ElementFromPoint(at)
+                    .ok()?
+                    .CurrentName()
+                    .ok()?
+                    .to_string(),
+            )
+        })
+    }
     /// A page that is covered goes on, and its browser no longer tells what changes on it. A request
     /// to the page itself makes it catch up: show what is showing already.
     pub fn wake(wid: usize) {
