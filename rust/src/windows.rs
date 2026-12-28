@@ -1138,6 +1138,31 @@ pub mod beside {
         ours.1.push((n, id));
         Some(n)
     }
+    /// The program that opens web pages here. Empty when it cannot be told.
+    pub fn default_browser() -> String {
+        use ::windows::{
+            Win32::UI::Shell::{ASSOCF_NONE, ASSOCSTR_EXECUTABLE, AssocQueryStringW},
+            core::{PWSTR, w},
+        };
+        let (mut path, mut n) = ([0u16; 600], 600u32);
+        let buf = Some(PWSTR(path.as_mut_ptr()));
+        let found = unsafe {
+            AssocQueryStringW(
+                ASSOCF_NONE,
+                ASSOCSTR_EXECUTABLE,
+                w!("http"),
+                w!("open"),
+                buf,
+                &mut n,
+            )
+        };
+        if found.is_err() {
+            return String::new();
+        }
+        let end = path.iter().position(|c| *c == 0).unwrap_or(0);
+        let path = String::from_utf16_lossy(&path[..end]);
+        path.rsplit('\\').next().unwrap_or_default().to_owned()
+    }
     pub fn tab_title(wid: usize, n: i64) -> Option<String> {
         let id = ours(n)?;
         let name = with(|ui| {

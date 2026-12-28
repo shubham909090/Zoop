@@ -983,10 +983,15 @@ impl Engine {
         let theirs = r["show"] != true && crate::tidy::at_work();
         let all = self.read_list().await?;
         let before = browsers().await?;
-        // The tabs of now, so that the new one is known for sure.
+        // The one it will open in, and its tabs of now, so that the new one is known for sure.
+        let target = if within.is_empty() {
+            tokio::task::spawn_blocking(crate::tidy::native::default_browser).await?
+        } else {
+            within.to_owned()
+        };
         let mut pids: Vec<u32> = before
             .iter()
-            .filter(|w| within.is_empty() || crate::validation::is_app(w, within))
+            .filter(|w| target.is_empty() || crate::validation::is_app(w, &target))
             .filter_map(|w| w["pid"].as_u64().and_then(|p| u32::try_from(p).ok()))
             .collect();
         pids.sort_unstable();
@@ -1034,8 +1039,10 @@ impl Engine {
         let started = Instant::now();
         let mut wins = vec![];
         let mut asked = vec![];
-        // A page with the same title as the one before changes nothing here.
-        let wait = if before.is_empty() { 8000 } else { 2500 };
+        // One without a window has to start first. Otherwise a page with the same title as the one
+        // before changes nothing here.
+        let starts = pids.is_empty();
+        let wait = if starts { 8000 } else { 2500 };
         while started.elapsed() < Duration::from_millis(wait) {
             tokio::time::sleep(Duration::from_millis(150)).await;
             wins = browsers().await?;
@@ -1067,7 +1074,7 @@ impl Engine {
             });
             // A browser can use the empty tab it had. Then only a title changes. One that was not
             // open shows the windows of the last time first.
-            let patience = if before.is_empty() { 5000 } else { 1200 };
+            let patience = if starts { 5000 } else { 1200 };
             if !wins.is_empty() && started.elapsed() > Duration::from_millis(patience) {
                 break;
             }

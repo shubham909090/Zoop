@@ -1065,6 +1065,7 @@ pub mod native {
         fn zoop_tab_by(pid: u32, wid: u32, id: std::ffi::c_long) -> std::ffi::c_long;
         fn zoop_tab_ids(pid: u32, wid: u32, all: *mut i64, n: usize) -> i32;
         fn zoop_page(pid: u32, wid: u32, buf: *mut c_char, n: usize) -> i32;
+        fn zoop_default_browser(buf: *mut c_char, n: usize) -> i32;
         fn zoop_page_text(pid: u32, wid: u32) -> *mut c_char;
         fn free(p: *mut std::ffi::c_void);
     }
@@ -1130,6 +1131,12 @@ pub mod native {
     pub fn tab_by(pid: u32, wid: usize, id: i64) -> Option<i64> {
         let n = unsafe { zoop_tab_by(pid, wid as u32, id) };
         (n > 0).then_some(n)
+    }
+    /// The app that opens web pages here. Empty when it cannot be told.
+    pub fn default_browser() -> String {
+        let mut buf = [0 as c_char; 256];
+        unsafe { zoop_default_browser(buf.as_mut_ptr(), buf.len()) };
+        text(&buf)
     }
     pub fn tab_title(_: usize, n: i64) -> Option<String> {
         let mut buf = [0 as c_char; 1024];

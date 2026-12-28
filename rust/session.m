@@ -727,6 +727,9 @@ int zoop_tab_close(unsigned int pid, unsigned int wid, long number) {
             for (id kid in zoop_children((__bridge AXUIElementRef)tab)) {
                 AXUIElementRef b = (__bridge AXUIElementRef)kid;
                 if (![zoop_attr(b,kAXRoleAttribute) isEqual:(id)kAXButtonRole]) continue;
+                // The one on Safari's tabs opens a menu.
+                NSString *known = zoop_attr(b,kAXIdentifierAttribute);
+                if ([known isKindOfClass:NSString.class] && [known containsString:@"_cluster"]) continue;
                 if (AXUIElementPerformAction(b,kAXPressAction)!=kAXErrorSuccess) continue;
                 for (int i = 0; i < 15; i++) {
                     usleep(100000);
@@ -777,6 +780,15 @@ long zoop_tab_by(unsigned int pid, unsigned int wid, long hash) {
         CFRelease(app);
         for (id tab in zoop_tabs_of(w)) if ((long)CFHash((__bridge CFTypeRef)tab) == hash) return zoop_tab_keep(tab);
         return -1;
+    }
+}
+// The name of the app that opens web pages.
+int zoop_default_browser(char *buffer, size_t capacity) {
+    @autoreleasepool {
+        NSURL *app = [NSWorkspace.sharedWorkspace URLForApplicationToOpenURL:[NSURL URLWithString:@"http://localhost"]];
+        NSString *name = app.lastPathComponent.stringByDeletingPathExtension;
+        snprintf(buffer, capacity, "%s", name.UTF8String ?: "");
+        return name.length > 0;
     }
 }
 int zoop_tab_ids(unsigned int pid, unsigned int wid, long *all, size_t most) {
