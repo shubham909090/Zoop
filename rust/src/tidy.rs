@@ -750,10 +750,31 @@ impl Engine {
         // Windows in which links can have opened more.
         let mut pages: Vec<(String, u32, String)> = vec![];
         // Apps last: they can only quit when their windows are gone.
-        let (apps, things): (Vec<_>, Vec<_>) = mine
+        let (apps, mut things): (Vec<_>, Vec<_>) = mine
             .into_iter()
             .rev()
             .partition(|o| matches!(o.what, What::App(_)));
+        // In an app it started while nobody used the computer, every window came from its steps.
+        for o in &apps {
+            let What::App(first) = &o.what else { continue };
+            let alone = native::app_age(o.pid).is_some_and(|a| person().is_none_or(|p| p > a));
+            if !alone || app_of_another(&who, o.pid.into()) {
+                continue;
+            }
+            for w in wins.iter().filter(|w| pid_of(w) == o.pid) {
+                let id = string(&w["windowId"]);
+                let known = first.iter().any(|f| f == id)
+                    || things
+                        .iter()
+                        .any(|t| matches!(&t.what, What::Window(i) | What::Tab(i, _) if i == id));
+                if !known {
+                    things.push(Opened {
+                        what: What::Window(id.to_owned()),
+                        ..o.clone()
+                    });
+                }
+            }
+        }
         for o in things.into_iter().chain(apps) {
             let Some(name) = title(&wins, &o) else {
                 continue; // Gone already.
@@ -862,9 +883,9 @@ impl Engine {
                     {
                         if asks.iter().all(|a| a["app"] != o.app.as_str()) {
                             open.push(label);
-                        } else {
-                            rest.push(o);
                         }
+                        // It can still go when its last window is gone.
+                        rest.push(o);
                         continue;
                     }
                     // A browser can bring back its last windows, and the user went on in them.
