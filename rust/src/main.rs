@@ -25,6 +25,7 @@ mod parcel;
 mod recording;
 mod relay;
 mod repair;
+mod rows;
 mod setup;
 mod shell;
 mod system;

@@ -1,10 +1,22 @@
-# Zoop: AnyDesk for AI agents
+# Zoop: computer use for any AI model
 
-**Computer use for Claude Code, Codex and any MCP agent, done right.** Your agent uses real apps on your Mac or Windows PC, or on a friend's or customer's computer with their permission. It reads windows as an accessibility tree with numbered refs, so it clicks the right control on the first try without burning tokens on screenshots. Permission is asked once, and on your own computer Zoop runs invisibly in the background.
+**Zoop lets an AI use the real apps on your Mac or Windows PC: open them, read them, click, type, fill in forms.** The model needs no vision and no computer-use training. If it can call a tool, it can use Zoop, from a small open model in LM Studio to Claude Code and Codex.
 
-Debug a failed build on a teammate's laptop, reproduce a bug on a customer's PC, test your app in a real browser, fill a spreadsheet, or help a friend fix their computer. They don't need their own AI subscription.
+Instead of a screenshot, the model gets a short list, and answers with a name:
 
-[Download](#downloads) · [Website](https://shubham909090.github.io/Zoop/) · [npm](https://www.npmjs.com/package/@zoophq/cli) · [Agent guide](skills/pairkite/SKILL.md) · [How it works](docs/guide.md)
+```
+Window w-13: New customer (Sign-up)
+text box "Full name" (empty)
+text box "Email" (empty)
+button "Cancel"
+button "Submit"
+```
+
+`click "Submit"` → Zoop finds that button, clicks it and shows the window again. No coordinates, no guessing.
+
+It's also **AnyDesk for AI agents**: with their permission, your agent can help on a friend's or customer's computer. They don't need an AI subscription.
+
+[Download](#downloads) · [Website](https://shubham909090.github.io/Zoop/) · [npm](https://www.npmjs.com/package/@zoophq/cli) · [Small-model test](docs/small-models.md) · [How it works](docs/guide.md)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/zoop-home.png">
@@ -13,17 +25,30 @@ Debug a failed build on a teammate's laptop, reproduce a bug on a customer's PC,
 
 ## Start in a minute
 
-1. **Install Zoop** for [Mac (Apple silicon)](https://github.com/shubham909090/Zoop/releases/download/zoop-v0.7.0/Zoop-arm64.dmg) or [Windows x64](https://github.com/shubham909090/Zoop/releases/download/zoop-v0.7.0/Zoop-Setup-x64.exe).
-2. **Install the CLI** with Node 22+: `npm i -g @zoophq/cli` (if you installed the old `@pairkite/cli`, run `npm rm -g @pairkite/cli` first)
-3. **Teach your agent**:
-   - Claude Code: `/plugin install zoop --marketplace shubham909090/Zoop` (or `zoop skill install claude`)
-   - Codex: `zoop skill install codex`
-   - Any MCP client, for helping another computer: `zoop mcp`
-4. Ask your agent: *"Open Numbers and add up column B"* or *"Open my app in Chrome and check the signup form works."* The first time, choose **Always allow** once. That's it.
+1. **Install Zoop** for [Mac (Apple silicon)](https://github.com/shubham909090/Zoop/releases/latest/download/Zoop-arm64.dmg) or [Windows x64](https://github.com/shubham909090/Zoop/releases/latest/download/Zoop-Setup-x64.exe).
+2. **Connect your AI app:**
+   - One click: [LM Studio](https://lmstudio.ai/install-mcp?name=zoop&config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsIkB6b29waHEvY2xpIiwibWNwIiwibG9jYWwiXX0%3D) · [Cursor](https://cursor.com/en/install-mcp?name=Zoop&config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsIkB6b29waHEvY2xpIiwibWNwIiwibG9jYWwiXX0%3D) · [VS Code](https://insiders.vscode.dev/redirect/mcp/install?name=zoop&config=%7B%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22%40zoophq%2Fcli%22%2C%22mcp%22%2C%22local%22%5D%7D) · [Goose](https://block.github.io/goose/extension?cmd=npx&arg=-y&arg=%40zoophq%2Fcli&arg=mcp&arg=local&id=zoop&name=Zoop&description=Use%20the%20apps%20on%20this%20computer) (needs Node 22+)
+   - Cline, Jan, Claude Desktop or any other MCP app: copy the settings from **Agent setup** in Zoop, or use
+     `{ "mcpServers": { "zoop": { "command": "npx", "args": ["-y", "@zoophq/cli", "mcp", "local"] } } }`
+   - Claude Code: `/plugin install zoop --marketplace shubham909090/Zoop`
+   - Codex: `npm i -g @zoophq/cli`, then `zoop skill install codex`
+3. **Ask for something:** *"Open Notes and write down my shopping list."* The first time, choose **Always allow** once. That's it.
+
+## Made for small and open models
+
+| | |
+| --- | --- |
+| **Fits a short context** | Ten plain tools, about 900 tokens in total. Long windows come in pages. |
+| **Controls go by name** | Nothing to count and no pixels. Several buttons called "Delete" say which row they belong to, and Zoop never guesses between them. |
+| **Every step shows the result** | The window comes back after each action, and Zoop says when nothing changed. |
+| **Mistakes explain themselves** | *There is nothing named New here. Did you mean "New Note"?* |
+| **Light** | The app idles at 20 to 35 MB of memory. The connection to your AI app uses about 10 MB. |
+
+Has your model got vision? Add `--vision` and it can also take a screenshot and click a point in it. Zoop leaves passwords, codes and payments to you.
 
 ## What agents can do
 
-- **Use any app** on this computer: read windows, click, type, scroll, use menus and native controls, several windows in one trip.
+- **Use any app** on this computer: read windows, click, type, scroll, use menus and web pages. It works in the background where the app allows it.
 - **Help another computer** peer-to-peer, with an invite and a six-digit check. The owner picks what to allow (see screens, use apps, run commands, share files), sees a banner the whole time and can take control or end it at any moment.
 - **Copy files** between the two computers with one up-front permission, checked end to end.
 - **Watch live**, take photos and short clips, record a session.
@@ -54,9 +79,9 @@ Zoop tries a direct connection first. On restrictive networks it can use an [enc
 
 ## Downloads
 
-**Zoop 0.7.0** · [Mac (Apple silicon) DMG](https://github.com/shubham909090/Zoop/releases/download/zoop-v0.7.0/Zoop-arm64.dmg) · [Windows x64 installer](https://github.com/shubham909090/Zoop/releases/download/zoop-v0.7.0/Zoop-Setup-x64.exe) · [Release notes and checksums](https://github.com/shubham909090/Zoop/releases/tag/zoop-v0.7.0)
+[Mac (Apple silicon) DMG](https://github.com/shubham909090/Zoop/releases/latest/download/Zoop-arm64.dmg) · [Windows x64 installer](https://github.com/shubham909090/Zoop/releases/latest/download/Zoop-Setup-x64.exe) · [Release notes and checksums](https://github.com/shubham909090/Zoop/releases/latest)
 
-Zoop 0.7.0 is the new native app (Rust and Tauri, a fraction of the old size) and updates itself. Coming from Zoop Lab? Quit it, delete it, and install Zoop. Permissions, saved devices and history carry over. The older Electron app stays available as [Zoop 0.6.8](https://github.com/shubham909090/Zoop/releases/tag/v0.6.8); the two connect to each other.
+Zoop is a small native app (Rust and Tauri) and updates itself. Coming from Zoop Lab? Quit it, delete it, and install Zoop. Permissions, saved devices and history carry over. The older Electron app stays available as [Zoop 0.6.8](https://github.com/shubham909090/Zoop/releases/tag/v0.6.8); the two connect to each other.
 
 **First open.** The builds are not yet notarized by Apple or signed for Windows, so the system warns once:
 - **Mac:** open the DMG, drag Zoop to Applications and open it. If macOS says it could not verify Zoop, go to **System Settings → Privacy & Security** and choose **Open Anyway**.
@@ -108,7 +133,7 @@ Both people see changes to the same window. Background actions depend on app sup
 
 ## Review the source
 
-Zoop 0.7.0 is built from the [Rust/Tauri branch](https://github.com/shubham909090/Zoop/tree/zoop/rust-release-candidate/rust). The default branch still holds the Electron app (0.6.x). Some local paths keep the Pairkite name for compatibility. Both branches include the same [standalone Node helper](src/standalone) and [agent interface](src/agent). The native Rust console client still connects through a running desktop.
+Zoop is built from the [Rust/Tauri branch](https://github.com/shubham909090/Zoop/tree/zoop/rust-release-candidate/rust). The default branch still holds the Electron app (0.6.x). Some local paths keep the Pairkite name for compatibility. Both branches include the same [standalone Node helper](src/standalone) and [agent interface](src/agent). The native Rust console client still connects through a running desktop.
 
 For the native implementation, start with [Rust session and IPC code](rust/src) and the [WebView adapter](rust/webview.ts). Compare with the [Electron host session](src/main/hostSession.ts). For pairing, read the [invite proof](src/main/auth.ts) and [connection protocol](src/shared/protocol.ts). The [standalone rehearsal](qa/session/standalone.mjs) uses a synthetic host. See the [review checklist](docs/review.md).
 

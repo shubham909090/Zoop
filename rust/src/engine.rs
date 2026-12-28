@@ -1101,6 +1101,9 @@ impl Engine {
                         interactive: r["interactive"] == true,
                     },
                 );
+                if !menu {
+                    rows::label(&d["tree"], &mut controls, &private);
+                }
                 if menu {
                     let mut items = HashMap::new();
                     menu_paths(&d["tree"], &mut vec![], &mut items);
@@ -2017,26 +2020,15 @@ fn flatten(
         },
     )
 }
-fn flatten_filtered(
-    n: &V,
-    depth: u32,
-    out: &mut Vec<V>,
-    refs: &mut HashSet<String>,
-    sid: &str,
-    filter: &ReadFilter<'_>,
-) -> bool {
-    let query = filter.query;
-    // A truncated subtree cannot prove absence of private controls.
-    if depth > 62 {
-        return true;
-    }
+/// A password, code or other private part of a window.
+fn private(n: &V) -> bool {
     let role = clip(&n["role"]);
     let input = role.to_ascii_lowercase().replace([' ', '_', '-'], "");
     let private_label = matches!(
         input.trim_start_matches("ax"),
         "textfield" | "edit" | "textbox" | "input"
     ) && private_search(string(&n["name"]));
-    if [
+    [
         "protected",
         "is_protected",
         "is_secure",
@@ -2051,7 +2043,22 @@ fn flatten_filtered(
                 .contains(k)
         })
         || private_label
-    {
+}
+fn flatten_filtered(
+    n: &V,
+    depth: u32,
+    out: &mut Vec<V>,
+    refs: &mut HashSet<String>,
+    sid: &str,
+    filter: &ReadFilter<'_>,
+) -> bool {
+    let query = filter.query;
+    // A truncated subtree cannot prove absence of private controls.
+    if depth > 62 {
+        return true;
+    }
+    let role = clip(&n["role"]);
+    if private(n) {
         if query.is_empty() && filter.role.is_empty() && !filter.interactive && out.len() < 600 {
             out.push(json!({"depth":depth,"role":"protected","name":"Owner input required"}));
         }

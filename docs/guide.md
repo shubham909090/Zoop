@@ -1,6 +1,6 @@
 # Using Zoop
 
-Older installs may appear as Pairkite or WindowHarbor. The owner approves access in [Zoop 0.7.0](../README.md#downloads) or the older Electron app (0.6.x). Helpers can join from either app or the [standalone Node CLI](cli.md). Use a fresh invite when changing apps. Older clients may lack live viewing, audio or worker assignments.
+Older installs may appear as Pairkite or WindowHarbor. The owner approves access in [Zoop](../README.md#downloads) or the older Electron app (0.6.x). Helpers can join from either app or the [standalone Node CLI](cli.md). Use a fresh invite when changing apps. Older clients may lack live viewing, audio or worker assignments.
 
 ## Pair once
 

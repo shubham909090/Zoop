@@ -25,6 +25,8 @@ It answers with a name, like `click "Submit"`. Zoop finds that button, clicks it
 { "mcpServers": { "zoop": { "command": "npx", "args": ["-y", "@zoophq/cli", "mcp", "local"] } } }
 ```
 
+One click: [LM Studio](https://lmstudio.ai/install-mcp?name=zoop&config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsIkB6b29waHEvY2xpIiwibWNwIiwibG9jYWwiXX0%3D) · [Cursor](https://cursor.com/en/install-mcp?name=Zoop&config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsIkB6b29waHEvY2xpIiwibWNwIiwibG9jYWwiXX0%3D) · [VS Code](https://insiders.vscode.dev/redirect/mcp/install?name=zoop&config=%7B%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22%40zoophq%2Fcli%22%2C%22mcp%22%2C%22local%22%5D%7D) · [Goose](https://block.github.io/goose/extension?cmd=npx&arg=-y&arg=%40zoophq%2Fcli&arg=mcp&arg=local&id=zoop&name=Zoop&description=Use%20the%20apps%20on%20this%20computer)
+
 Add `"--vision"` at the end if your model can see pictures. Without Node, use the copy inside the app: `/Applications/Zoop.app/Contents/MacOS/zoop-cli` on Mac or `%LOCALAPPDATA%\Programs\Zoop\cli\zoop.exe` on Windows, with `mcp local`.
 
 **Claude Code and Codex**
@@ -38,8 +40,8 @@ zoop skill install claude     # or: codex
 
 ## Why it suits small models
 
-- **A dozen plain tools**, about 900 tokens in total, so they fit in a short context.
-- **Controls go by name.** Nothing to count, no coordinates to guess. Two buttons with the same name are never guessed between.
+- **Ten plain tools**, about 900 tokens in total, so they fit in a short context.
+- **Controls go by name.** Nothing to count, no coordinates. Several buttons called "Delete" say which row they belong to, and Zoop never guesses between them.
 - **Every action shows the result**, and says so when nothing changed.
 - **Mistakes explain themselves**: "There is nothing named New here. Did you mean "New Note"?"
 - **Light**: the client uses about 10 MB of memory.

@@ -163,6 +163,9 @@ pub fn home() -> Result<V> {
         "Use this Zoop profile. Read the guide, then report only connection and permissions. Wait for my task.\n{raw} --cli guide\n{raw} --cli session"
     );
     // For any other AI app: the small console client, set to use this computer.
+    let standard = dirs::config_dir()
+        .context("Profile unavailable")?
+        .join("Zoop Lab");
     let exe = cli::installed_app()?;
     let client = exe
         .parent()
@@ -173,11 +176,31 @@ pub fn home() -> Result<V> {
             "zoop-cli"
         });
     Ok(json!({
-        "localSnippet":serde_json::to_string_pretty(&json!({"mcpServers":{"zoop":{"command":client,"args":["mcp","local"]}}}))?,
+        "localSnippet":serde_json::to_string_pretty(&json!({"mcpServers":{"zoop":{"command":client,"args":local_args(string(&cmd["args"][0]), &standard)}}}))?,
         "clients":[status("claude",&cmd)?,status("codex",&cmd)?],
         "agentPrompt":prompt, "t3Prompt":prompt, "rawCommand":format!("{raw} --mcp"),
         "jsonSnippet":serde_json::to_string_pretty(&json!({"mcpServers":{"zoop":cmd}}))?
     }))
+}
+/// The usual profile is found by itself. Any other one has to be named.
+fn local_args(profile: &str, standard: &Path) -> Vec<String> {
+    let mut args = vec!["mcp".to_owned(), "local".into()];
+    if profile != format!("--user-data-dir={}", standard.display()) {
+        args.insert(0, profile.to_owned());
+    }
+    args
+}
+#[test]
+fn a_chosen_profile_stays_in_the_copied_settings() {
+    let standard = Path::new("/home/x/Zoop Lab");
+    assert_eq!(
+        local_args("--user-data-dir=/home/x/Zoop Lab", standard),
+        ["mcp", "local"]
+    );
+    assert_eq!(
+        local_args("--user-data-dir=/tmp/a", standard)[0],
+        "--user-data-dir=/tmp/a"
+    );
 }
 fn confirm(detail: String) -> bool {
     #[cfg(target_os = "macos")]

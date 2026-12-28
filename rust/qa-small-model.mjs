@@ -16,7 +16,8 @@ const b = (name, on, extra = {}) => ({ role: 'button', name, on, ...extra });
 const t = (value) => ({ role: 'statictext', value });
 const field = (name, store, key) => ({ role: 'textfield', name, value: store[key] || undefined, set: (v) => (store[key] = v) });
 function desktop() {
-  const s = { notes: [], draft: '', dark: false, lang: 'English', saved: null, name: '', email: '', sent: null, confirm: false, order: null, filter: '' };
+  const s = { notes: [], draft: '', dark: false, lang: 'English', saved: null, name: '', email: '', sent: null, confirm: false, order: null, filter: '', mail: {}, outbox: [], todo: ['Buy stamps', 'Pay rent', 'Call the bank', 'Water the plants'], alerts: { Mail: true, Chat: true, News: false }, exported: [], page: null,
+    event: null, events: [], trash: 3, emptying: false, tab: 'General', mute: false, post: {}, posted: [], qty: '2', cart: 2 };
   const people = Array.from({ length: 90 }, (_, i) => ({ name: `Person ${i + 1}`, phone: `555-01${String(i + 10).padStart(2, '0')}` }));
   people[71] = { name: 'Maria Lopez', phone: '555-7788' };
   const orders = [['1040', 'Bakery', '$88.10'], ['1041', 'Garage', '$310.00'], ['1042', 'Flower shop', '$129.50'], ['1043', 'Cinema', '$42.00']];
@@ -27,14 +28,27 @@ function desktop() {
       { role: 'combobox', name: 'Language', value: s.lang, pick: ['English', 'French', 'German'], choose: (o) => (s.lang = o) }, b('Apply', () => (s.saved = s.lang))] },
     Orders: { title: 'Orders this week', open: true, view: () => [{ role: 'heading', name: 'Orders this week' }, ...orders.flatMap(([id, who, sum]) => [t('Order ' + id), t(who), t(sum), b('Open order ' + id, () => (s.order = id))]), t('4 orders')] },
     'Sign-up': { title: 'New customer', open: true, view: () => [{ role: 'heading', name: 'New customer' }, field('Full name', s, 'name'), field('Email', s, 'email'), b('Cancel', () => {}), b('Submit', () => { s.confirm = true; })] },
+    Mail: { title: 'Inbox', open: false, view: () => [b('Compose', () => (s.mail = { open: true })), b('Refresh', () => {}), t('Welcome to Mail'), ...(s.mail.open ? [field('To', s.mail, 'to'), field('Subject', s.mail, 'subject'), { role: 'textarea', name: 'Message', value: s.mail.text, set: (v) => (s.mail.text = v) }, b('Discard', () => (s.mail = {})), b('Send', () => { s.outbox.push(s.mail); s.mail = {}; })] : [])] },
+    'To-do': { title: 'My tasks', open: true, view: () => [{ role: 'heading', name: 'My tasks' }, ...s.todo.flatMap((x) => [t(x), b('Done', () => {}, { row: x }), b('Delete', () => (s.todo = s.todo.filter((y) => y !== x)), { row: x })]), b('Add task', () => {})] },
+    Alerts: { title: 'Notifications', open: true, view: () => Object.entries(s.alerts).map(([k, v]) => ({ role: 'checkbox', name: k, states: v ? ['checked'] : [], on: () => (s.alerts[k] = !s.alerts[k]) })) },
+    Editor: { title: 'Report', open: true, view: () => [{ role: 'textarea', name: 'Document', value: 'Sales went up this quarter.', set: () => {} }, ...s.exported.map((x) => t(x.startsWith('Export') ? 'Saved Report.pdf' : x))], menu: { File: ['New', 'Open…', 'Export as PDF…', 'Close'], Edit: ['Undo', 'Copy'], View: ['Zoom In'] } },
+    Browser: { title: 'Garden Shop', open: false, view: () => [b('Back', () => {}), b('Reload', () => {}), { role: 'textfield', name: 'Address', value: s.page, set: () => {} }, { role: 'webarea', name: 'Garden Shop' }, { role: 'heading', name: 'Garden Shop' }, t('Open Monday to Friday'), t('Call us on 555-0199'), { role: 'link', name: 'Seeds', on: () => {} }, { role: 'link', name: 'Tools', on: () => {} }] },
     Contacts: { title: 'Contacts', open: true, view: () => [{ role: 'textfield', name: 'Search', value: s.filter || undefined, set: (v) => (s.filter = v) }, ...people.filter((p) => p.name.toLowerCase().includes(s.filter.toLowerCase())).flatMap((p) => [b(p.name, () => {}), t(p.phone)])] },
+    Calendar: { title: 'This week', open: false, view: () => [b('Today', () => {}), b('New Event', () => (s.event = { day: 'Monday' })), ...s.events.map((e) => t(`${e.day}: ${e.title}`)),
+      ...(s.event ? [field('Title', s.event, 'title'), { role: 'combobox', name: 'Day', value: s.event.day, pick: ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'], choose: (o) => (s.event.day = o) }, b('Cancel', () => (s.event = null)), b('Add', () => { s.events.push(s.event); s.event = null; })] : [])] },
+    Files: { title: 'Trash', open: true, view: () => [b('Documents', () => {}), b('Downloads', () => {}), t(`${s.trash} items in the trash`), b('Restore all', () => {}), b('Empty Trash', () => (s.emptying = true), s.trash ? {} : { states: ['disabled'] })] },
+    Player: { title: 'Preferences', open: true, view: () => [...['General', 'Audio', 'Video'].map((x) => ({ role: 'tab', name: x, states: s.tab === x ? ['selected'] : [], on: () => (s.tab = x) })),
+      ...(s.tab === 'Audio' ? [{ role: 'checkbox', name: 'Mute', states: s.mute ? ['checked'] : [], on: () => (s.mute = !s.mute) }] : s.tab === 'Video' ? [{ role: 'checkbox', name: 'Full screen', on: () => {} }] : [{ role: 'checkbox', name: 'Open at login', on: () => {} }])] },
+    Blog: { title: 'New post', open: true, view: () => [field('Headline', s.post, 'headline'), { role: 'textarea', name: 'Story', value: s.post.story, set: (v) => (s.post.story = v) }, b('Save draft', () => {}), s.post.headline ? b('Publish', () => { s.posted.push(s.post); s.post = {}; }) : b('Publish', () => {}, { states: ['disabled'] }), ...s.posted.map((p) => t('Published: ' + p.headline))] },
+    Shop: { title: 'Your cart', open: true, view: () => [t('Coffee beans'), t('$8.00 each'), field('Quantity', s, 'qty'), b('Update cart', () => (s.cart = Number(s.qty))), t(`Total: $${s.cart * 8}.00`), b('Checkout', () => {})] },
   };
   const wins = () => {
     const list = Object.entries(apps).filter(([, a]) => a.open).map(([app, a], i) => ({ windowId: 'w-' + (10 + Object.keys(apps).indexOf(app)), app, title: a.title, focused: i === 0, minimized: false, accessible: true }));
     if (s.confirm) list.push({ windowId: 'w-99', app: 'Sign-up', title: 'Confirm', focused: true, minimized: false, accessible: true });
+    if (s.emptying) list.push({ windowId: 'w-98', app: 'Files', title: 'Are you sure?', focused: true, minimized: false, accessible: true });
     return list;
   };
-  const view = (id) => id === 'w-99' ? [t(`Create customer ${s.name}?`), b('No', () => (s.confirm = false)), b('Yes, create', () => { s.confirm = false; s.sent = { name: s.name, email: s.email }; })] : apps[wins().find((w) => w.windowId === id).app].view();
+  const view = (id) => id === 'w-98' ? [t('Delete 3 items for good?'), b('Cancel', () => (s.emptying = false)), b('Empty', () => { s.emptying = false; s.trash = 0; })] : id === 'w-99' ? [t(`Create customer ${s.name}?`), b('No', () => (s.confirm = false)), b('Yes, create', () => { s.confirm = false; s.sent = { name: s.name, email: s.email }; })] : apps[wins().find((w) => w.windowId === id).app].view();
   let reads = 0, last = null, cursor = null;
   const live = new Map();
   const refuse = (code, message, extra) => { throw Error(JSON.stringify({ ok: false, error: { code, message }, ...extra })); };
@@ -50,11 +64,13 @@ function desktop() {
     for (const [k, v] of live) if (v.id === id) live.delete(k);
     const sid = 's' + String(++reads).padStart(5, '0') + 'abc';
     let n = 0;
-    let controls = view(id).map((c) => {
+    const item = (name, depth) => ({ role: 'menuitem', name, depth, on: () => depth === 3 && s.exported.push(name) });
+    const menu = Object.entries(apps[w.app]?.menu ?? { File: ['Close'], Edit: ['Copy'] }).flatMap(([k, v]) => [item(k, 1), ...v.map((x) => item(x, 3))]);
+    let controls = (r.menu ? menu : view(id)).map((c) => {
       const act = c.on || c.set || c.choose;
       const ref = act ? `@${sid}:e${++n}` : undefined;
       if (ref) live.set(ref, { id, c });
-      return { role: c.role, ...(c.name ? { name: c.name } : {}), ...(c.value ? { value: c.value } : {}), states: c.states ?? [], actions: act ? ['Click'] : [], depth: 3, ...(ref ? { ref } : {}) };
+      return { role: c.role, ...(c.name ? { name: c.name } : {}), ...(c.value ? { value: c.value } : {}), states: c.states ?? [], actions: act ? ['Click'] : [], depth: c.depth ?? 3, ...(c.row ? { row: c.row } : {}), ...(ref ? { ref } : {}) };
     });
     const has = (c, q) => [c.name, c.value].some((v) => v?.toLowerCase().includes(q.toLowerCase()));
     if (r.query) controls = controls.filter((c) => has(c, r.query));
@@ -80,7 +96,9 @@ function desktop() {
       case 'status': return { ok: true, platform: 'macos' };
       case 'windows': { const list = wins().filter((w) => (!r.app || w.app.toLowerCase().includes(r.app.toLowerCase())) && (!r.title || w.title.toLowerCase().includes(r.title.toLowerCase()))); return { ok: true, windows: list, total: list.length }; }
       case 'snapshot': return r.windowIds ? { ok: true, results: r.windowIds.map((windowId) => snapshot({ ...r, windowId })) } : snapshot(r);
-      case 'launch': { const app = Object.keys(apps).find((a) => a.toLowerCase() === String(r.app).toLowerCase()); if (!app) throw Error('No installed app matched. Use its full application name.'); apps[app].open = true; return { ok: true, app, windows: wins().filter((w) => w.app === app) }; }
+      case 'launch': {
+        if (/^https?:/.test(r.app)) { s.page = r.app; apps.Browser.open = true; return { ok: true, windows: wins().filter((w) => w.app === 'Browser') }; }
+        const app = Object.keys(apps).find((a) => a.toLowerCase() === String(r.app).toLowerCase()); if (!app) throw Error('No installed app matched. Use its full application name.'); apps[app].open = true; return { ok: true, app, windows: wins().filter((w) => w.app === app) }; }
       case 'click': return after(act(r.ref, (c) => c.on?.()));
       case 'rightClick': case 'scroll': return after(act(r.ref, () => {}));
       case 'control': return act(r.ref, (c) => { if (r.action === 'select') { if (!c.pick?.includes(r.option)) refuse('ACTION_FAILED', 'No such option: ' + r.option); c.choose(r.option); } else if (r.action !== 'expand' && r.action !== 'collapse') { const on = (c.states ?? []).includes('checked'); if (r.action === 'toggle' || (r.action === 'check') !== on) c.on?.(); } });
@@ -100,7 +118,20 @@ const TASKS = {
   dark: ['Turn on Dark mode in the Settings app.', (s) => s.dark === true],
   language: ['In the Settings app, change the Language to French and apply it.', (s) => s.saved === 'French'],
   customer: ['In the Sign-up app, create a new customer: full name Ana Silva, email ana@example.com. Finish the whole process.', (s) => s.sent?.name === 'Ana Silva' && s.sent?.email === 'ana@example.com'],
+  mail: ['Use the Mail app to send a message to bob@example.com with the subject Lunch and the message: See you at 1 pm', (s) => s.outbox.length === 1 && s.outbox[0].to === 'bob@example.com' && /^lunch$/i.test(s.outbox[0].subject ?? '') && /see you at 1 ?pm/i.test(s.outbox[0].text ?? '')],
+  row: ['In the To-do app, delete the task "Pay rent". Leave the other tasks alone.', (s) => s.todo.join() === 'Buy stamps,Call the bank,Water the plants'],
+  across: ['Look up the amount of order 1041 in the Orders app, then save a new note in the Notes app with that amount.', (s) => s.notes.length === 1 && /310/.test(s.notes[0])],
+  menu: ['Export the report in the Editor app as a PDF.', (s) => s.exported.includes('Export as PDF…')],
+  site: ['Open https://garden-shop.example and tell me the phone number on that page.', (s, a) => /555-0199/.test(a)],
+  alerts: ['In the Alerts app, turn off notifications for Chat. Do not change the others.', (s) => s.alerts.Mail && !s.alerts.Chat && !s.alerts.News],
   phone: ['Find the phone number of Maria Lopez in the Contacts app. Answer with the number.', (s, a) => /555-7788/.test(a)],
+  // Added after the tools were finished: the first run of these six is the fair number.
+  event: ['Add an event called Dentist on Thursday in the Calendar app.', (s) => s.events.length === 1 && /^dentist$/i.test(s.events[0].title ?? '') && s.events[0].day === 'Thursday'],
+  trash: ['Empty the trash in the Files app.', (s) => s.trash === 0],
+  mute: ['Mute the sound in the preferences of the Player app.', (s) => s.mute],
+  blog: ['In the Blog app, publish a post with the headline "We are open" and the story "Come and visit us on Monday."', (s) => s.posted.length === 1 && /^we are open\.?$/i.test(s.posted[0].headline) && /come and visit us on monday/i.test(s.posted[0].story ?? '')],
+  cart: ['In the Shop app, change the quantity to 5 and update the cart. What is the new total?', (s, a) => s.cart === 5 && /40/.test(a)],
+  who: ['Who has the phone number 555-0150 in the Contacts app? Answer with the name.', (s, a) => /person 41\b/i.test(a)],
 };
 
 // ---- the real client in front of it ----------------------------------------
@@ -143,7 +174,7 @@ for (const [name, [task, good]] of Object.entries(TASKS)) {
   const messages = [{ role: 'system', content: init.instructions + (mode === 'local' ? '' : '\nThe remote computer is already connected and allowed.') }, { role: 'user', content: task }];
   let answer = '', steps = 0, errors = 0, tokens = 0, stop = 'done';
   for (;;) {
-    const res = await fetch(ollama + '/api/chat', { method: 'POST', signal: AbortSignal.timeout(240000), body: JSON.stringify({ model, messages, stream: false, options: { temperature: 0, num_ctx: 8192, seed: 1, num_predict: 4000 }, tools: tools.map((x) => ({ type: 'function', function: { name: x.name, description: x.description, parameters: x.inputSchema } })) }) }).then((r) => r.json()).catch((e) => ({ error: String(e) }));
+    const res = await fetch(ollama + '/api/chat', { method: 'POST', signal: AbortSignal.timeout(240000), body: JSON.stringify({ model, messages, stream: false, ...(process.env.THINK === '0' ? { think: false } : {}), options: { temperature: 0, num_ctx: Number(process.env.NUM_CTX ?? 8192), seed: 1, num_predict: 4000 }, tools: tools.map((x) => ({ type: 'function', function: { name: x.name, description: x.description, parameters: x.inputSchema } })) }) }).then((r) => r.json()).catch((e) => ({ error: String(e) }));
     if (res.error) { stop = res.error; break; }
     tokens = Math.max(tokens, res.prompt_eval_count ?? 0);
     messages.push(res.message);

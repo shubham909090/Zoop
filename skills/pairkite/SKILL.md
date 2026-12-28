@@ -28,6 +28,7 @@ A read prints lines like `@s1:e5 textfield "Address" = "trello.com" focused`: re
 
 ## Handy
 
+- Several buttons with one name: `button "Delete" row="Pay rent"` says whose it is. No `row`? Go by the order in the list, and check before anything that deletes or sends.
 - Dropdowns: `zoop local control select REF "French"`. Checkboxes: `control check REF` or `uncheck`.
 - No ref for a field, or it refuses `set-value`: click it, then `zoop local type w-1 "text"`.
 - Search boxes, dates and spreadsheet cells need `press w-1 return` after `set-value`.

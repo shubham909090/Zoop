@@ -1103,7 +1103,10 @@ fn desktop_beside(exe: &std::path::Path) -> Option<PathBuf> {
     } else if exe.ends_with("cli/zoop.exe") {
         Some(exe.ancestors().nth(2)?.join("zoop.exe"))
     } else {
-        (exe.ends_with("Contents/MacOS/zoop") || exe.ends_with("zoop.exe")).then(|| exe.to_owned())
+        // The console client that comes on its own is called zoop.exe too.
+        let desktop = exe.ends_with("Contents/MacOS/zoop")
+            || exe.ends_with("zoop.exe") && exe.with_file_name("PairkitePoint.exe").is_file();
+        desktop.then(|| exe.to_owned())
     }
 }
 fn update_home() -> Result<PathBuf> {
@@ -1165,7 +1168,12 @@ fn start_hidden() -> Result<()> {
     // Installed layout: <install>\zoop.exe and <install>\cli\zoop.exe.
     #[cfg(windows)]
     {
+        let usual = || {
+            let programs = std::env::var_os("LOCALAPPDATA")?;
+            Some(PathBuf::from(programs).join(r"Programs\Zoop\zoop.exe"))
+        };
         let app = desktop_beside(&exe)
+            .or_else(usual)
             .filter(|p| p.is_file())
             .context("Install Zoop first.")?;
         std::process::Command::new(app)
@@ -1227,7 +1235,11 @@ fn calls_go_to_the_newest_client() {
         beside("/Applications/Zoop.app/Contents/MacOS/zoop-cli"),
         beside("/Applications/Zoop.app/Contents/MacOS/zoop")
     );
-    assert_eq!(beside("/z/cli/zoop.exe"), beside("/z/zoop.exe"));
+    assert_eq!(
+        beside("/z/cli/zoop.exe"),
+        Some(PathBuf::from("/z/zoop.exe"))
+    );
+    assert_eq!(beside("/tools/zoop.exe"), None);
     assert_eq!(beside("/usr/local/bin/zoop"), None);
 }
 #[test]
