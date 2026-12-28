@@ -1013,6 +1013,7 @@ export function createEngine(options: EngineOptions): Engine {
       case "scroll": case "rightClick":
         return schedule(refWindow(req.ref), true, async home => {
           refWindow(req.ref);
+          if ("to" in req) throw new Error("Scrolling to a text needs the current Zoop app.");
           const args = req.op === "scroll" ? ["scroll", req.ref, "--direction", req.direction, "--amount", String(req.amount)] : ["right-click", req.ref];
           if (refTimeout(req.ref)==="--timeout-ms=12000") args.push(refTimeout(req.ref));
           return pointerAction(req.ref,args,home);

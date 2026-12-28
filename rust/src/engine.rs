@@ -25,6 +25,8 @@ use tokio::{
     sync::{Mutex as AsyncMutex, Semaphore, watch},
 };
 
+const ICON: &str = "Nothing was clicked: Finder takes no click on an icon that is out of view. Press cmd+2 to show the files as a list, then click it there.";
+
 #[derive(Debug)]
 struct InputRefusal(V);
 impl std::fmt::Display for InputRefusal {
@@ -254,8 +256,12 @@ struct Window {
     /// The rows of equal buttons, by ref.
     #[cfg_attr(not(windows), allow(dead_code))]
     twins: HashMap<String, rows::Twin>,
-    /// Files in a list on a Mac: only the pointer selects one without opening it.
-    files: HashSet<String>,
+    /// Files in a list on a Mac, by ref: only the pointer selects one without opening it.
+    /// True for an icon out of view.
+    files: HashMap<String, bool>,
+    /// A page that is not in a Chrome kind of browser. There a value goes to the box with the
+    /// cursor, whichever box it was meant for.
+    webkit: bool,
     owner: Option<(u64, String)>,
 }
 impl Engine {
@@ -654,9 +660,15 @@ impl Engine {
         owner: &(u64, String),
     ) -> Result<Option<V>> {
         let root = format!("--root={reference}");
-        let look = async || -> Result<V> {
-            let args = ["snapshot", selector, &root, "--timeout-ms=2500"];
+        let look = async |at: &str| -> Result<V> {
+            let args = ["snapshot", selector, at, "--timeout-ms=2500"];
             Ok(self.desktop(home, &args, "").await?["tree"].take())
+        };
+        // Safari does not tell of the list in the page, and its menu keeps what is chosen in it.
+        let list = if owner.1 == "Safari" {
+            "--surface=menu"
+        } else {
+            &root
         };
         let says = |n: &V| {
             ["value", "name"]
@@ -696,7 +708,10 @@ impl Engine {
                 }
             }
             has.clear();
-            items(&look().await?, &says, &mut has);
+            let Ok(open) = look(list).await else {
+                continue;
+            };
+            items(&open, &says, &mut has);
             // A closed one has only its choice in it.
             if has.len() > 1 {
                 break;
@@ -734,7 +749,7 @@ impl Engine {
         let mut seen = false;
         for _ in 0..8 {
             tokio::time::sleep(Duration::from_millis(100)).await;
-            let now = look().await?;
+            let now = look(&root).await?;
             let open = now["states"]
                 .as_array()
                 .is_some_and(|a| a.iter().any(|s| s == "expanded"));
@@ -774,9 +789,9 @@ impl Engine {
         let started = Instant::now();
         let mut wins = vec![];
         // A page with the same title as the one before changes nothing here.
-        let wait = if before.is_empty() { 8 } else { 2 };
-        while started.elapsed() < Duration::from_secs(wait) {
-            tokio::time::sleep(Duration::from_millis(400)).await;
+        let wait = if before.is_empty() { 8000 } else { 1000 };
+        while started.elapsed() < Duration::from_millis(wait) {
+            tokio::time::sleep(Duration::from_millis(250)).await;
             wins = browsers().await?;
             wins.retain(|w| {
                 before
@@ -1294,6 +1309,7 @@ impl Engine {
                 if menu {
                     prune_menu(&mut d["tree"], &owner.1);
                 }
+                let cut = rows::cut(&d["tree"]);
                 drop_clutter(&mut d["tree"]);
                 let sid = string(&d["snapshot_id"]);
                 ensure!(
@@ -1326,6 +1342,9 @@ impl Engine {
                     );
                 }
                 if !observe {
+                    w.webkit = cfg!(target_os = "macos")
+                        && !system::chromium(&owner.1)
+                        && (browser(&owner.1) || rows::has_page(&d["tree"]));
                     w.files = if cfg!(target_os = "macos") && !browser(&owner.1) {
                         rows::files(&d["tree"])
                     } else {
@@ -1365,8 +1384,9 @@ impl Engine {
                     },
                     &filter,
                 );
-                // A tree with parts left out could put a button in the wrong row.
-                if !menu && d["complete"] == true {
+                // A tree with parts left out could put a button in the wrong row. Rows that are not
+                // on screen are left out whole.
+                if !menu && (d["complete"] == true || cut.is_some()) {
                     let twins = rows::label(&d["tree"], &mut controls, &private);
                     if !observe {
                         w.twins = twins;
@@ -1453,6 +1473,9 @@ impl Engine {
                     }
                 }
                 let mut read = json!({"ok":true,"batchVerify":true,"ownerInputRequired":owner_input,"contentMissing":thin,"readRetried":retried,"searched":d["note"].is_string(),"next":if let Some(n)=d["note"].as_str().filter(|_| !owner_input && !thin){n}else if owner_input{"Let the owner take control for private input. Do not capture or type credentials."}else if thin{"Check the exact window and refresh a scoped snapshot. Only use a fresh photo with approved screen sharing. Never guess a target."}else{"Use only refs from this snapshot."},"windowId":id,"snapshotId":if observe{V::Null}else{json!(sid)},"title":win["title"],"app":win["app"],"complete":!thin&&d["complete"]==true&&controls.len()<600,"identityUnproven":d["identity_unproven"]==true,"controls":controls});
+                if let Some((shown, of)) = cut {
+                    read["rowsOnScreen"] = json!({"shown": shown, "of": of});
+                }
                 if observe {
                     read["observed"] = json!(true);
                     // Keep coverage notes and owner handoffs; replace only the refs hint.
@@ -1467,7 +1490,10 @@ impl Engine {
         }
         // Retain the input and window locks across the foreground check. A
         // missing mechanism is not authority to repeat a possibly delivered action.
-        let by_hand = op == "click" && (r["double"] == true || w.files.contains(reference));
+        let by_hand = op == "click" && (r["double"] == true || w.files.contains_key(reference));
+        if by_hand && w.files.get(reference) == Some(&true) {
+            bail!(ICON);
+        }
         let pointer = async |mut args: Vec<&str>| -> Result<V> {
             let error = if by_hand {
                 anyhow!(
@@ -1506,7 +1532,16 @@ impl Engine {
             }
             self.check()?;
             args.push("--headed");
-            let mut d = self.desktop(&home, &args, "").await?;
+            let done = self.desktop(&home, &args, "").await;
+            // Finder's icons cover themselves after that.
+            if w.files.contains_key(reference)
+                && let Err(e) = &done
+                && let Some(e) = e.downcast_ref::<InputRefusal>()
+                && e.0["message"].to_string().contains("occluded by image")
+            {
+                bail!(ICON);
+            }
+            let mut d = done?;
             d["foregroundRequested"] = json!(true);
             Ok(d)
         };
@@ -1862,6 +1897,16 @@ impl Engine {
             "setValue" => {
                 let text = r["text"].as_str().context("Invalid text")?;
                 ensure!(text.len() <= 131072 && !text.contains('\0'));
+                if w.webkit {
+                    let quiet = ["focus", reference, "--timeout-ms=2000"];
+                    let front = ["focus", reference, "--headed", "--timeout-ms=2000"];
+                    if self.desktop(&home, &quiet, "").await.is_err()
+                        && self.desktop(&home, &front, "").await.is_err()
+                    {
+                        bail!("The cursor did not go to that text box. Nothing was typed.");
+                    }
+                    self.check()?;
+                }
                 let args = ["set-value", reference, "--stdin", ref_timeout];
                 let done = self.desktop(&home, &args, text).await;
                 #[cfg(windows)]
@@ -1887,6 +1932,21 @@ impl Engine {
                     Ok(r) => r.into(),
                     Err(e) => e,
                 })?
+            }
+            // A long list gives only the rows on screen. Asked for by itself, it gives them all.
+            "scroll" if r["to"].is_string() => {
+                let to = string(&r["to"]).trim().to_lowercase();
+                ensure!(
+                    !to.is_empty() && to.chars().count() <= 200,
+                    "Give the text to scroll to"
+                );
+                let root = format!("--root={reference}");
+                let args = ["snapshot", &selector, &root, "--timeout-ms=8000"];
+                let list = self.desktop(&home, &args, "").await?;
+                let row = rows::with_text(&list["tree"], &to, &private)
+                    .context("Nothing in this list has that text. Nothing was scrolled.")?;
+                self.desktop(&home, &["scroll-to", row, "--timeout-ms=3000"], "")
+                    .await?
             }
             "scroll" => {
                 let dir = string(&r["direction"]);
@@ -2482,7 +2542,9 @@ fn flatten_filtered(
             c["ref"] = json!(rf)
         }
         if (!filter.interactive || c.get("ref").is_some())
-            && ["ref", "name", "value"].iter().any(|k| c.get(k).is_some())
+            && (["ref", "name", "value"].iter().any(|k| c.get(k).is_some())
+                // What a sheet covers waits behind it, also when the sheet has no name.
+                || filter.nested && role == "sheet" && query.is_empty())
             && ["name", "value", "description", "cell"]
                 .iter()
                 .any(|k| string(&c[k]).to_lowercase().contains(query))

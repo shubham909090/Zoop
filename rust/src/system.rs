@@ -363,14 +363,19 @@ pub fn ax_wake(pid: u32, wid: usize) {
     let _ = (pid, wid);
 }
 
+/// Chrome and the browsers made from it.
+pub fn chromium(app: &str) -> bool {
+    ["Chrome", "Chromium", "Edge", "Brave", "Vivaldi", "Opera"]
+        .iter()
+        .any(|b| app.contains(b))
+}
 /// The browser profile shown in a Chromium window's accessibility title
 /// ("Page - Google Chrome – Work"), so agents can pick the right profile from
 /// the window list. Mac only; None for other apps or when the title has none.
 pub fn browser_profile(pid: u32, wid: usize, app: &str) -> Option<String> {
     #[cfg(target_os = "macos")]
     {
-        let browser = ["Chrome", "Chromium", "Edge", "Brave", "Vivaldi", "Opera"];
-        if !browser.iter().any(|b| app.contains(b)) {
+        if !chromium(app) {
             return None;
         }
         unsafe extern "C" {

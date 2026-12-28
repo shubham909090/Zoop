@@ -158,9 +158,9 @@ export const TOOLS: ToolSpec[] = [
     toRequest: a => pick('press', a, ['windowId','key','text']),
   },
   {
-    name: 'remote_scroll', description: 'Scroll a control from the latest snapshot. Needs interact. Defaults to three units.',
-    inputSchema:{type:'object',properties:{ref:s('Snapshot ref'),direction:{type:'string',enum:directions},amount:{type:'integer',minimum:1,maximum:30},...VERIFY},required:['ref','direction'],additionalProperties:false},
-    toRequest: a => pick('scroll', a, ['ref','direction','amount',...Object.keys(VERIFY)]),
+    name: 'remote_scroll', description: 'Scroll a control from the latest snapshot. Needs interact. Defaults to three units. For a long list or table on Mac, to (instead of direction) brings the row with that text into view.',
+    inputSchema:{type:'object',properties:{ref:s('Snapshot ref'),direction:{type:'string',enum:directions},amount:{type:'integer',minimum:1,maximum:30},to:s('Text of the row to bring into view'),...VERIFY},required:['ref'],additionalProperties:false},
+    toRequest: a => pick('scroll', a, ['ref','direction','amount','to',...Object.keys(VERIFY)]),
   },
   {
     name: 'remote_control',

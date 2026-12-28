@@ -174,7 +174,7 @@ export function describeRequest(r: EngineRequest): string {
     case 'press': return 'Sent a key to window ' + r.windowId;
     case 'control': return 'Native control · '+r.action;
     case 'rightClick': return 'Opened context menu for ' + r.ref;
-    case 'scroll': return 'Scrolled ' + r.direction + ' on ' + r.ref;
+    case 'scroll': return 'to' in r ? 'Scrolled a list to a row' : 'Scrolled ' + r.direction + ' on ' + r.ref;
     case 'status':
       return 'Checked desktop status';
     case 'windows':

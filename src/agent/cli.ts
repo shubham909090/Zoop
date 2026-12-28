@@ -66,6 +66,7 @@ export const CLI_USAGE = `Zoop agent CLI
   --cli press <windowId> <combo>    send a shortcut to one app instance
   --cli type <windowId> <text>      type into the focused field (rename boxes, fields set-value can't fill)
   --cli scroll <ref> <direction> [amount]   up/down/left/right, 1–30
+  --cli scroll <list ref> to <text>         bring a row of a long list into view
   --cli control toggle|check|uncheck|expand|collapse|select REF [OPTION]   native control\n  --cli right-click <ref>           open a control's context menu\n  --cli double-click <ref>          open a file or folder
   --cli guide                       how to use this computer's apps (one page; offline)
   --cli guide more                  the full guide: another computer, teams, recording, flows
@@ -325,6 +326,7 @@ function parseCommand(args:string[]):CliCommand {
       return {kind:'engine',request:{op:'click',ref:rest[0],double:true}};
     case 'scroll':
       need(2);
+      if (rest[1] === 'to') return {kind:'engine',request:{op:'scroll',ref:rest[0],to:rest.slice(2).join(' ')}};
       return {kind:'engine',request:{op:'scroll',ref:rest[0],direction:rest[1],amount:Number(rest[2] ?? 3)}};
     case 'wait-for': {
       const [windowId,text,seconds='120']=rest;

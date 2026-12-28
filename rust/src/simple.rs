@@ -264,6 +264,8 @@ struct Typing {
     page: bool,
     /// Nothing was left out, so what is not listed is not there.
     whole: bool,
+    /// A sheet is in front, and only what is in it was counted.
+    panel: bool,
 }
 pub struct Simple {
     backend: Backend,
@@ -403,6 +405,26 @@ fn name_of_parts(all: &[V], at: usize) -> Option<String> {
 /// what to leave out.
 fn tidy_rows(all: &mut [V]) -> std::collections::HashSet<usize> {
     let mut skip = std::collections::HashSet::new();
+    // The folders in the list under the box for a path: each is its whole path.
+    for i in 0..all.len() {
+        let end = i + 1 + all[i]["inside"].as_u64().unwrap_or(0) as usize;
+        let inside = i + 1..end.min(all.len());
+        if all[i]["role"] == "row"
+            && string(&all[i]["name"]).is_empty()
+            && let Some(at) = inside
+                .clone()
+                .find(|j| all[*j]["role"] == "list" && all[*j]["name"] == "path")
+        {
+            let parts: Vec<&str> = (at + 1..inside.end)
+                .map(|j| string(&all[j]["name"]))
+                .collect();
+            let path = format!("/{}", parts.join("/"));
+            all[i]["name"] = json!(path);
+            all[i]["role"] = json!("treeitem");
+            all[i]["inside"] = json!(0);
+            skip.extend(inside);
+        }
+    }
     for i in 0..all.len() {
         if all[i]["role"] != "treeitem" || !all[i]["ref"].is_string() {
             continue;
@@ -526,6 +548,22 @@ fn host_of(address: &str) -> String {
         .next()
         .unwrap_or_default();
     a.trim_start_matches("www.").to_owned()
+}
+/// The lists of a window of which only the rows on screen were read, the longest first.
+fn long_lists(v: &V) -> Vec<String> {
+    if v["rowsOnScreen"].is_null() {
+        return vec![];
+    }
+    let mut lists: Vec<&V> = v["controls"].as_array().into_iter().flatten().collect();
+    lists.retain(|c| {
+        c["ref"].is_string()
+            && matches!(
+                string(&c["role"]),
+                "table" | "outline" | "tree" | "grid" | "list"
+            )
+    });
+    lists.sort_by_key(|c| std::cmp::Reverse(c["inside"].as_u64()));
+    lists.iter().map(|c| string(&c["ref"]).to_owned()).collect()
 }
 /// An address without what browsers leave out of it.
 fn page_of(address: &str) -> String {
@@ -873,8 +911,8 @@ impl Simple {
         }
         // The whole window first: a word is worth little without the lines around it.
         let lower = find.to_lowercase();
-        if let Ok(v) = &whole
-            && v["controls"].as_array().is_some_and(|all| {
+        let there = |v: &V| {
+            v["controls"].as_array().is_some_and(|all| {
                 all.iter().any(|c| {
                     string(&c["cell"]).eq_ignore_ascii_case(find.trim())
                         || ["name", "value", "description"]
@@ -882,8 +920,26 @@ impl Simple {
                             .any(|k| string(&c[*k]).to_lowercase().contains(&lower))
                 })
             })
-        {
-            return Ok(self.show(v, id, find, page));
+        };
+        if let Ok(v) = &whole {
+            if there(v) {
+                return Ok(self.show(v, id, find, page));
+            }
+            // Only the rows on screen of a long list were read. Bring the right one there.
+            for list in long_lists(v) {
+                let to = json!({"op":"scroll","ref":list,"to":find.trim()});
+                if self.engine(to).await.is_err() {
+                    continue;
+                }
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                let now = self
+                    .engine(json!({"op":"snapshot","windowId":id,"nested":true}))
+                    .await?;
+                if there(&now) {
+                    return Ok(self.show(&now, id, find, page));
+                }
+                break;
+            }
         }
         let v = self
             .engine(json!({"op":"snapshot","windowId":id,"query":find,"nested":true}))
@@ -930,7 +986,9 @@ impl Simple {
         let mut all = v["controls"].as_array().cloned().unwrap_or_default();
         // A sheet (a Save panel, a question) blocks the window it hangs on: show only the sheet,
         // or what is behind it reads as if it could be used.
+        let mut panel = false;
         if let Some((name, on_top)) = top_sheet(&all) {
+            panel = true;
             out += &format!(
                 "{name} is open on top. The rest of this window waits behind it until it is closed.\n"
             );
@@ -940,6 +998,16 @@ impl Simple {
             }
         } else if MAC && matches!(title, "Open" | "Save") {
             out += FOLDER;
+        }
+        if !panel
+            && let (Some(shown), Some(of)) = (
+                v["rowsOnScreen"]["shown"].as_u64(),
+                v["rowsOnScreen"]["of"].as_u64(),
+            )
+        {
+            out += &format!(
+                "This has a long list: only the {shown} rows on screen are here, of {of}. read_window with find goes to any other row.\n"
+            );
         }
         let page_at = page_at(&all);
         if let Some(at) = page_at {
@@ -957,7 +1025,13 @@ impl Simple {
             let role = string(&all[i]["role"]).to_owned();
             // A box for a number on a web page. In an app these are only two arrows.
             if role == "incrementor" && page_at.is_some_and(|p| i > p) {
-                all[i]["role"] = json!(NUMBER);
+                if i > 0 && is_field(string(&all[i - 1]["role"])) && all[i - 1]["inside"] == 1 {
+                    // Safari: the box is before it, and these are only its arrows.
+                    all[i - 1]["role"] = json!(NUMBER);
+                    skip.insert(i);
+                } else {
+                    all[i]["role"] = json!(NUMBER);
+                }
             }
             // What a closed dropdown shows is said as its value.
             if i > 0
@@ -968,9 +1042,16 @@ impl Simple {
             {
                 skip.insert(i);
             }
-            // A row of a web table is named by all that is in it.
-            if role == "row" && !all[i]["ref"].is_string() && all[i]["inside"].as_u64() > Some(0) {
-                skip.insert(i);
+            // A row of a web table is named by all that is in it, or by one of its cells.
+            let inside = all[i]["inside"].as_u64().unwrap_or(0) as usize;
+            if role == "row" && inside > 0 {
+                let mut parts = all[i + 1..].iter().take(inside);
+                let own = all[i]["ref"].is_string()
+                    && !(page_at.is_some_and(|p| i > p)
+                        && parts.any(|c| c["name"] == all[i]["name"]));
+                if !own {
+                    skip.insert(i);
+                }
             }
         }
         // Finder's columns: every folder on the way here is one, most of them scrolled away.
@@ -1064,6 +1145,7 @@ impl Simple {
             window: id.to_owned(),
             page: is_page,
             whole: v["complete"] == true,
+            panel,
             ..Typing::default()
         };
         for (i, c) in all.iter().enumerate() {
@@ -1589,6 +1671,14 @@ impl Simple {
         if found.is_empty() {
             // Only what the model has seen is used: it may be another thing with this name.
             let mut here = !self.named(&window, &name, kind).is_empty();
+            // A row that is not on screen: find it, and show what is there.
+            if !here
+                && !self.typing.whole
+                && let Some((_, row)) = name.rsplit_once(" in row ")
+            {
+                now = self.read(&window, row.trim_matches('"'), 1).await?;
+                here = !self.named(&window, &name, kind).is_empty();
+            }
             // A window too long to read whole still answers a search.
             if !here
                 && !self.typing.whole
@@ -1830,7 +1920,8 @@ impl Simple {
                 self.boxed = None;
                 self.engine(press).await?;
                 // Finder names a file with return, where one may expect it to open.
-                let naming = MAC && key == "return" && app == "finder" && !typing;
+                let panel = self.typing.panel && self.typing.window == id;
+                let naming = MAC && key == "return" && app == "finder" && !typing && !panel;
                 // Where the cursor went after this, only the window itself can say.
                 if key == "tab" || naming || key == "f2" {
                     self.cursor = Some(id);
@@ -2048,10 +2139,17 @@ impl Simple {
                 // Here it is a browser, so a document is a page even with nothing to click.
                 let page =
                     page_at(&all).or_else(|| all.iter().position(|c| c["role"] == "document"));
-                let addresses = all[..page.unwrap_or(0)]
+                // Safari tells of its address bar after the page.
+                let Some(page) = page.map(|p| {
+                    p..p + 1 + all[p]["inside"].as_u64().unwrap_or(all.len() as u64) as usize
+                }) else {
+                    continue;
+                };
+                let addresses = all
                     .iter()
-                    .filter(|c| is_field(string(&c["role"])))
-                    .map(|c| string(&c["value"]));
+                    .enumerate()
+                    .filter(|(i, c)| !page.contains(i) && is_field(string(&c["role"])))
+                    .map(|(_, c)| string(&c["value"]));
                 for a in addresses {
                     let at = host_of(a);
                     if page_of(a) == page_of(&url) {
@@ -2060,6 +2158,10 @@ impl Simple {
                         near.push(w.clone());
                     }
                 }
+            }
+            // The same page can be open in two windows. The one with a new title was opened now.
+            if there.len() > 1 && there.iter().any(changed) {
+                there.retain(changed);
             }
             if there.is_empty()
                 && round > 1
@@ -2077,10 +2179,18 @@ impl Simple {
                 let settle = 900u64.saturating_sub(opened.elapsed().as_millis() as u64);
                 return self.after_in(&format!("Opened {url}."), settle, "").await;
             }
-            tokio::time::sleep(Duration::from_millis(700)).await;
-            maybe = self.windows().await?;
             // The new page can have the title of the one before it. Then only its address tells.
-            maybe.retain(|w| changed(w) || round > 0 && validation::browser(string(&w["app"])));
+            let unchanged = round == 0 && maybe.is_empty();
+            if !unchanged {
+                tokio::time::sleep(Duration::from_millis(700)).await;
+            }
+            maybe = self.windows().await?;
+            maybe.retain(|w| {
+                changed(w)
+                    || (unchanged || round > 0)
+                        && w["accessible"] != false
+                        && validation::browser(string(&w["app"]))
+            });
         }
         let wins = self.windows().await?;
         self.remember(&wins);
@@ -2151,11 +2261,16 @@ impl Simple {
         }
         let t = &self.typing;
         let ready = self.cursor.as_ref() == Some(&window) || t.focused;
-        if ready || t.page || !t.whole || t.fields != 1 {
+        if ready || t.page || !(t.whole || t.panel) || t.fields != 1 {
             return Ok(None);
         }
+        // What is in the box of a panel is only a suggestion.
+        let panel = t.panel;
         let empty = |c: &&Control| {
-            c.shown && c.window == window && is_field(&c.role) && c.state.starts_with(" (empty)")
+            c.shown
+                && c.window == window
+                && is_field(&c.role)
+                && (panel || c.state.starts_with(" (empty)"))
         };
         Ok(self.controls.iter().find(empty).cloned())
     }
@@ -2262,10 +2377,12 @@ impl Simple {
                         );
                     }
                 }
-                // Some fields only take keystrokes. Nothing was written, so click and type.
+                // Some fields only take keystrokes. These replace all that is in it.
                 Err(e)
-                    if e.to_string().contains("did not take a direct write")
-                        && e.to_string().contains("not_delivered")
+                    if (e.to_string().contains("did not take a direct write")
+                        // A search box that is still only its magnifier.
+                        || is_field(&c.role)
+                            && e.to_string().contains("SetValue is not available"))
                         && !text.contains('\n') =>
                 {
                     self.type_over(&c, &text).await?;

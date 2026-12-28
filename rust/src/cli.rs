@@ -301,7 +301,7 @@ fn parse_command(args: &[String]) -> Result<V> {
         }
         "window" | "press" => a.len() == 2 && !a.iter().any(|arg| arg.starts_with("--")),
         "type" => a.len() >= 2,
-        "scroll" => (2..=3).contains(&a.len()),
+        "scroll" => (2..=3).contains(&a.len()) || a.len() > 3 && a[1] == "to",
         "snapshot" => {
             a.len() <= 5
                 && (a.is_empty() != (r.get("app").is_none() && r.get("title").is_none()))
@@ -406,6 +406,11 @@ fn parse_command(args: &[String]) -> Result<V> {
                 "double-click" => {
                     r["double"] = json!(true);
                     "click"
+                }
+                "scroll" if get(1)? == "to" => {
+                    get(2)?;
+                    r["to"] = json!(a[2..].join(" "));
+                    "scroll"
                 }
                 "scroll" => {
                     ensure!(

@@ -12,6 +12,7 @@ export type Navigation =
   | { op: 'surface'; surface: string }
   | { op: 'rightClick'; ref: string }
   | { op: 'scroll'; ref: string; direction: string; amount: number }
+  | { op: 'scroll'; ref: string; to: string }
   | { op: 'press'; windowId: string; key: string; into?: string }
   | { op: 'press'; windowId: string; text: string; into?: string };
 
@@ -66,6 +67,11 @@ export function navigation(r: Record<string, unknown>): Navigation {
     }
     case 'rightClick': return { op: 'rightClick', ref: field('ref') };
     case 'scroll': {
+      if (r.to !== undefined) {
+        const to = field('to');
+        if (!to.trim() || to.length > 200 || r.direction !== undefined || r.amount !== undefined) throw new Error('Give the text to scroll to, or a direction.');
+        return { op: 'scroll', ref: field('ref'), to };
+      }
       const direction = field('direction');
       const amount = r.amount === undefined ? 3 : r.amount;
       if (!directions.includes(direction) || typeof amount !== 'number' || !Number.isInteger(amount) || amount < 1 || amount > 30)

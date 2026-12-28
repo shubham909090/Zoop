@@ -3,7 +3,6 @@
 //! row="Pay rent"`. The label says everything found in that part, so it cannot name another
 //! row by mistake. Where the layout gives a button no part of its own, there is no label.
 use crate::*;
-use std::collections::HashSet;
 
 const LONGEST: usize = 60;
 /// A part with more texts than this is a section, not a row.
@@ -12,20 +11,27 @@ const TEXTS: usize = 12;
 /// The files in a Mac file list (Finder, an Open or Save panel), whichever way it shows them.
 /// A row says it can be "opened" but not that it can be selected, so a click that is not made
 /// with the pointer opens the file. A sidebar has one column, and there opening is right.
-pub fn files(tree: &V) -> HashSet<String> {
-    fn all(n: &V, out: &mut HashSet<String>) {
+/// Whether each is an icon out of view: Finder takes no clicks on icons once a program has
+/// scrolled them.
+pub fn files(tree: &V) -> HashMap<String, bool> {
+    fn all(n: &V, out: &mut HashMap<String, bool>) {
         // The triangle that unfolds a folder is a button.
         if !matches!(string(&n["role"]), "disclosure" | "button" | "checkbox")
             && let Some(r) = n["ref_id"].as_str()
         {
-            out.insert(r.into());
+            let is = |s: &str| {
+                n["states"]
+                    .as_array()
+                    .is_some_and(|a| a.iter().any(|x| x == s))
+            };
+            out.insert(r.into(), n["role"] == "image" && is("offscreen"));
         }
         for c in n["children"].as_array().into_iter().flatten() {
             all(c, out);
         }
     }
     // Icons are pictures in a list, in groups of their own when sorted by day.
-    fn look(n: &V, list: bool, out: &mut HashSet<String>) {
+    fn look(n: &V, list: bool, out: &mut HashMap<String, bool>) {
         let inside = || n["children"].as_array().into_iter().flatten();
         let role = string(&n["role"]);
         let columns = || inside().filter(|c| c["role"] == "cell").count() > 1;
@@ -35,7 +41,7 @@ pub fn files(tree: &V) -> HashSet<String> {
             inside().for_each(|c| look(c, list || role == "list", out));
         }
     }
-    let mut out = HashSet::new();
+    let mut out = HashMap::new();
     look(tree, false, &mut out);
     out
 }
@@ -61,6 +67,64 @@ fn walk<'a>(node: &'a V, parent: usize, all: &mut Vec<Node<'a>>, hidden: &dyn Fn
         all[at].node = &V::Null;
     }
     all[at].end = all.len();
+}
+/// A long list of which only the rows on screen were read: how many, and how many it has. None
+/// when it was read whole, and when anything else was left out too.
+pub fn cut(tree: &V) -> Option<(u64, u64)> {
+    fn look(n: &V, found: &mut Option<(u64, u64)>) -> bool {
+        let inside = n["children"].as_array().map_or(&[][..], |a| a);
+        if n["subtree_truncated"] != true {
+            return true;
+        }
+        let shown = inside.len() as u64;
+        let of = n["children_count"].as_u64().filter(|of| *of > shown);
+        if let Some(of) = of {
+            if !matches!(
+                role(n).as_str(),
+                "table" | "outline" | "tree" | "grid" | "list"
+            ) {
+                return false;
+            }
+            if found.is_none_or(|(_, most)| of > most) {
+                *found = Some((shown, of));
+            }
+        }
+        let below = inside.iter().any(|c| c["subtree_truncated"] == true);
+        (of.is_some() || below) && inside.iter().all(|c| look(c, found))
+    }
+    let mut found = None;
+    look(tree, &mut found).then_some(found).flatten()
+}
+/// The first and smallest part with this text (in lower case) that has a ref.
+pub fn with_text<'a>(n: &'a V, text: &str, hidden: &dyn Fn(&V) -> bool) -> Option<&'a str> {
+    fn look<'a>(
+        n: &'a V,
+        text: &str,
+        hidden: &dyn Fn(&V) -> bool,
+        above: Option<&'a str>,
+    ) -> Option<&'a str> {
+        if hidden(n) {
+            return None;
+        }
+        let at = n["ref_id"].as_str().or(above);
+        n["children"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find_map(|c| look(c, text, hidden, at))
+            .or_else(|| {
+                ["name", "value", "description"]
+                    .iter()
+                    .any(|k| string(&n[*k]).to_lowercase().contains(text))
+                    .then_some(at)
+                    .flatten()
+            })
+    }
+    look(n, text, hidden, None)
+}
+pub fn has_page(tree: &V) -> bool {
+    let inside = || tree["children"].as_array().into_iter().flatten();
+    role(tree) == "webarea" || inside().any(has_page)
 }
 fn role(n: &V) -> String {
     string(&n["role"]).to_lowercase()
@@ -200,7 +264,9 @@ fn by_part(all: &[Node], members: &[usize], name: &str) -> Vec<Vec<String>> {
             let end = all[at].end;
             let alone = before.is_none_or(|b| b < at) && next.is_none_or(|n| *n >= end);
             // With a private field in it, the label would not say everything.
-            if !alone || (at..end).any(|i| all[i].node.is_null()) {
+            // The tools of a window are no row either.
+            if !alone || role(all[at].node) == "toolbar" || (at..end).any(|i| all[i].node.is_null())
+            {
                 break;
             }
             let texts: Vec<(bool, String)> = (at..end)
@@ -275,7 +341,7 @@ mod tests {
             {"role":"list","children":[{"role":"image","ref_id":"icon"}]},
             {"role":"image","ref_id":"logo"},
             {"role":"browser","children":[{"role":"list","children":[{"role":"textfield","ref_id":"col"}]}]}]});
-        let mut found: Vec<_> = files(&tree).into_iter().collect();
+        let mut found: Vec<_> = files(&tree).into_keys().collect();
         found.sort();
         assert_eq!(found, ["c1", "c2", "col", "file", "icon"]);
     }

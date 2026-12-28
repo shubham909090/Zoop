@@ -166,8 +166,8 @@ void zoop_ax_wake(unsigned int pid, unsigned int wid) {
     }
 }
 
-// Save and Open panels are drawn by a process of their own, and keys posted to
-// the app itself never reach them. Whether the keyboard focus is in one.
+// Save and Open panels, and the box for the path of a folder, are drawn by a process
+// of their own, and keys posted to the app itself never reach them. Whether the keyboard focus is in one.
 static BOOL zoop_in_panel(void) {
     AXUIElementRef sys = AXUIElementCreateSystemWide();
     AXUIElementSetMessagingTimeout(sys, 0.4);
@@ -175,7 +175,7 @@ static BOOL zoop_in_panel(void) {
     CFRelease(sys);
     for (int i = 0; i < 40 && at && CFGetTypeID((__bridge CFTypeRef)at)==AXUIElementGetTypeID(); i++) {
         id name = zoop_attr((__bridge AXUIElementRef)at,kAXIdentifierAttribute);
-        if ([name isEqual:@"save-panel"] || [name isEqual:@"open-panel"]) return YES;
+        if ([name isEqual:@"save-panel"] || [name isEqual:@"open-panel"] || [name isEqual:@"GoToWindow"]) return YES;
         at = zoop_attr((__bridge AXUIElementRef)at,kAXParentAttribute);
     }
     return NO;
