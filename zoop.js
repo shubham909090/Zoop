@@ -200,7 +200,7 @@ async function start() {
   scene.setAttribute('aria-hidden', 'true')
   const canvas = scene.appendChild(document.createElement('canvas'))
   document.body.append(scene)
-  const gl = canvas.getContext('webgl2', { alpha: true, antialias: true, powerPreference: 'high-performance' })
+  const gl = canvas.getContext('webgl2', { ...window.quick, alpha: true, antialias: true, powerPreference: 'high-performance' })
   if (!gl) return flat()
   canvas.addEventListener('webglcontextlost', flat)
 
@@ -288,7 +288,7 @@ async function start() {
   const linear = (hex) => [1, 3, 5].map((k) => (parseInt(hex.slice(k, k + 2), 16) / 255) ** 2.2)
   function size() {
     // Enough points for a sharp picture, but never more than a laptop can fill sixty times a second.
-    const scale = Math.max(1, Math.min(devicePixelRatio, 2, Math.sqrt(6.4e6 / (W * tall))) * sharp)
+    const scale = Math.max(.7, Math.min(devicePixelRatio, 2, Math.sqrt(6.4e6 / (W * tall))) * sharp)
     const w = Math.round(W * scale), h = Math.round(tall * scale)
     if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h }
     canvas.style.width = W + 'px'
@@ -408,12 +408,12 @@ async function start() {
   }
 
   // ---- only while something moves ----
-  let draws = 0, asked = 0, was = 0, slow = 0, busy = 0
+  let draws = 0, asked = 0, was = 0, slow = 0, busy = 0, rolling = false
   const wake = () => { if (!asked) asked = requestAnimationFrame(tick) }
   function tick(now) {
     asked = 0
     const gap = now - was
-    const dt = gap > 100 ? 1 / 60 : gap / 1000
+    const dt = rolling ? gap / 1000 : 1 / 60
     was = now
     const still = calm.matches
     const k = still ? 1 : 1 - Math.exp(-dt * 7)
@@ -424,12 +424,14 @@ async function start() {
     const moving = run.z_frame(...pass(inp, fin, pts, parts, balls, st, inst, text))
     draw()
     // Too slow here: draw fewer points rather than fewer pictures.
-    if (gap < 100 && now - built > 1500) {
+    if (rolling && now - built > 600) {
       busy++
-      if (gap > 24) slow++
-      if (busy === 50) { if (slow > 20 && sharp > .5) { sharp *= .8; size() } busy = slow = 0 }
+      if (gap > 24) slow += gap > 60 ? 4 : 1
+      if (slow > 24 && sharp > .4) { sharp *= .75; size(); busy = slow = 0 }
+      if (busy > 60) busy = slow = 0
     }
-    if (moving || Math.abs(eye.tx - eye.x) + Math.abs(eye.ty - eye.y) > .4) wake()
+    rolling = !!moving || Math.abs(eye.tx - eye.x) + Math.abs(eye.ty - eye.y) > .4
+    if (rolling) wake()
   }
   const link = (id) => (fin.all[7] = id, wake())
   for (const el of $('[data-key]')) {
