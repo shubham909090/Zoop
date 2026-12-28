@@ -771,6 +771,23 @@ fn explain(e: &anyhow::Error) -> String {
         message
     }
 }
+/// A window of another app belongs to the step when it shows what was clicked: the file "Plan.pdf".
+fn names_it(done: &str, title: &str) -> bool {
+    let Some(name) = done.split('"').nth(1) else {
+        return false;
+    };
+    let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
+    stem.chars().count() > 3 && title.to_lowercase().contains(&stem.to_lowercase())
+}
+#[test]
+fn a_file_and_its_window() {
+    let done = "Clicked \"Plan 2027.pdf\".";
+    assert!(names_it(done, "Plan 2027.pdf \u{2013} Page 1 of 3"));
+    assert!(names_it(done, "plan 2027"));
+    assert!(!names_it(done, "Teams call"));
+    assert!(!names_it("Pressed return.", "Teams call"));
+    assert!(!names_it("Clicked \"OK\".", "Book list"));
+}
 fn stale(e: &anyhow::Error) -> bool {
     let t = e.to_string();
     ["STALE_REF", "UNKNOWN_REF", "FOREIGN_REF"]
@@ -1884,7 +1901,7 @@ impl Simple {
             // What a step brought up is closed again at the end, like what was opened by name.
             if let Some(w) = new.or_else(|| wins.iter().find(fresh)) {
                 let mut note = json!({"op":"tidy","action":"note","windowId":w["windowId"]});
-                if new.is_none() {
+                if new.is_none() && !names_it(done, string(&w["title"])) {
                     note["maybe"] = json!(true);
                 }
                 let _ = self.engine(note).await;
@@ -2410,6 +2427,18 @@ impl Simple {
         };
         if !names("open").is_empty() {
             out += &format!(" Left open: {}.", names("open"));
+        }
+        let unsure: Vec<_> = v["unsure"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(window_line)
+            .collect();
+        if !unsure.is_empty() {
+            out += &format!(
+                " Not closed, as it may be the user's: {}. If one of your steps opened it, close it with its own Close button.",
+                unsure.join(", ")
+            );
         }
         let Some(ask) = v["asks"].get(0) else {
             return Ok(out);

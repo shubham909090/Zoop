@@ -84,6 +84,11 @@ struct Opened {
 }
 static JOURNAL: LazyLock<Mutex<HashMap<String, Vec<Opened>>>> = LazyLock::new(Default::default);
 
+/// By agent, windows of other apps that came up during one of its steps. A reminder, a call or a
+/// script of the user can do that too, so they are named at the end and never closed.
+type Unsure = HashMap<String, Vec<(String, u32)>>;
+static UNSURE: LazyLock<Mutex<Unsure>> = LazyLock::new(Default::default);
+
 /// The tabs of a window an agent opened. The user can open more in it, on purpose or because their
 /// computer puts the next file there. Then it is not the agent's to close any more.
 #[derive(Clone)]
@@ -450,12 +455,16 @@ impl Engine {
         if self.by_itself(id) {
             return Ok(json!({"ok":true}));
         }
-        // It came up in another app, and may just as well be the user's own.
-        let theirs = r["maybe"] == true && person().is_some_and(|t| t < Duration::from_secs(4));
         if let Some(w) = wins.iter().find(|w| w["windowId"] == id)
-            && !theirs
             && !protected(w)
         {
+            if r["maybe"] == true {
+                let mut all = UNSURE.lock().unwrap();
+                let mine = all.entry(string(&r["for"]).to_owned()).or_default();
+                mine.truncate(15);
+                mine.push((id.to_owned(), pid_of(w)));
+                return Ok(json!({"ok":true}));
+            }
             let (who, app, pid) = (string(&r["for"]), string(&w["app"]), pid_of(w));
             if native::app_age(pid).is_some_and(|a| a < Duration::from_secs(12)) {
                 journal(who, app, pid, What::App(vec![id.to_owned()]));
@@ -625,12 +634,25 @@ impl Engine {
             .retain(|id, _| wins.iter().any(|w| w["windowId"] == id.as_str()));
         if !rest.is_empty() {
             rest.reverse();
-            JOURNAL.lock().unwrap().insert(who, rest);
+            JOURNAL.lock().unwrap().insert(who.clone(), rest);
         }
         if taken.is_empty() && asks.is_empty() {
             system::ax_rest(Duration::ZERO);
         }
-        Ok(json!({"ok":true,"closed":closed,"asks":asks,"open":open}))
+        let mut done = json!({"ok":true,"closed":closed,"asks":asks,"open":open});
+        let seen = UNSURE.lock().unwrap().remove(&who).unwrap_or_default();
+        let unsure: Vec<_> = wins
+            .iter()
+            .filter(|w| {
+                seen.iter()
+                    .any(|(id, pid)| w["windowId"] == id.as_str() && pid_of(w) == *pid)
+            })
+            .map(|w| json!({"windowId":w["windowId"],"app":w["app"],"title":w["title"]}))
+            .collect();
+        if !unsure.is_empty() {
+            done["unsure"] = json!(unsure);
+        }
+        Ok(done)
     }
     /// The window went away. False as soon as it asks something first.
     async fn gone(&self, wins: &mut Vec<V>, pid: u32, id: &str) -> Result<bool> {

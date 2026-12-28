@@ -238,6 +238,8 @@ await job('calculator', async () => {
   need(!r.failed, 'no calculator here');
   await call('click', { control: 'Clear' }); // What the job before left in it.
   for (const key of ['7', 'plus', '5', 'equals']) {
+    // Something of the person comes up in the middle of a step.
+    if (win && key === '5') spawn('cmd', ['/c', 'start "Stranger" cmd /k title Stranger'], { shell: false, windowsVerbatimArguments: true, stdio: 'ignore' });
     const names = { 7: ['Seven', '7'], 5: ['Five', '5'], plus: ['Plus', 'Add', '+'], equals: ['Equals', '='] }[key];
     for (const c of names) { r = await call('click', { control: c }); if (!r.failed) break; }
     need(!r.failed, `no ${key}`);
@@ -281,6 +283,7 @@ await job('leave nothing behind', async () => {
   console.log(left.map((w) => `   [left] ${w}`).join('\n'));
   need(left.some((w) => /mine/.test(w)), 'the window of the person was closed');
   need(!win || left.some((w) => /Of the person/.test(w)), 'the page of the person was closed');
+  need(!win || left.some((w) => /Stranger/.test(w)), 'a window nobody opened here was closed');
   const own = left.filter((w) => /Sign up|My tasks|Invoices|Report|Play|Calculator|Settings|Explorer|Finder|zoop-list/.test(w) && !/mine|Of the person/.test(w));
   need(!own.length, `still open: ${own.join(', ')}`);
 });
