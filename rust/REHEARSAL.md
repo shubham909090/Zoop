@@ -54,7 +54,7 @@ See [distribution preparation](DISTRIBUTION.md). The Lab feed, the future stable
 Use a fresh snapshot, x64 PowerShell and synthetic fixtures with no account signed into Edge. Stage both scripts and the installer offline. Supply the digest from a separately trusted copy of the checksums. No input is sent to a machine outside this disposable test.
 
 ```powershell
-.\rust\qa-windows.ps1 -DisposableVM -Attended -Installer .\release\zoop-lab\Zoop-Lab-Setup-x64.exe -ExpectedSHA256 $digest
+.\rust\qa-windows.ps1 -DisposableVM -Attended -Installer .\release\zoop-lab\Zoop-Setup-x64.exe -ExpectedSHA256 $digest
 ```
 
 Without `-Attended`, the harness checks install, denied access, startup, installed bytes and uninstall. The attended run additionally starts two private Edge windows and a WinForms process, verifies PID and title, times six three-window reads and batches, requires a single counted click, rejects stale refs, checks Take control and Give back, then ends access. Leave the pointer idle between prompts. Any ambiguous outcome ends the run. Preserve failures and timings and restore the disposable VM snapshot. This script has not run on Windows.

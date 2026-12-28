@@ -71,10 +71,12 @@ python3 rust/qa-mac.py "$ZOOP_BASELINE"
 
 The Mac comparison extracts both ZIPs, launches each in fresh temporary profiles with temporary home and skill paths, installs the original and new Node tarballs offline and checks console aliases, SDK and MCP against disconnected endpoints. It never grants desktop control. The artifact check mounts the image read-only, copies and verifies the app, checks a synthetic backup and extracts the Windows installers. Run with Python assertions enabled.
 
+Real apps are tested on GitHub's throwaway computers (Windows Server 2025, Windows 11 on Arm and macOS): the workflow `real-apps.yml` on `main` installs a release, also a draft, and runs [qa-real-apps.mjs](qa-real-apps.mjs), which fills in web forms, writes and saves in Notepad or TextEdit, and uses Calculator, Settings and the file manager through the ten plain tools. `lab-windows.yml` tests installing, the self-update and uninstalling. Never run the script on a computer somebody uses.
+
 On a clean disposable x64 Windows VM, disconnect the network and run the following after staging the installer and a separately verified digest. The script writes a Lab shortcut and per-user uninstall entry, checks readiness and access denial, then uninstalls. Add `-Attended` for the Edge and WinForms workload in the [rehearsal](REHEARSAL.md). This script has not run on Windows.
 
 ```powershell
-.\rust\qa-windows.ps1 -DisposableVM -Installer .\release\zoop-lab\Zoop-Lab-Setup-x64.exe -ExpectedSHA256 $digest
+.\rust\qa-windows.ps1 -DisposableVM -Installer .\release\zoop-lab\Zoop-Setup-x64.exe -ExpectedSHA256 $digest
 ```
 
 ## Internal use and recovery
