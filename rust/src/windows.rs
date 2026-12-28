@@ -200,6 +200,155 @@ pub fn type_text(text: &str) -> bool {
     sent as usize == inputs.len()
 }
 
+/// Sends one shortcut to the app in front, as a hand does it: ctrl is down for a moment before the
+/// letter comes. New apps read their keys in a thread of its own, and took "ctrl+s" for an "s"
+/// when both came at once. None for what takes the front away or ends the session.
+pub fn real_key(combo: &str) -> Option<bool> {
+    use ::windows::Win32::UI::{
+        Input::KeyboardAndMouse::{
+            GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT,
+            KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, MapVirtualKeyW, SendInput,
+            VIRTUAL_KEY, VkKeyScanW,
+        },
+        WindowsAndMessaging::GetForegroundWindow,
+    };
+    let (held, code) = keys_of(combo, |c| {
+        u16::try_from(unsafe { VkKeyScanW(c) }).ok() // -1 when no key makes it
+    })?;
+    // Proven to be the right one just before.
+    let front = unsafe { GetForegroundWindow() };
+    let send = |code: u16, up: bool| {
+        // The arrows and the keys around them are not the ones of the number pad.
+        let more = matches!(code, 0x21..=0x28 | 0x2D | 0x2E);
+        let mut flags = KEYBD_EVENT_FLAGS(0);
+        if more {
+            flags |= KEYEVENTF_EXTENDEDKEY;
+        }
+        if up {
+            flags |= KEYEVENTF_KEYUP;
+        }
+        let input = INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: VIRTUAL_KEY(code),
+                    wScan: unsafe { MapVirtualKeyW(code.into(), MAPVK_VK_TO_VSC) } as u16,
+                    dwFlags: flags,
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        };
+        unsafe { SendInput(&[input], std::mem::size_of::<INPUT>() as i32) == 1 }
+    };
+    let moment = || std::thread::sleep(std::time::Duration::from_millis(30));
+    let mut done = true;
+    for code in &held {
+        done &= send(*code, false);
+    }
+    if !held.is_empty() {
+        moment();
+    }
+    // Without ctrl it would be a letter, and in another app it would be a wrong one.
+    let down = |code: &u16| unsafe { GetAsyncKeyState((*code).into()) } < 0;
+    done = done && held.iter().all(down) && unsafe { GetForegroundWindow() } == front;
+    if done {
+        done = send(code, false);
+        moment();
+        send(code, true);
+    }
+    for code in held.iter().rev() {
+        send(*code, true);
+    }
+    Some(done)
+}
+/// The keys of a shortcut: what is held, and what is pressed. `layout` finds the key of a
+/// character, and 0x100 in its answer means with shift.
+fn keys_of(combo: &str, layout: impl Fn(u16) -> Option<u16>) -> Option<(Vec<u16>, u16)> {
+    const SHIFT: u16 = 0x10;
+    const CTRL: u16 = 0x11;
+    const ALT: u16 = 0x12;
+    let mut parts: Vec<&str> = combo.split('+').collect();
+    let key = parts.pop()?;
+    let mut held = vec![];
+    for part in parts {
+        held.push(match part {
+            "ctrl" => CTRL,
+            "shift" => SHIFT,
+            "alt" | "option" => ALT,
+            _ => return None,
+        });
+    }
+    let has = |k: u16| held.contains(&k);
+    if has(ALT) && matches!(key, "tab" | "f4" | "escape" | "space") || has(CTRL) && key == "escape"
+    {
+        return None;
+    }
+    let code = match key {
+        "backspace" => 0x08,
+        "tab" => 0x09,
+        "return" => 0x0D,
+        "escape" => 0x1B,
+        "space" => 0x20,
+        "pageup" => 0x21,
+        "pagedown" => 0x22,
+        "end" => 0x23,
+        "home" => 0x24,
+        "left" => 0x25,
+        "up" => 0x26,
+        "right" => 0x27,
+        "down" => 0x28,
+        "delete" => 0x2E,
+        _ => match (
+            key.strip_prefix('f').and_then(|n| n.parse::<u16>().ok()),
+            key.len(),
+        ) {
+            (Some(n @ 1..=12), 2..) => 0x6F + n,
+            (_, 1) => {
+                let found = layout(key.bytes().next()?.into())?;
+                // Some layouts make it with ctrl and alt. That is another shortcut.
+                if found >= 0x200 {
+                    return None;
+                }
+                if found >= 0x100 && !held.contains(&SHIFT) {
+                    held.push(SHIFT);
+                }
+                found & 0xFF
+            }
+            _ => return None,
+        },
+    };
+    Some((held, code))
+}
+#[test]
+fn shortcuts_as_keys() {
+    // As on an English keyboard.
+    let find = |c: u16| match u8::try_from(c).unwrap() {
+        c @ (b'a'..=b'z') => Some(u16::from(c.to_ascii_uppercase())),
+        c @ (b'0'..=b'9') => Some(c.into()),
+        b'/' => Some(0x137), // shift and 7, as in Germany
+        b'@' => Some(0x651),
+        _ => None,
+    };
+    let keys = |k| keys_of(k, find);
+    assert_eq!(keys("ctrl+s"), Some((vec![0x11], 0x53)));
+    assert_eq!(keys("ctrl+shift+t"), Some((vec![0x11, 0x10], 0x54)));
+    assert_eq!(keys("f"), Some((vec![], 0x46)));
+    assert_eq!(keys("f12"), Some((vec![], 0x7B)));
+    assert_eq!(keys("alt+left"), Some((vec![0x12], 0x25)));
+    assert_eq!(keys("ctrl+/"), Some((vec![0x11, 0x10], 0x37)));
+    for no in [
+        "alt+f4",
+        "alt+tab",
+        "cmd+l",
+        "ctrl+shift+escape",
+        "@",
+        "ctrl+f13",
+    ] {
+        assert_eq!(keys(no), None, "{no}");
+    }
+}
+
 /// COM for this thread, as long as it lives.
 struct Apartment;
 impl Apartment {

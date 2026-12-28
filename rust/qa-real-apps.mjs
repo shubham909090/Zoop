@@ -83,7 +83,8 @@ const pages = {
 <p><button type=button onclick="did('cancel')">Cancel</button> <button>Submit</button></form><p id=s></p>`,
   '/todo': `<title>My tasks</title><h1>My tasks</h1><ul>${['Buy stamps', 'Pay rent', 'Call mum'].map((t) => `<li><span>${t}</span> <button onclick="did('delete ${t}');this.parentNode.remove()">Delete</button></li>`).join('')}</ul>`,
   '/table': `<title>Invoices</title><h1>Invoices</h1><table><tr><th>Invoice<th>Sum<th>Do</tr>${rows}</table>`,
-  '/play': `<title>Play</title><h1>Play</h1><button ondblclick="did('double')">Card</button><p><input aria-label="Search" onkeydown="if(event.key==='Enter')did('search '+this.value)">`,
+  '/play': `<title>Play</title><h1>Play</h1><button ondblclick="did('double')">Card</button><p><input aria-label="Search" onkeydown="if(event.key==='Enter')did('search '+this.value)"><p><a href=/slow target=_blank>More</a>`,
+  '/theirs': `<title>Of the person</title><h1>Of the person</h1>`,
   '/slow': `<title>Report</title><h1>Report</h1><button onclick="setTimeout(()=>{document.querySelector('p').textContent='Report ready: 42 pages'},2500)">Make report</button><p>Nothing yet</p>`,
 };
 const server = createServer((q, r) => {
@@ -192,6 +193,9 @@ await job('a double click, and Enter after typing', async () => {
   need(await has('double'), 'the double click did not arrive');
   r = await call('type_text', { control: 'Search', text: 'lakes', enter: true });
   need(await has('search lakes'), 'Enter was not pressed');
+  r = await call('click', { control: 'More' }); // opens a tab of its own
+  need(!r.failed, 'the link was not opened');
+  await pause(1500);
 });
 
 await job('an app that is already open', async () => {
@@ -210,6 +214,11 @@ await job(`write and save in ${editor}`, async () => {
   r = await call('type_text', { text: words });
   if (r.failed) { const box = r.text.match(/^text box "([^"]+)"/m)?.[1]; r = await call('type_text', { control: box, text: words }); }
   need(/2 lemons/.test(r.text) || /2 lemons/.test((await call('read_window')).text), 'the text is not there');
+  // A shortcut never arrives as its letter.
+  for (let i = 0; i < 10; i++) {
+    r = await call('press_key', { key: `${mod}+a` });
+    need(!r.failed && r.text.includes(`${words}"`), `${mod}+a changed the text, time ${i + 1}`);
+  }
   r = await call('press_key', { key: `${mod}+s` });
   if (!/Save/.test(r.text)) await pause(1500);
   keep();
@@ -227,6 +236,7 @@ await job(`write and save in ${editor}`, async () => {
 await job('calculator', async () => {
   let r = await call('open_app', { name: 'Calculator' });
   need(!r.failed, 'no calculator here');
+  await call('click', { control: 'Clear' }); // What the job before left in it.
   for (const key of ['7', 'plus', '5', 'equals']) {
     const names = { 7: ['Seven', '7'], 5: ['Five', '5'], plus: ['Plus', 'Add', '+'], equals: ['Equals', '='] }[key];
     for (const c of names) { r = await call('click', { control: c }); if (!r.failed) break; }
@@ -256,7 +266,8 @@ await job('leave nothing behind', async () => {
   const mine = join(folder, 'mine.txt');
   writeFileSync(mine, 'Of the person');
   show(mine);
-  await pause(3000);
+  if (win) spawn('cmd', ['/c', 'start', 'msedge', `${site}/theirs`], { stdio: 'ignore' });
+  await pause(4000);
   console.log(windows().map((w) => `   [open] ${w.app}: ${w.title}`).join('\n'));
   let r = await call('clean_up');
   for (let i = 0; i < 4 && /asks something first/.test(r.text); i++) {
@@ -269,7 +280,8 @@ await job('leave nothing behind', async () => {
   const left = windows().map((w) => `${w.app}: ${w.title}`);
   console.log(left.map((w) => `   [left] ${w}`).join('\n'));
   need(left.some((w) => /mine/.test(w)), 'the window of the person was closed');
-  const own = left.filter((w) => /Sign up|My tasks|Invoices|Report|Play|Calculator|Settings|Explorer|Finder|zoop-list/.test(w) && !/mine/.test(w));
+  need(!win || left.some((w) => /Of the person/.test(w)), 'the page of the person was closed');
+  const own = left.filter((w) => /Sign up|My tasks|Invoices|Report|Play|Calculator|Settings|Explorer|Finder|zoop-list/.test(w) && !/mine|Of the person/.test(w));
   need(!own.length, `still open: ${own.join(', ')}`);
 });
 

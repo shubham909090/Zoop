@@ -83,7 +83,52 @@ struct Opened {
     what: What,
 }
 static JOURNAL: LazyLock<Mutex<HashMap<String, Vec<Opened>>>> = LazyLock::new(Default::default);
+
+/// The tabs of a window an agent opened. The user can open more in it, on purpose or because their
+/// computer puts the next file there. Then it is not the agent's to close any more.
+#[derive(Clone, Copy)]
+struct Tabs {
+    pid: u32,
+    browser: bool,
+    /// How many there were at the last look, and when that was.
+    seen: i32,
+    at: Instant,
+    /// How many of them came up in steps of an agent.
+    own: i32,
+    /// A step of an agent since that look.
+    step: bool,
+    /// The tab a browser window came with.
+    first: Option<i64>,
+}
+static TABS: LazyLock<Mutex<HashMap<String, Tabs>>> = LazyLock::new(Default::default);
+impl Tabs {
+    fn new(pid: u32, app: &str) -> Self {
+        Self {
+            pid,
+            browser: validation::browser(app),
+            seen: 0,
+            at: Instant::now(),
+            own: 0,
+            step: true,
+            first: None,
+        }
+    }
+    fn look(&mut self, n: i32, step: bool) {
+        if self.step {
+            self.own += n - self.seen;
+        }
+        self.own = self.own.clamp(0, n);
+        self.seen = n;
+        self.at = Instant::now();
+        self.step = step;
+    }
+}
 fn journal(who: &str, app: &str, pid: u32, what: What) {
+    if let What::Window(id) = &what {
+        let mut tabs = TABS.lock().unwrap();
+        tabs.entry(id.clone())
+            .or_insert_with(|| Tabs::new(pid, app));
+    }
     let mut all = JOURNAL.lock().unwrap();
     let mine = all.entry(who.to_owned()).or_default();
     let known = |o: &Opened| {
@@ -275,6 +320,56 @@ impl Engine {
         }
     }
 
+    /// Before a step in this window. What came up in it since the last one was not the agent's.
+    pub async fn tabs_before(&self, id: &str) -> Result<()> {
+        let Some(t) = TABS.lock().unwrap().get(id).copied() else {
+            return Ok(());
+        };
+        let person = person().is_some_and(|p| p < t.at.elapsed());
+        if t.step || person && (t.browser || t.seen > 0) {
+            self.look_at_tabs(id, true).await?;
+        } else if let Some(t) = TABS.lock().unwrap().get_mut(id) {
+            t.step = true;
+        }
+        Ok(())
+    }
+    /// After the steps in a window: the new tabs in it came from them.
+    pub async fn tabs_after(&self) {
+        while self.last.lock().unwrap().elapsed() < Duration::from_millis(300) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let all: Vec<_> = {
+            let tabs = TABS.lock().unwrap();
+            let new = tabs.iter().filter(|(_, t)| t.step);
+            new.map(|(id, _)| id.clone()).collect()
+        };
+        for id in all {
+            let _ = self.look_at_tabs(&id, false).await;
+        }
+    }
+    pub fn tabs_wait(&self) -> bool {
+        TABS.lock().unwrap().values().any(|t| t.step)
+    }
+    async fn look_at_tabs(&self, id: &str, step: bool) -> Result<i32> {
+        let Some(t) = TABS.lock().unwrap().get(id).copied() else {
+            return Ok(0);
+        };
+        let (pid, wid) = (t.pid, number(id));
+        let first = t.browser && t.seen == 0;
+        let (n, tab) = blocking(move || {
+            let n = native::tab_count(pid, wid);
+            let tab = (first && n == 1).then(|| native::tab_shown(pid, wid));
+            (n, tab.flatten())
+        })
+        .await?;
+        if let Some(t) = TABS.lock().unwrap().get_mut(id) {
+            t.first = t.first.or(tab);
+            t.look(n, step);
+            return Ok(n - t.own);
+        }
+        Ok(0)
+    }
+
     /// An app was opened. What came up with it can be closed again.
     pub fn launched(&self, r: &V, app: &str, before: &[V], wins: &[V], since: Instant) {
         self.came_up(r, app, before, wins, since, true);
@@ -417,11 +512,16 @@ impl Engine {
                         tokio::time::sleep(Duration::from_millis(150)).await;
                         wins = self.live_windows().await?;
                         gone
-                    } else if validation::browser(&o.app)
-                        && blocking(move || native::tab_count(pid, wid)).await? > 1
-                    {
-                        // Somebody else opened more in it.
-                        open.push(label);
+                    } else if self.look_at_tabs(id, false).await? > 0 {
+                        // The user opened more in it. Only the page of the agent goes.
+                        let first = TABS.lock().unwrap().get(id).and_then(|t| t.first);
+                        if let Some(n) = first
+                            && self.close_tab(pid, id, n).await
+                        {
+                            closed.push(label);
+                        } else {
+                            open.push(format!("{label}, as the user has more open in it"));
+                        }
                         continue;
                     } else {
                         // A question from last time is still there: closing again adds nothing.
@@ -481,6 +581,9 @@ impl Engine {
                 }
             }
         }
+        TABS.lock()
+            .unwrap()
+            .retain(|id, _| wins.iter().any(|w| w["windowId"] == id.as_str()));
         if !rest.is_empty() {
             rest.reverse();
             JOURNAL.lock().unwrap().insert(who, rest);
@@ -652,6 +755,22 @@ impl Engine {
         }
         unreachable!()
     }
+}
+
+#[test]
+fn tabs_of_the_user_and_of_the_agent() {
+    let mut t = Tabs::new(1, "Notepad.exe");
+    t.look(1, true); // It came up with one.
+    t.look(2, false); // A link opened the second one.
+    assert_eq!(t.own, 2);
+    t.look(3, true); // The user opened a file.
+    t.look(3, false);
+    assert_eq!((t.own, t.seen), (2, 3));
+    t.step = true;
+    t.look(2, false); // The agent closed one of its own.
+    assert_eq!((t.own, t.seen), (1, 2));
+    t.look(0, false);
+    assert_eq!(t.own, 0);
 }
 
 #[cfg(target_os = "macos")]

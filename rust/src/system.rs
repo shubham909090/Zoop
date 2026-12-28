@@ -442,6 +442,12 @@ pub fn real_key(pid: u32, key: &str) -> Option<bool> {
     }
 }
 
+/// On Windows every shortcut goes this way.
+#[cfg(windows)]
+pub fn real_key(_: u32, key: &str) -> Option<bool> {
+    crate::windows::real_key(key)
+}
+
 /// The browsers Zoop asked to describe their pages, and when it read them last.
 #[cfg(target_os = "macos")]
 static ASKED: Mutex<Vec<(u32, std::time::Instant)>> = Mutex::new(vec![]);

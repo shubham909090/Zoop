@@ -139,6 +139,10 @@ fn foreground_needed(e: &V, action: &str) -> bool {
     if d["kind"] == "target_disabled_app_inactive" {
         return true;
     }
+    // It took none of the ways to press it from behind. The pointer is one more.
+    if action == "click" && e["code"] == "ACTION_FAILED" && d["steps_tried"].is_array() {
+        return true;
+    }
     if action == "scroll" {
         return e["code"] == "ACTION_NOT_SUPPORTED" && d["kind"] == "scroll_advertised_but_inert";
     }
@@ -1349,6 +1353,9 @@ impl Engine {
         {
             bail!(why)
         }
+        if matches!(op, "click" | "rightClick" | "press" | "control") {
+            self.tabs_before(&id).await?;
+        }
         w.owner = Some(owner.clone());
         let selector = if let Some(p) = &panel {
             format!("--surface={}", string(&p["surface"]))
@@ -2041,7 +2048,6 @@ impl Engine {
                 }
                 self.check()?;
                 w.refs.clear();
-                #[cfg(target_os = "macos")]
                 if !cfg!(test) {
                     let k = key.to_owned();
                     if let Some(sent) = tokio::task::spawn_blocking(move || {
@@ -2050,7 +2056,10 @@ impl Engine {
                     })
                     .await?
                     {
-                        ensure!(sent, "This key cannot be sent here. No key sent.");
+                        ensure!(
+                            sent,
+                            "This key cannot be sent here, or another window came to the front. No key sent."
+                        );
                         return Ok(input_result(
                             &json!({"disposition":{"delivery":"delivered_unverified"}}),
                             &id,
@@ -2326,12 +2335,16 @@ impl Engine {
         now();
         let done = self.run(r).await;
         now();
-        if self.loan.lock().unwrap().is_some() && !self.returning.swap(true, Ordering::AcqRel) {
+        if (self.loan.lock().unwrap().is_some() || self.tabs_wait())
+            && !self.returning.swap(true, Ordering::AcqRel)
+        {
             tokio::spawn(async move {
                 self.wait_for_quiet().await;
                 self.returning.store(false, Ordering::Release);
-                let _guard = self.exclusive().await;
+                let guard = self.exclusive().await;
                 self.give_back().await;
+                drop(guard);
+                self.tabs_after().await;
             });
         }
         done
