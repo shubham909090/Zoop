@@ -29,6 +29,10 @@ const RENAMED: &str = "(being renamed)";
 /// The way to any folder in a Mac's Save and Open panels.
 const FOLDER: &str =
     "For another folder or file: press cmd+shift+g, type its full path, press return.\n";
+/// The window in which Numbers, Pages and Keynote ask what a new document starts from.
+const TEMPLATES: &str = "For a blank document press return. For another template: click its group in the list, press tab, press right once for every template before it, press return.\n";
+/// A table of Numbers, Pages or Keynote.
+const SHEET: &str = "To fill cells use type_text with control \"A1\". It takes a whole table at once: a tab between columns, a new line for each row, =SUM(B2:B4) for a formula.\n";
 /// A web page's box for a number. It takes keys, and a direct write empties it.
 const NUMBER: &str = "numberfield";
 /// A dropdown of a Mac app that also takes text, like a font size. A value written to it shows, and
@@ -190,6 +194,8 @@ struct Control {
     label: String,
     name: String,
     cell: String,
+    /// Which table that cell is in.
+    table: usize,
     /// Words that only this one's row has, to tell it from others with its name.
     row: String,
     /// Only for a control its name does not settle.
@@ -270,10 +276,28 @@ impl Control {
         match self.number {
             Some(n) if self.label.is_empty() => format!("#{n}{}", self.in_row()),
             Some(n) => format!("\"{}\" #{n}{}", short(&self.label, 60), self.in_row()),
-            None if self.label.is_empty() => self.cell.clone(),
+            None if self.label.is_empty() => format!("{}{}", self.cell, self.in_row()),
             None => format!("\"{}\"{}", short(&self.label, 60), self.in_row()),
         }
     }
+}
+/// B12 is column 2, row 12.
+fn address(cell: &str) -> Option<(u32, u32)> {
+    let at = cell.find(|c: char| c.is_ascii_digit())?;
+    let (letters, row) = cell.split_at(at);
+    let column = letters.bytes().try_fold(0u32, |n, b| {
+        (b.is_ascii_uppercase() && n < 2000).then(|| n * 26 + u32::from(b - b'A') + 1)
+    })?;
+    Some((column, row.parse().ok()?)).filter(|a| a.0 > 0)
+}
+fn cell_name((mut column, row): (u32, u32)) -> String {
+    let mut letters = vec![];
+    while column > 0 {
+        column -= 1;
+        letters.insert(0, char::from(b'A' + (column % 26) as u8));
+        column /= 26;
+    }
+    format!("{}{row}", String::from_iter(letters))
 }
 /// Where typed text would go in the window shown last.
 #[derive(Clone, Default)]
@@ -286,6 +310,8 @@ struct Typing {
     whole: bool,
     /// A sheet is in front, and only what is in it was counted.
     panel: bool,
+    /// The one cell of a spreadsheet that is selected.
+    cell: Option<String>,
 }
 pub struct Simple {
     backend: Backend,
@@ -1227,17 +1253,66 @@ impl Simple {
         // A sheet (a Save panel, a question) blocks the window it hangs on: show only the sheet,
         // or what is behind it reads as if it could be used.
         let mut panel = false;
+        let mut filing = MAC && matches!(title, "Open" | "Save");
         if let Some((name, on_top)) = top_sheet(&all) {
             panel = true;
             out += &format!(
                 "{name} is open on top. The rest of this window waits behind it until it is closed.\n"
             );
             all = on_top;
-            if MAC && matches!(name.as_str(), "The panel \"save\"" | "The panel \"open\"") {
-                out += FOLDER;
-            }
-        } else if MAC && matches!(title, "Open" | "Save") {
+            filing = MAC && matches!(name.as_str(), "The panel \"save\"" | "The panel \"open\"");
+        }
+        if filing {
             out += FOLDER;
+        }
+        if v["filesLeftOut"] == true {
+            out += "This folder has too many files to list them here.\n";
+        }
+        let canvas = crate::validation::canvas(&self.app) && !panel;
+        if canvas && title == self.app {
+            out += TEMPLATES;
+        }
+        let is = |c: &V, s: &str| {
+            c["states"]
+                .as_array()
+                .is_some_and(|a| a.iter().any(|x| x == s))
+        };
+        let mut chosen = None;
+        if canvas {
+            for c in &mut all {
+                // The heading over some templates. It is no control, and has the name of one.
+                if c["role"] == "list" && is(c, "disabled") {
+                    c["ref"] = V::Null;
+                }
+            }
+            // Several tables on a sheet have an A1 each.
+            let mut on = None;
+            let mut tables = vec![];
+            for c in &mut all {
+                if c["role"] == "table" {
+                    let name = string(&c["name"]);
+                    on = Some(json!(name.split(',').next().unwrap_or(name)));
+                } else if c["cell"].is_string() {
+                    let name = on.clone().unwrap_or_default();
+                    if tables.last() != Some(&name) {
+                        tables.push(name.clone());
+                    }
+                    c["row"] = name;
+                }
+            }
+            if tables.len() < 2 {
+                for c in all.iter_mut().filter(|c| c["cell"].is_string()) {
+                    c["row"] = V::Null;
+                }
+            }
+            let cells = || all.iter().filter(|c| c["cell"].is_string());
+            if cells().next().is_some() {
+                out += SHEET;
+            }
+            let mut on = cells().filter(|c| is(c, "selected"));
+            if let (Some(one), None) = (on.next(), on.next()) {
+                chosen = one["cell"].as_str().map(str::to_owned);
+            }
         }
         if !panel
             && let (Some(shown), Some(of)) = (
@@ -1428,6 +1503,7 @@ impl Simple {
             page: is_page,
             whole: v["complete"] == true,
             panel,
+            cell: chosen,
             ..Typing::default()
         };
         for (i, c) in all.iter().enumerate() {
@@ -1457,8 +1533,27 @@ impl Simple {
         let mut outer: Option<(usize, usize)> = None;
         let mut last = 0;
         let mut spoken: Option<(usize, String)> = None;
-        for i in address.chain(page_at..all.len()).chain(bar) {
-            if skip.contains(&i) {
+        let mut order: Vec<usize> = address.chain(page_at..all.len()).chain(bar).collect();
+        if filing {
+            // The name, the place and the buttons come before all the files and folders.
+            let inside =
+                |i: usize, role: &str| (0..i).any(|o| all[o]["role"] == role && within(o, i));
+            order.sort_by_key(|i| {
+                let list = |role: &str| all[*i]["role"] == role || inside(*i, role);
+                (list("browser") || list("table") || list("list")) as u8 + 2 * list("outline") as u8
+            });
+        }
+        if canvas {
+            // The handles of every column and row come after what is in them.
+            order.sort_by_key(|i| {
+                all[*i]["role"] == "menubutton"
+                    && (0..*i).any(|o| all[o]["role"] == "table" && within(o, *i))
+            });
+        }
+        let table = |i: usize| (0..i).rfind(|o| all[*o]["role"] == "table" && within(*o, i));
+        for i in order {
+            // A row of a sheet is only its number, which its cells have too.
+            if skip.contains(&i) || canvas && all[i]["role"] == "row" && table(i).is_some() {
                 continue;
             }
             let c = &all[i];
@@ -1499,6 +1594,8 @@ impl Simple {
                         role: role.to_owned(),
                         window: id.to_owned(),
                         cell,
+                        table: table(i).unwrap_or(0),
+                        row: short(string(&c["row"]), 60),
                         state: " (empty)".into(),
                         shown: true,
                         ..Control::default()
@@ -1691,6 +1788,11 @@ impl Simple {
                     window: id.to_owned(),
                     name: plain(&name),
                     label: name,
+                    table: if cell.is_empty() {
+                        0
+                    } else {
+                        table(i).unwrap_or(0)
+                    },
                     cell,
                     row: short(string(&c["row"]), 60),
                     number: None,
@@ -1746,9 +1848,12 @@ impl Simple {
                 aside: false,
             });
         }
-        let cells = blank.first().map_or(String::new(), |c| {
-            format!(". Empty cells work by name too, like {}", c.cell)
-        });
+        let cells = blank
+            .first()
+            .filter(|_| !canvas)
+            .map_or(String::new(), |c| {
+                format!(". Empty cells work by name too, like {}", c.cell)
+            });
         self.controls.extend(blank);
         let (mut own, mut more) = (String::new(), 0);
         if find.is_empty() {
@@ -2130,6 +2235,9 @@ impl Simple {
             Err(e) if stale(&e) => {
                 let now = self.read(&c.window, "", 1).await?;
                 bail!("{CHANGED} Look at it as it is now, then try again:\n{now}")
+            }
+            Err(e) if c.state.contains(" disabled") && e.to_string().contains("did not become") => {
+                bail!("It is switched off (disabled) now, so nothing was done.")
             }
             other => other,
         }
@@ -2753,6 +2861,69 @@ impl Simple {
         };
         Ok(self.controls.iter().find(empty).cloned())
     }
+    /// The cell of a spreadsheet that text without a name goes into.
+    async fn chosen_cell(&mut self, args: &V, block: bool) -> Result<Option<Control>> {
+        let window = self.target(&window_of(args)).await?;
+        if self.typing.window != window {
+            self.read(&window, "", 1).await?;
+        }
+        // With the cursor in a cell, keys go on where it is.
+        if !crate::validation::canvas(&self.app) || self.typing.focused && !block {
+            return Ok(None);
+        }
+        let at = self.typing.cell.clone();
+        let mut cells = self
+            .controls
+            .iter()
+            .filter(|c| c.window == window && !c.cell.is_empty())
+            .peekable();
+        let any = cells.peek().is_some();
+        let found = cells.find(|c| Some(&c.cell) == at.as_ref()).cloned();
+        ensure!(
+            found.is_some() || !any || !block,
+            "Nothing was typed: say which cell the first one goes in, e.g. control \"A1\"."
+        );
+        Ok(found)
+    }
+    /// Fills a spreadsheet from one cell on: a tab goes to the next column, a new line to the next
+    /// row.
+    async fn fill(&mut self, first: &Control, text: &str) -> Result<String> {
+        let (left, top) = address(&first.cell).context("Give the cell by its name, e.g. A1.")?;
+        let mut cells = vec![];
+        let mut last = (left, top);
+        for (row, line) in text.trim_end().lines().enumerate() {
+            for (column, text) in line.split('\t').enumerate() {
+                let at = (left + column as u32, top + row as u32);
+                last = (last.0.max(at.0), last.1.max(at.1));
+                // Nothing between two tabs leaves a cell as it is.
+                if text.trim().is_empty() {
+                    continue;
+                }
+                let here = |c: &&Control| {
+                    (&c.window, c.table) == (&first.window, first.table)
+                        && address(&c.cell) == Some(at)
+                };
+                let c = self.controls.iter().find(here).with_context(|| {
+                    format!("This table has no cell {}, so nothing was typed. Add rows or columns first, or start somewhere else.", cell_name(at))
+                })?;
+                cells.push((c.clone(), text.trim().to_owned()));
+            }
+        }
+        ensure!(!cells.is_empty(), "Give the text to type.");
+        let list: Vec<V> = cells.iter().map(|(c, t)| json!([c.reference, t])).collect();
+        let ask = json!({"op":"setValue","ref":cells[0].0.reference,"text":"","cells":list});
+        self.act(first, ask).await?;
+        self.boxed = None;
+        Ok(match cells.as_slice() {
+            [(one, _)] => format!("Typed into {}.", one.cell),
+            _ => format!(
+                "Filled {} cells, {} to {}.",
+                cells.len(),
+                first.cell,
+                cell_name(last)
+            ),
+        })
+    }
     /// Types into a dropdown and leaves it, which is when its app takes the text. In a panel return
     /// would press its main button.
     async fn type_choice(&mut self, c: &Control, text: &str) -> Result<()> {
@@ -2846,11 +3017,21 @@ impl Simple {
         }
         let enter = flag(args, "enter") || flag(args, "submit");
         let mut done = "Typed the text.".to_owned();
-        let into = if wanted(args).is_empty() {
-            self.only_box(args, text.contains('\n')).await?
-        } else {
+        let into = if !wanted(args).is_empty() {
             Some(self.control(args, Kind::Field).await?)
+        } else if let Some(c) = self.chosen_cell(args, text.contains(['\t', '\n'])).await? {
+            Some(c)
+        } else {
+            self.only_box(args, text.contains('\n')).await?
         };
+        if let Some(c) = into
+            .as_ref()
+            .filter(|c| !c.cell.is_empty() && crate::validation::canvas(&self.app))
+            && !text.trim().is_empty()
+        {
+            let done = self.fill(c, &text).await?;
+            return self.after(&done, 250).await;
+        }
         let mut boxed = None;
         let window = if let Some(c) = into {
             if is_field(&c.role) && !Kind::Choice.fits(&c.role) {
@@ -2888,7 +3069,8 @@ impl Simple {
                         // A search box that is still only its magnifier.
                         || is_field(&c.role)
                             && e.to_string().contains("SetValue is not available"))
-                        && !text.contains('\n') =>
+                        // Return sends a message, but in a document it is a new line.
+                        && (!text.contains('\n') || crate::validation::canvas(&self.app)) =>
                 {
                     self.type_over(&c, &text).await?;
                     // The cursor is there now.
@@ -3677,6 +3859,74 @@ mod tests {
         let (text, _, failed) = s.call("type_text", &call).await;
         assert!(!failed, "{text}");
         assert_eq!(log.lock().unwrap().last().unwrap()["ref"], "@a:3");
+    }
+    #[test]
+    fn cells_have_addresses() {
+        for (cell, at) in [
+            ("A1", (1, 1)),
+            ("Z9", (26, 9)),
+            ("AA10", (27, 10)),
+            ("BC3", (55, 3)),
+        ] {
+            assert_eq!(address(cell), Some(at));
+            assert_eq!(cell_name(at), cell);
+        }
+        assert!(
+            ["", "A", "7", "a1", "A1:B2"]
+                .iter()
+                .all(|c| address(c).is_none())
+        );
+    }
+    #[cfg(target_os = "macos")]
+    #[tokio::test(start_paused = true)]
+    async fn a_whole_table_is_filled_in_one_step() {
+        let cell = |t: u32, at: &str, name: &str| json!({"role":"cell","name":name,"cell":at,"ref":format!("@a:{t}{at}")});
+        let table = |t: u32| {
+            let rows = (1..4).flat_map(|r| ["A", "B"].map(|c| format!("{c}{r}")));
+            let mut all = vec![
+                json!({"role":"table","name":format!("Table {t}"),"ref":format!("@a:{t}"),"inside":6}),
+            ];
+            all.extend(rows.map(|at| cell(t, &at, if t == 2 && at == "A1" { "Old" } else { "" })));
+            all
+        };
+        let all: Vec<V> = table(1).into_iter().chain(table(2)).collect();
+        let (mut s, _, wins, log) = scene(json!(all));
+        wins.lock().unwrap()[0]["app"] = json!("Numbers");
+        s.call("read_window", &json!({})).await;
+        s.app = "Numbers".into();
+        // Two tables have an A1.
+        let (text, _, failed) = s
+            .call("type_text", &json!({"control":"A1","text":"a\tb"}))
+            .await;
+        assert!(
+            failed && text.contains("A1 in row \"Table 1\" or \"Old\" in row \"Table 2\""),
+            "{text}"
+        );
+        let call = json!({"control":"A1 in row \"Table 2\"","text":"Item\tPrice\nTent\t120\n\t=SUM(B2:B2)\n"});
+        let (text, _, failed) = s.call("type_text", &call).await;
+        assert!(
+            !failed && text.contains("Filled 5 cells, A1 to B3"),
+            "{text}"
+        );
+        let sent = log
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|r| r["cells"].is_array())
+            .cloned();
+        assert_eq!(
+            sent.unwrap()["cells"],
+            json!([
+                ["@a:2A1", "Item"],
+                ["@a:2B1", "Price"],
+                ["@a:2A2", "Tent"],
+                ["@a:2B2", "120"],
+                ["@a:2B3", "=SUM(B2:B2)"]
+            ])
+        );
+        let call = json!({"control":"Old","text":"a\tb\tc"});
+        let (text, _, failed) = s.call("type_text", &call).await;
+        assert!(failed && text.contains("no cell C1"), "{text}");
     }
     #[tokio::test]
     async fn a_cell_on_page_two_is_shown_when_asked_for() {

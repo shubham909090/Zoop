@@ -126,6 +126,12 @@ fn not_begun(e: &anyhow::Error) -> bool {
     e.downcast_ref::<InputRefusal>()
         .is_some_and(|e| e.0["disposition"]["delivery"] == "not_delivered")
 }
+/// Something else is where it should be, and nothing was sent.
+fn elsewhere(e: &anyhow::Error) -> bool {
+    not_begun(e)
+        && e.downcast_ref::<InputRefusal>()
+            .is_some_and(|e| string(&e.0["message"]).contains("occluded by"))
+}
 /// The app refused every way to press a control, and nothing happened.
 fn untaken(e: &V) -> bool {
     e["code"] == "ACTION_FAILED"
@@ -354,6 +360,8 @@ struct Window {
     webkit: bool,
     /// The title it had when it was too long to be read in one go.
     long: Option<String>,
+    /// How deep the files are in the panel in front, when they are too many to read.
+    crowd: Option<u64>,
     owner: Option<(u64, String)>,
 }
 impl Engine {
@@ -633,9 +641,59 @@ impl Engine {
             .env("AGENT_DESKTOP_HOME", home)
             .current_dir(home);
         let own = (args[0] == "press" || args.contains(&"--headed")).then(crate::tidy::Own::new);
-        let done = self.process(cmd, input, false).await;
+        let done = Box::pin(self.process(cmd, input, false)).await;
         drop(own);
         done
+    }
+    /// Shows a control that is further up or down the page. Chrome gives a place at the edge for
+    /// it, which looks like being there already. With the keyboard in it, it is shown for sure.
+    async fn bring_into_view(&self, home: &Path, reference: &str, front: bool) -> bool {
+        let there = ["scroll-to", reference, "--timeout-ms=3000"];
+        let mut done = self.desktop(home, &there, "").await.is_ok();
+        let mut focus = vec!["focus", reference, "--timeout-ms=2000"];
+        if front {
+            focus.push("--headed");
+        }
+        done |= self.desktop(home, &focus, "").await.is_ok();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        done
+    }
+    /// Fills cells of a spreadsheet: `[[ref, text], ...]`. The keyboard stays where it is.
+    async fn fill(&self, home: &Path, refs: &HashSet<String>, app: &str, cells: &V) -> Result<V> {
+        let cells = cells.as_array().context("Invalid cells")?;
+        ensure!(
+            (1..=300).contains(&cells.len())
+                && cells.iter().all(|c| {
+                    c[1].as_str()
+                        .is_some_and(|t| t.len() <= 4096 && !t.contains(['\0', '\n', '\t']))
+                }),
+            "Invalid cells"
+        );
+        ensure!(
+            cells.iter().all(|c| refs.contains(string(&c[0]))),
+            "Take a fresh snapshot (STALE_REF)"
+        );
+        for (n, c) in cells.iter().enumerate() {
+            self.check()?;
+            // It waits for the cell to say this very text. A heading never does, and the app writes
+            // dates and numbers its own way. A write takes 150 ms.
+            let args = ["set-value", string(&c[0]), "--stdin", "--timeout-ms=800"];
+            let Err(e) = self.desktop(home, &args, string(&c[1])).await else {
+                continue;
+            };
+            if e.to_string().contains("moved the edit out of the cell") {
+                // A formula has a window of its own, and return is what it waits for.
+                let app = format!("--app={app}");
+                self.desktop(home, &["press", "return", &app], "").await?;
+                tokio::time::sleep(Duration::from_millis(150)).await;
+                continue;
+            }
+            bail!(
+                "{n} of {} cells were filled, the next one was not: {e}",
+                cells.len()
+            );
+        }
+        Ok(json!({"disposition":{"delivery":"delivered_unverified"}}))
     }
     /// Turns a box on or off by naming the state it should have. Once only: what a page shows can
     /// be older than what was done to it, and a second try would undo the first. None: it is no
@@ -886,10 +944,7 @@ impl Engine {
         self.check()?;
         let open = ["click", reference, "--timeout-ms=4000", "--headed"];
         if self.desktop(home, &open, "").await.is_err() {
-            // Further up or down the page than what is on screen.
-            self.desktop(home, &["scroll-to", reference, "--timeout-ms=3000"], "")
-                .await?;
-            tokio::time::sleep(Duration::from_millis(300)).await;
+            self.bring_into_view(home, reference, true).await;
             self.check()?;
             self.desktop(home, &open, "").await?;
         }
@@ -1541,7 +1596,8 @@ impl Engine {
             };
             let behind = win["focused"] != true;
             let chromium = system::chromium(&owner.1);
-            if browser(&owner.1)
+            let canvas = crate::validation::canvas(&owner.1);
+            if (browser(&owner.1) || canvas)
                 && let (Ok(pid), Some(wid)) = (
                     u32::try_from(owner.0),
                     id.strip_prefix("w-").and_then(|n| n.parse::<usize>().ok()),
@@ -1550,10 +1606,10 @@ impl Engine {
                 let _ = tokio::time::timeout(
                     Duration::from_millis(800),
                     tokio::task::spawn_blocking(move || {
-                        if chromium {
+                        if chromium || canvas {
                             system::ax_ask(pid);
                         }
-                        if behind {
+                        if behind && !canvas {
                             system::ax_wake(pid, wid);
                         }
                     }),
@@ -1565,15 +1621,9 @@ impl Engine {
             let mut shallow = false;
             loop {
                 // Web pages nest deeply (a Trello card title sits ~40 levels down).
-                let mut args = vec![
-                    "snapshot",
-                    &selector,
-                    if shallow {
-                        "--max-depth=30"
-                    } else {
-                        "--max-depth=60"
-                    },
-                ];
+                let deepest = w.crowd.unwrap_or(if shallow { 30 } else { 60 });
+                let deepest = format!("--max-depth={deepest}");
+                let mut args = vec!["snapshot", &selector, &deepest];
                 if menu {
                     args.push("--surface=menubar");
                 } else if popover {
@@ -1686,6 +1736,17 @@ impl Engine {
                 };
                 if menu {
                     prune_menu(&mut d["tree"], &owner.1);
+                } else if !popover && cfg!(target_os = "macos") {
+                    // The buttons of a Save panel come after all the files in the folder.
+                    let files = rows::crowd(&d["tree"]);
+                    if w.crowd.is_some() && files.is_none() {
+                        w.crowd = None;
+                        continue;
+                    }
+                    if w.crowd.is_none() && files.is_some() && d["truncated"] == true {
+                        w.crowd = files;
+                        continue;
+                    }
                 }
                 let cut = rows::cut(&d["tree"]);
                 drop_clutter(&mut d["tree"]);
@@ -1861,6 +1922,9 @@ impl Engine {
                     }
                 }
                 let mut read = json!({"ok":true,"batchVerify":true,"ownerInputRequired":owner_input,"contentMissing":thin,"readRetried":retried,"searched":d["note"].is_string(),"next":if let Some(n)=d["note"].as_str().filter(|_| !owner_input && !thin){n}else if owner_input{"Let the owner take control for private input. Do not capture or type credentials."}else if thin{"Check the exact window and refresh a scoped snapshot. Only use a fresh photo with approved screen sharing. Never guess a target."}else{"Use only refs from this snapshot."},"windowId":id,"snapshotId":if observe{V::Null}else{json!(sid)},"title":win["title"],"app":win["app"],"complete":!thin&&d["complete"]==true&&controls.len()<600,"identityUnproven":d["identity_unproven"]==true,"controls":controls});
+                if w.crowd.is_some() {
+                    read["filesLeftOut"] = json!(true);
+                }
                 if let Some((shown, of)) = cut {
                     read["rowsOnScreen"] = json!({"shown": shown, "of": of});
                 }
@@ -1921,17 +1985,10 @@ impl Engine {
                 match done {
                     Ok(data) => return Ok(data),
                     // Further up or down the page than what is on screen, something else is there.
-                    Err(error)
-                        if browser(&owner.1)
-                            && error.downcast_ref::<InputRefusal>().is_some_and(|e| {
-                                not_begun(&error) && string(&e.0["message"]).contains("occluded by")
-                            }) =>
-                    {
-                        let there = ["scroll-to", reference, "--timeout-ms=3000"];
-                        if self.desktop(&home, &there, "").await.is_err() {
+                    Err(error) if browser(&owner.1) && elsewhere(&error) => {
+                        if !Box::pin(self.bring_into_view(&home, reference, false)).await {
                             return Err(error);
                         }
-                        tokio::time::sleep(Duration::from_millis(300)).await;
                         self.check()?;
                         match self.desktop(&home, &args, "").await {
                             Ok(data) => return Ok(data),
@@ -1978,6 +2035,13 @@ impl Engine {
             Box::pin(self.borrow(&now, &id)).await?;
             args.push("--headed");
             let mut done = self.desktop(&home, &args, "").await;
+            if browser(&owner.1)
+                && done.as_ref().is_err_and(elsewhere)
+                && Box::pin(self.bring_into_view(&home, reference, true)).await
+            {
+                self.check()?;
+                done = self.desktop(&home, &args, "").await;
+            }
             // It has only just come to the front.
             if covered && done.as_ref().is_err_and(|e| untaken(&refusal(e))) {
                 tokio::time::sleep(Duration::from_millis(500)).await;
@@ -2386,6 +2450,9 @@ impl Engine {
                     done
                 };
                 done?
+            }
+            "setValue" if r["cells"].is_array() => {
+                Box::pin(self.fill(&home, &w.refs, &owner.1, &r["cells"])).await?
             }
             "setValue" => {
                 let text = r["text"].as_str().context("Invalid text")?;
@@ -3031,6 +3098,14 @@ fn private(n: &V) -> bool {
         })
         || private_label
 }
+/// What Numbers says about a cell, around the text that is in it.
+fn cell_text(name: &str) -> &str {
+    let mut s = name.strip_prefix("Is Editing").unwrap_or(name);
+    for kind in ["Formula result", "Row header cell", "Column header cell"] {
+        s = s.strip_suffix(kind).unwrap_or(s).trim_end_matches(", ");
+    }
+    s.trim_start_matches(", ")
+}
 /// Stands for what was too deep in a window to read.
 const DEEPER: &str = "deeper";
 fn flatten_filtered(
@@ -3072,6 +3147,10 @@ fn flatten_filtered(
         // A spreadsheet cell's grid address (B7): cells are otherwise unnamed twins.
         if n["native_id"]["kind"] == "grid_cell" {
             c["cell"] = json!(clip(&n["native_id"]["value"]));
+            match cell_text(string(&n["name"])) {
+                "" => drop(c.as_object_mut().and_then(|c| c.remove("name"))),
+                name => c["name"] = json!(excerpt(name, query)),
+            }
         }
         let rf = string(&n["ref_id"]);
         if !sid.is_empty()
@@ -3137,6 +3216,19 @@ mod tests {
             (out[0]["cell"].clone(), out[0]["ref"].clone()),
             (json!("B2"), json!("@snap:e2"))
         );
+    }
+    #[test]
+    fn a_cell_is_called_by_what_is_in_it() {
+        for (said, text) in [
+            ("Item, Column header cell, Row header cell", "Item"),
+            ("Is Editing, Column header cell", ""),
+            ("173, Formula result", "173"),
+            ("Tent, red, Row header cell", "Tent, red"),
+            ("Row header cell", ""),
+            ("120", "120"),
+        ] {
+            assert_eq!(cell_text(said), text);
+        }
     }
     #[test]
     fn clutter_is_left_out() {

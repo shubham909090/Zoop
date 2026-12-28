@@ -472,6 +472,15 @@ const char *zoop_focused_input(void) {
             snprintf(zoop_labels, sizeof zoop_labels, "password");
             return zoop_labels;
         }
+        // One selected cell of Numbers, Pages or Keynote takes what is typed, as a text box does.
+        if ([role isEqual:@"AXTable"]) {
+            pid_t pid = 0;
+            AXUIElementGetPid(elem, &pid);
+            NSString *bundle = [NSRunningApplication runningApplicationWithProcessIdentifier:pid].bundleIdentifier;
+            id cells = zoop_attr(elem,CFSTR("AXSelectedCells"));
+            BOOL one = [cells isKindOfClass:NSArray.class] && [cells count]==1;
+            return one && ([bundle hasPrefix:@"com.apple.iWork."] || [@[@"com.apple.Numbers",@"com.apple.Pages",@"com.apple.Keynote"] containsObject:bundle ?: @""]) ? zoop_labels : NULL;
+        }
         if (![@[@"AXTextField",@"AXTextArea",@"AXComboBox",@"AXIncrementor"] containsObject:role ?: @""]) return NULL;
         NSMutableArray *labels = [NSMutableArray new];
         for (NSString *name in @[(id)kAXTitleAttribute,(id)kAXPlaceholderValueAttribute,(id)kAXIdentifierAttribute,(id)kAXDescriptionAttribute]) {

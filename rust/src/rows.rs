@@ -127,6 +127,24 @@ pub fn cut(tree: &V) -> Option<(u64, u64)> {
     let mut found = None;
     look(tree, &mut found).then_some(found).flatten()
 }
+/// How deep the list of files is in the Save or Open panel in front of a window.
+pub fn crowd(tree: &V) -> Option<u64> {
+    fn list(n: &V, depth: u64) -> Option<u64> {
+        // The places at the side come first.
+        n["children"]
+            .as_array()?
+            .iter()
+            .rev()
+            .find_map(|c| match role(c).as_str() {
+                "browser" | "table" | "outline" | "list" => Some(depth + 1),
+                _ => list(c, depth + 1),
+            })
+    }
+    let sheet = tree["children"].as_array()?.iter().rev();
+    sheet
+        .filter(|c| role(c) == "sheet")
+        .find_map(|c| list(c, 1))
+}
 /// The first and smallest part with this text (in lower case) that has a ref.
 pub fn with_text<'a>(n: &'a V, text: &str, hidden: &dyn Fn(&V) -> bool) -> Option<&'a str> {
     fn look<'a>(

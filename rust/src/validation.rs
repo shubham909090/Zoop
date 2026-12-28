@@ -297,6 +297,10 @@ pub fn flow_steps(r: &V) -> Result<&Vec<V>> {
     }
     Ok(a)
 }
+/// They tell of what is on a sheet, a page or a slide only when they are asked to.
+pub fn canvas(app: &str) -> bool {
+    cfg!(target_os = "macos") && matches!(app, "Numbers" | "Pages" | "Keynote")
+}
 /// Its window is a web page with the browser's own buttons around it.
 pub fn browser(app: &str) -> bool {
     matches!(
