@@ -330,7 +330,10 @@ pub fn type_block(
             wait(60);
             // In a form the cursor is in the next box now, and there are no rows.
             if rows.len() > 1 && cursor() != Place::Page && !start.same() {
-                return (done, Some("this is a form and no sheet, so fill one box at a time"));
+                return (
+                    done,
+                    Some("this is a form and no sheet, so fill one box at a time"),
+                );
             }
         }
         if i + 1 == rows.len() {
@@ -338,7 +341,9 @@ pub fn type_block(
         }
         // Back to the first column, one row down. Return would send what is in a chat.
         let keys = match sheet {
-            true => std::iter::once("down").chain(row.iter().map(|_| "left")).collect(),
+            true => std::iter::once("down")
+                .chain(row.iter().map(|_| "left"))
+                .collect(),
             false => vec!["shift+return"],
         };
         for key in keys {

@@ -461,7 +461,8 @@ impl Engine {
                     .get_or_init(|| {
                         let (done, ready) = watch::channel(false);
                         tokio::spawn(async move {
-                            let _ = tokio::time::timeout(Duration::from_secs(300), cmd.status()).await;
+                            let _ =
+                                tokio::time::timeout(Duration::from_secs(300), cmd.status()).await;
                             done.send_replace(true);
                             // Nobody may be listening yet.
                             std::mem::forget(done);
@@ -2595,9 +2596,7 @@ impl Engine {
                         "The box with the cursor takes one line. Nothing typed. Type one line, or name the box."
                     );
                     ensure!(
-                        text.is_none()
-                            || labels.is_some()
-                            || sheet && place == system::Place::Page,
+                        text.is_none() || labels.is_some() || sheet && place == system::Place::Page,
                         "No text field has keyboard focus. Nothing typed. Click the field first (in Finder, select the item and press return to open its name box), then type."
                     );
                     ensure!(
@@ -2631,7 +2630,9 @@ impl Engine {
                         let own = |row: Vec<&str>| row.into_iter().map(str::to_owned).collect();
                         all.into_iter().map(own).collect()
                     });
-                    let parts = block.as_ref().map(|b| b.iter().map(Vec::len).sum::<usize>());
+                    let parts = block
+                        .as_ref()
+                        .map(|b| b.iter().map(Vec::len).sum::<usize>());
                     let (typed, why) = tokio::task::spawn_blocking(move || {
                         let _own = crate::tidy::Own::new();
                         if let Some(block) = block {
@@ -2680,7 +2681,8 @@ impl Engine {
                 self.check()?;
                 w.refs.clear();
                 // These only go on to another cell.
-                const STEPS: [&str; 7] = ["tab", "shift+tab", "return", "up", "down", "left", "right"];
+                const STEPS: [&str; 7] =
+                    ["tab", "shift+tab", "return", "up", "down", "left", "right"];
                 w.typed = (STEPS.contains(&key) && sheet).then_some(title);
                 if !cfg!(test) {
                     let k = key.to_owned();

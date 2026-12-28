@@ -25,6 +25,7 @@ export const LOCAL_HELP = `Zoop · use the apps on this computer
   zoop local press w-1 cmd+s              key or shortcut: return, escape, tab, ctrl+c...
   zoop local control select REF "Option"  dropdowns; also check, uncheck, expand
   zoop local right-click REF | double-click REF | scroll REF down
+  zoop local drag REF REF [before|after]  drag one thing onto, before or after another
   zoop local wait-for w-1 "Done" 60       wait until text appears
   zoop local photo                        picture of the screen (deleted by itself after some minutes)
   zoop local tidy                         last step: close what you opened   (--keep NAME leaves one open)

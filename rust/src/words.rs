@@ -263,7 +263,12 @@ fn words_side_by_side_are_one_row() {
     let lines: Vec<_> = rows(&sheet()).iter().map(|r| line(r)).collect();
     assert_eq!(
         lines,
-        ["Item | Price", "Tent | 120", "Lamp | 120", "New game Options"]
+        [
+            "Item | Price",
+            "Tent | 120",
+            "Lamp | 120",
+            "New game Options"
+        ]
     );
 }
 #[test]
@@ -298,7 +303,8 @@ fn what_the_list_has_is_left_out() {
 #[test]
 fn another_order_is_told() {
     let list = |all: &[&str]| -> V {
-        let item = |(i, t): (usize, &&str)| json!({"text":t,"words":[],"x":10,"y":20 * i,"w":40,"h":14});
+        let item =
+            |(i, t): (usize, &&str)| json!({"text":t,"words":[],"x":10,"y":20 * i,"w":40,"h":14});
         json!({"items":all.iter().enumerate().map(item).collect::<Vec<_>>()})
     };
     let old = list(&["Tasks", "One", "Two", "Three", "Done"]);

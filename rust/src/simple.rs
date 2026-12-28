@@ -76,10 +76,7 @@ pub fn tools(vision: bool) -> Vec<V> {
         (
             "open_app",
             "Open an app and show its window.",
-            schema(
-                json!({"name":text("App name, e.g. Notes")}),
-                &["name"],
-            ),
+            schema(json!({"name":text("App name, e.g. Notes")}), &["name"]),
         ),
         (
             "open_website",
@@ -288,7 +285,11 @@ impl Control {
     }
     fn called(&self) -> String {
         if let Some(place) = self.place {
-            let of = if matches!(place, "left" | "right") { " of" } else { "" };
+            let of = if matches!(place, "left" | "right") {
+                " of"
+            } else {
+                ""
+            };
             return format!("{place}{of} \"{}\"", short(&self.label, 60));
         }
         match self.number {
@@ -1167,8 +1168,7 @@ impl Simple {
         // Known to be too long, and nothing was done to it since.
         let first = find.is_empty() && page <= 1;
         let asked = std::mem::take(&mut self.pictures.asked);
-        let new =
-            asked || !self.pictures.last.contains_key(id) || self.pictures.often.contains(id);
+        let new = asked || !self.pictures.last.contains_key(id) || self.pictures.often.contains(id);
         let whole = async {
             if !find.is_empty() && self.long.as_deref() == Some(id) {
                 Err(anyhow::anyhow!("TREE_TOO_LARGE"))
@@ -1195,7 +1195,12 @@ impl Simple {
                 Err(e) => Err(e),
                 Ok(v) if first => {
                     // Another page or document in the same window.
-                    if self.pictures.last.get(id).is_some_and(|l| v["title"] != l.0) {
+                    if self
+                        .pictures
+                        .last
+                        .get(id)
+                        .is_some_and(|l| v["title"] != l.0)
+                    {
                         let picture = self.picture(id, false).await;
                         self.keep(id, Some(&v), picture);
                     }
@@ -1608,7 +1613,28 @@ impl Simple {
                 all[i]["name"] = json!(name);
             }
         }
+        // An option of a web page's dropdown has its text as its value, and no name.
+        let mut options = std::collections::HashSet::new();
+        for (i, c) in all.iter_mut().enumerate() {
+            let of_page = page_at.is_some_and(|p| i > p);
+            if of_page
+                && matches!(string(&c["role"]), "menuitem" | "option" | "listitem")
+                && c["ref"].is_string()
+                && string(&c["name"]).trim().is_empty()
+                && !string(&c["value"]).trim().is_empty()
+            {
+                c["name"] = std::mem::take(&mut c["value"]);
+                options.insert(string(&c["name"]).to_owned());
+            }
+        }
         let mut skip = tidy_rows(&mut all);
+        // The browser draws that open list itself: the same options once more, outside of the page.
+        let page_ends = page_at.map(|p| p + all[p]["inside"].as_u64().unwrap_or(0) as usize);
+        if let (Some(end), false) = (page_ends, options.is_empty()) {
+            skip.extend((end + 1..all.len()).filter(|i| {
+                all[*i]["role"] == "menuitem" && options.contains(string(&all[*i]["name"]))
+            }));
+        }
         for i in 0..all.len() {
             let role = string(&all[i]["role"]).to_owned();
             // A box for a number on a web page. In an app these are only two arrows.
@@ -2189,9 +2215,7 @@ impl Simple {
             return format!("{head}{cells}.");
         }
         if lines.is_empty() {
-            return format!(
-                "{head}\n{out}{NOTHING}"
-            );
+            return format!("{head}\n{out}{NOTHING}");
         }
         // Whole pages, so page 2 starts exactly where page 1 stopped.
         let mut pages: Vec<Vec<usize>> = vec![vec![]];
@@ -2617,18 +2641,28 @@ impl Simple {
             "drag" => {
                 let mut one = async |keys: &[&str]| {
                     let name = arg(args, keys);
-                    ensure!(!name.is_empty(), "Say what to drag (from) and where to drop it (to).");
+                    ensure!(
+                        !name.is_empty(),
+                        "Say what to drag (from) and where to drop it (to)."
+                    );
                     let ask = json!({"control":name,"window":args["window"]});
                     self.control(&ask, Kind::Any).await
                 };
                 let mut from = one(&["from", "control", "source"]).await?;
                 let mut to = one(&["to", "onto", "target"]).await?;
-                ensure!(from.window == to.window, "Both have to be in the same window.");
+                ensure!(
+                    from.window == to.window,
+                    "Both have to be in the same window."
+                );
                 let place = arg(args, &["place"]).to_lowercase();
                 let place = Some(place).filter(|p| matches!(p.as_str(), "before" | "after"));
                 // One of them only shows in the picture: then both are looked for there.
                 if from.spot.is_some() != to.spot.is_some() {
-                    let other = if from.spot.is_none() { &mut from } else { &mut to };
+                    let other = if from.spot.is_none() {
+                        &mut from
+                    } else {
+                        &mut to
+                    };
                     let name = other.label.clone();
                     let window = other.window.clone();
                     *other = self.words_named(&window, &name).await?.with_context(|| {
@@ -2803,10 +2837,7 @@ impl Simple {
                     ),
                     Err(e) if e.to_string().contains("NOT_FOUND") => {
                         if let Some(rows) = self.drawn(&id, &words).await {
-                            return Ok((
-                                format!("\"{words}\" is there. {DRAWN}\n{rows}"),
-                                None,
-                            ));
+                            return Ok((format!("\"{words}\" is there. {DRAWN}\n{rows}"), None));
                         }
                         let now = self.read(&id, "", 1).await?;
                         bail!(
@@ -3380,7 +3411,10 @@ impl Simple {
         };
         (!typed.is_empty() && !has).then(|| match value.as_str() {
             "" => " But the box is empty now, so the text did not stay in it.".to_owned(),
-            value => format!(" But the box has other text now: \"{}\".", short(value, 200)),
+            value => format!(
+                " But the box has other text now: \"{}\".",
+                short(value, 200)
+            ),
         })
     }
     async fn type_text(&mut self, args: &V) -> Result<String> {
@@ -3490,7 +3524,9 @@ impl Simple {
                         && is_field(&c.role) =>
                 {
                     let sheet = whole.contains('\t');
-                    return self.type_block(&c.window.clone(), Some(&c), &whole, sheet).await;
+                    return self
+                        .type_block(&c.window.clone(), Some(&c), &whole, sheet)
+                        .await;
                 }
                 Err(_) if !is_field(&c.role) => bail!(
                     "{} is a {}, not a text box, so nothing was typed. Click it first if it opens one.",
@@ -4116,6 +4152,27 @@ mod tests {
         assert!(text.contains("\nbutton \"Back\"\n"), "{text}");
     }
     #[tokio::test]
+    async fn an_open_dropdown_of_a_page_has_each_option_once() {
+        let (mut s, _, wins, log) = scene(json!([
+            {"role":"textfield","name":"Address","value":"shop.example","ref":"@a:1"},
+            {"role":"webarea","name":"Shop","ref":"@a:2","inside":4},
+            {"role":"combobox","name":"City","value":"Choose…","ref":"@a:3","inside":3,"states":["expanded"]},
+            {"role":"menuitem","value":"Choose…","ref":"@a:4","states":["selected"]},
+            {"role":"menuitem","value":"Berlin","ref":"@a:5"},
+            {"role":"menuitem","value":"Oslo","ref":"@a:6"},
+            {"role":"menuitem","name":"Choose…","ref":"@a:7"},
+            {"role":"menuitem","name":"Berlin","ref":"@a:8"},
+            {"role":"menuitem","name":"Oslo","ref":"@a:9"},
+            {"role":"button","name":"Back","ref":"@a:10"}]));
+        wins.lock().unwrap()[0]["app"] = json!("Google Chrome");
+        let (text, ..) = s.call("read_window", &json!({})).await;
+        assert!(text.contains("\nmenu item \"Berlin\"\n"), "{text}");
+        assert!(text.contains("by name too: \"Back\"."), "{text}");
+        s.call("click", &json!({"control":"Berlin"})).await;
+        let did = log.lock().unwrap().clone();
+        assert_eq!(did[0]["ref"], "@a:5", "{did:?}");
+    }
+    #[tokio::test]
     async fn text_never_goes_to_a_box_picked_from_a_search() {
         let (mut s, _, _, log) = scene(json!([
             {"role":"textfield","name":"Name","ref":"@a:1","states":["focused"]},
@@ -4563,7 +4620,11 @@ mod tests {
             ("1200", "1.200", ""),
             ("one\ntwo", "one\ntwo", ""),
             ("Paris", "", " But the box is empty now"),
-            ("Paris", "Parma", " But the box has other text now: \"Parma\"."),
+            (
+                "Paris",
+                "Parma",
+                " But the box has other text now: \"Parma\".",
+            ),
         ] {
             view.lock().unwrap()[0]["value"] = json!(value);
             let ask = json!({"control":"City","text":text});
@@ -4597,18 +4658,34 @@ mod tests {
         let (text, _, _) = s.call("read_window", &json!({})).await;
         assert_eq!(
             text,
-            format!("Window w-1: T (Notes)\nbutton \"Undo\"\ntext: Sheet\n{DRAWN}\nItem | Price\nTent | 120\nLamp | 120")
+            format!(
+                "Window w-1: T (Notes)\nbutton \"Undo\"\ntext: Sheet\n{DRAWN}\nItem | Price\nTent | 120\nLamp | 120"
+            )
         );
         let last = || log.lock().unwrap().last().cloned().unwrap_or_default();
         // The name on a control always means the control.
         s.call("click", &json!({"control":"Undo"})).await;
         assert_eq!(last()["ref"], "@s:e1");
-        let (text, _, _) = s.call("click", &json!({"control":"Tent","button":"double"})).await;
+        let (text, _, _) = s
+            .call("click", &json!({"control":"Tent","button":"double"}))
+            .await;
         assert!(text.starts_with("Double-clicked \"Tent\"."), "{text}");
         let sent = last();
         assert_eq!(
-            (&sent["op"], &sent["text"], &sent["x"], &sent["y"], &sent["gesture"]),
-            (&json!("point"), &json!("Tent"), &json!(26), &json!(127), &json!("double"))
+            (
+                &sent["op"],
+                &sent["text"],
+                &sent["x"],
+                &sent["y"],
+                &sent["gesture"]
+            ),
+            (
+                &json!("point"),
+                &json!("Tent"),
+                &json!(26),
+                &json!(127),
+                &json!("double")
+            )
         );
         // Two of a kind are never guessed between.
         let sent = log.lock().unwrap().len();
@@ -4620,10 +4697,17 @@ mod tests {
         assert_eq!(log.lock().unwrap().len(), sent);
         let (text, _, _) = s.call("click", &json!({"control":"right of 120 #2"})).await;
         assert!(text.starts_with("Clicked right of \"120\"."), "{text}");
-        assert_eq!((&last()["y"], &last()["place"]), (&json!(147), &json!("right")));
+        assert_eq!(
+            (&last()["y"], &last()["place"]),
+            (&json!(147), &json!("right"))
+        );
         s.call("click", &json!({"control":"120 #2"})).await;
-        assert_eq!((&last()["text"], &last()["y"]), (&json!("120"), &json!(147)));
-        s.call("drag", &json!({"from":"Tent","to":"Lamp","place":"after"})).await;
+        assert_eq!(
+            (&last()["text"], &last()["y"]),
+            (&json!("120"), &json!(147))
+        );
+        s.call("drag", &json!({"from":"Tent","to":"Lamp","place":"after"}))
+            .await;
         assert_eq!(
             last()["to"],
             json!({"text":"Lamp","x":26,"y":147,"place":"after"})
@@ -4631,9 +4715,15 @@ mod tests {
         // It says when only the picture changed.
         wins.lock().unwrap()[0]["picture"][2]["text"] = json!("Boat");
         let (text, _, _) = s.call("click", &json!({"control":"Undo"})).await;
-        assert!(text.contains("Boat | 120") && !text.contains(SAME), "{text}");
+        assert!(
+            text.contains("Boat | 120") && !text.contains(SAME),
+            "{text}"
+        );
         let (text, _, _) = s.call("read_window", &json!({"find":"boat"})).await;
-        assert!(text.contains("What has \"boat\"") && text.contains("Boat | 120"), "{text}");
+        assert!(
+            text.contains("What has \"boat\"") && text.contains("Boat | 120"),
+            "{text}"
+        );
         // Nothing is typed into words.
         let (text, _, failed) = s
             .call("type_text", &json!({"control":"Lamp","text":"x"}))

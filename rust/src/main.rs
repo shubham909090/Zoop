@@ -335,8 +335,10 @@ impl Session {
             "terminal" => "terminal",
             "shell" => "terminalSession",
             "files" => "files",
-            "click" | "control" | "setValue" | "press" | "rightClick" | "drag" | "point" | "scroll" | "window"
-            | "launch" | "tidy" | "surface" | "flow" | "batch" | "web" => "interact",
+            "click" | "control" | "setValue" | "press" | "rightClick" | "drag" | "point"
+            | "scroll" | "window" | "launch" | "tidy" | "surface" | "flow" | "batch" | "web" => {
+                "interact"
+            }
             _ => bail!("Unsupported or unapproved tool"),
         };
         if key == "files" && self.grants[key] != true {

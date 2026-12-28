@@ -33,6 +33,7 @@ A read prints lines like `@s1:e5 textfield "Address" = "trello.com" focused`: re
 - Dropdowns: `zoop local control select REF "French"`. Checkboxes: `control check REF` or `uncheck`.
 - No ref for a field, or it refuses `set-value`: click it, then `zoop local type w-1 "text"`.
 - Files and folders open with `zoop local double-click REF`. A row far down a list: `zoop local scroll REF to "Invoice 90"`, with the ref of the list.
+- Drag with `zoop local drag REF REF`, both from the same read. Add `before` or `after` to reorder a list.
 - The person wants to look at it: `zoop local launch --show "Notes"`. Without `--show` it opens behind their window.
 - `USER_BUSY` means the person is typing. Nothing was done. Do another step first, or try again.
 - Search boxes, dates and Excel cells need `press w-1 return` after `set-value`.

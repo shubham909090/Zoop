@@ -241,7 +241,10 @@ pub fn words(id: u32, pid: u32) -> Result<V> {
         .context("This window cannot be seen.")?;
     let mut picture = window.capture_image()?;
     let (wide, high) = (frame.right - frame.left, frame.bottom - frame.top);
-    ensure!(wide > 1 && high > 1 && picture.width() > 1, "An empty window");
+    ensure!(
+        wide > 1 && high > 1 && picture.width() > 1,
+        "An empty window"
+    );
     // The reader was made for photos of paper: small letters are read better twice as large.
     let most = OcrEngine::MaxImageDimension()?;
     if picture.width().max(picture.height()) * 2 <= most.min(5000) {
@@ -285,8 +288,10 @@ pub fn words(id: u32, pid: u32) -> Result<V> {
                 .map(|(t, b)| json!([t, b[0] as i64, b[2] as i64]))
                 .collect();
             let text: Vec<&str> = all.iter().map(|w| w.0.as_str()).collect();
-            items.push(json!({"text":text.join(" "),"words":words,"x":x as i64,"y":y as i64,
-                "w":(right - x) as i64,"h":(low - y) as i64}));
+            items.push(
+                json!({"text":text.join(" "),"words":words,"x":x as i64,"y":y as i64,
+                "w":(right - x) as i64,"h":(low - y) as i64}),
+            );
         };
         for word in line.Words()? {
             let b = word.BoundingRect()?;
@@ -300,7 +305,9 @@ pub fn words(id: u32, pid: u32) -> Result<V> {
         }
         end(&mut part);
     }
-    Ok(json!({"ok":true,"data":{"x":frame.left,"y":frame.top,"width":wide,"height":high,"items":items}}))
+    Ok(
+        json!({"ok":true,"data":{"x":frame.left,"y":frame.top,"width":wide,"height":high,"items":items}}),
+    )
 }
 
 /// One key of many for the window that was just proven to have the keyboard.

@@ -86,6 +86,24 @@ export function navigation(r: Record<string, unknown>): Navigation {
       if (r.gesture !== undefined && r.gesture !== 'double' && r.gesture !== 'right') throw Error('Gesture is double or right.');
       return { op: 'point', windowId: field('windowId'), ...spot(r), ...(r.gesture ? { gesture: r.gesture } : {}), ...(r.to === undefined ? {} : { to: spot(r.to) }) };
     }
+    case 'surface': {
+      const surface = field('surface');
+      if (!surfaces.includes(surface)) throw new Error('Unsupported system surface.');
+      return { op: 'surface', surface };
+    }
+    case 'control': {
+      const action = field('action') as ControlAction;
+      if (!controlActions.includes(action)) throw Error('Unknown native control action.');
+      const ref = field('ref');
+      if (action === 'select') {
+        const option = field('option');
+        if (!option.trim() || option.startsWith('-')) throw Error('Choose a plain option label.');
+        return {op:'control', ref, action, option};
+      }
+      if (r.option !== undefined) throw Error('Only select takes an option.');
+      return {op:'control', ref, action};
+    }
+    case 'rightClick': return { op: 'rightClick', ref: field('ref') };
     case 'drag': {
       const ref = field('ref'), to = field('to');
       // Both as they were in one and the same read.
