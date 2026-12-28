@@ -412,7 +412,8 @@ impl Engine {
         }
         Ok(())
     }
-    /// After the steps in a window: the new tabs in it came from them.
+    /// After the steps in a window: the new tabs in it came from them. Never during the next step:
+    /// what that one opens is not there yet, and nobody would look for it any more.
     pub async fn tabs_after(&self) {
         while self.last.lock().unwrap().elapsed() < Duration::from_millis(300) {
             tokio::time::sleep(Duration::from_millis(50)).await;
@@ -423,12 +424,16 @@ impl Engine {
             new.map(|(id, _)| id.clone()).collect()
         };
         for id in &all {
-            let _ = self.look_at_tabs(id, false).await;
+            let _turn = self.exclusive().await;
+            if TABS.lock().unwrap().get(id).is_some_and(|t| t.step) {
+                let _ = self.look_at_tabs(id, false).await;
+            }
         }
         // Once more for what comes late, when no other step looks before that.
         tokio::time::sleep(LATE - Duration::from_secs(1)).await;
         for id in &all {
             let due = |t: &Tabs| t.browser && !t.step && t.late.is_some();
+            let _turn = self.exclusive().await;
             if TABS.lock().unwrap().get(id).is_some_and(due) {
                 let _ = self.look_at_tabs(id, false).await;
             }

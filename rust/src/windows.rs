@@ -201,8 +201,10 @@ pub fn type_text(text: &str) -> bool {
 }
 
 /// Sends one shortcut to the app in front, as a hand does it: ctrl is down for a moment before the
-/// letter comes. `front` is the window it is for. New apps read their keys in a thread of its own, and took "ctrl+s" for an "s"
-/// when both came at once. None for what takes the front away or ends the session.
+/// letter comes. `front` is the window it is for. A window that has just come to the front hands
+/// the keyboard on to a part of it. When ctrl arrives before that and the letter after it, it is
+/// a letter that is typed. So the keyboard has to stay in one place from before ctrl to the
+/// letter. None for what takes the front away or ends the session.
 pub fn real_key(front: usize, combo: &str) -> Option<bool> {
     use ::windows::Win32::UI::{
         Input::KeyboardAndMouse::{
@@ -210,7 +212,7 @@ pub fn real_key(front: usize, combo: &str) -> Option<bool> {
             KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, MapVirtualKeyW, SendInput,
             VIRTUAL_KEY, VkKeyScanW,
         },
-        WindowsAndMessaging::GetForegroundWindow,
+        WindowsAndMessaging::{GUITHREADINFO, GetForegroundWindow, GetGUIThreadInfo},
     };
     let (held, code) = keys_of(combo, |c| {
         u16::try_from(unsafe { VkKeyScanW(c) }).ok() // -1 when no key makes it
@@ -239,26 +241,48 @@ pub fn real_key(front: usize, combo: &str) -> Option<bool> {
         };
         unsafe { SendInput(&[input], std::mem::size_of::<INPUT>() as i32) == 1 }
     };
-    let moment = || std::thread::sleep(std::time::Duration::from_millis(30));
-    let mut done = true;
-    for code in &held {
-        done &= send(*code, false);
-    }
-    if !held.is_empty() {
-        moment();
-    }
-    // Without ctrl it would be a letter, and in another app it would be a wrong one.
+    let pause = |ms| std::thread::sleep(std::time::Duration::from_millis(ms));
+    let focus = || {
+        let mut i = GUITHREADINFO {
+            cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+            ..Default::default()
+        };
+        let _ = unsafe { GetGUIThreadInfo(0, &mut i) };
+        i.hwndFocus.0 as usize
+    };
+    let in_front = || unsafe { GetForegroundWindow() }.0 as usize == front;
     let down = |code: &u16| unsafe { GetAsyncKeyState((*code).into()) } < 0;
-    done = done && held.iter().all(down) && unsafe { GetForegroundWindow() }.0 as usize == front;
-    if done {
-        done = send(code, false);
-        moment();
-        send(code, true);
+    for _ in 0..4 {
+        let (mut place, mut same) = (focus(), 0);
+        for _ in 0..50 {
+            pause(20);
+            let now = focus();
+            same = if now == place { same + 1 } else { 0 };
+            place = now;
+            if same == 4 {
+                break;
+            }
+        }
+        let mut ready = held.iter().all(|code| send(*code, false));
+        if !held.is_empty() {
+            pause(40);
+        }
+        // Without ctrl it would be a letter, and in another app it would be a wrong one.
+        ready = ready && held.iter().all(down) && in_front();
+        let there = focus() == place;
+        let done = ready && there && send(code, false);
+        if done {
+            pause(30);
+            send(code, true);
+        }
+        for code in held.iter().rev() {
+            send(*code, true);
+        }
+        if done || !ready {
+            return Some(done);
+        }
     }
-    for code in held.iter().rev() {
-        send(*code, true);
-    }
-    Some(done)
+    Some(false)
 }
 /// The keys of a shortcut: what is held, and what is pressed. `layout` finds the key of a
 /// character, and 0x100 in its answer means with shift.
