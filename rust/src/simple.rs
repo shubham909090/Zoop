@@ -35,6 +35,8 @@ const FOLDER: &str =
 /// The window in which Numbers, Pages and Keynote ask what a new document starts from.
 const TEMPLATES: &str = "For a blank document press return. For another template click its name, or the item of its group to see more of them.\n";
 const TEMPLATE: &str = "template";
+/// Turning a picture and exporting it is a common task, and Preview changes the original too.
+const KEEPS: &str = "Preview saves every change into this file by itself. If the original has to stay as it is, click File > Duplicate first and work in the copy.\n";
 /// A table of Numbers, Pages or Keynote.
 const SHEET: &str = "To fill cells use type_text with control \"A1\". It takes a whole table at once: a tab between columns, a new line for each row, =SUM(B2:B4) for a formula.\n";
 /// A web page's box for a number. It takes keys, and a direct write empties it.
@@ -647,10 +649,13 @@ fn number_name(name: &str) -> bool {
     name.strip_prefix('#')
         .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
-/// The same words with or without quotes and "in row".
+/// The same words with or without quotes, "in row" and the colon after a label.
 fn loose(s: &str) -> String {
     let s = format!(" {} ", plain(&s.replace(['"', '“', '”', '(', ')'], " ")));
-    s.replace(" in row ", " ").trim().to_owned()
+    s.replace(" in row ", " ")
+        .replace(": ", " ")
+        .trim()
+        .to_owned()
 }
 /// "https://www.example.com:443/a?b" is on example.com.
 fn host_of(address: &str) -> String {
@@ -1563,6 +1568,9 @@ impl Simple {
         if v["filesLeftOut"] == true {
             out += "This folder has too many files to list them here.\n";
         }
+        if MAC && self.app == "Preview" && !panel && find.is_empty() {
+            out += KEEPS;
+        }
         let canvas = crate::validation::canvas(&self.app) && !panel;
         if canvas && title == self.app {
             out += TEMPLATES;
@@ -1648,6 +1656,8 @@ impl Simple {
                 options.insert(string(&c["name"]).to_owned());
             }
         }
+        labels(&mut all);
+        one_cursor(&mut all);
         let mut skip = tidy_rows(&mut all);
         // The browser draws that open list itself: the same options once more, outside of the page.
         let page_ends = page_at.map(|p| p + all[p]["inside"].as_u64().unwrap_or(0) as usize);
@@ -2389,8 +2399,8 @@ impl Simple {
                 now = self.read(&next, "", 1).await;
             }
             // An app can put a window there for a moment only, before its real one.
-            for _ in 0..4 {
-                if now.is_ok() || new.is_none() {
+            for _ in 0..if begun { 8 } else { 4 } {
+                if now.is_ok() || new.is_none() && !begun {
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(500)).await;
@@ -2461,6 +2471,10 @@ impl Simple {
                 .unwrap_or_default();
             let now = self.read(&window, &find, page.max(1)).await?;
             let mut again = self.named(&window, &name, kind);
+            ensure!(
+                again.len() > 1,
+                "{CHANGED} Look at it as it is now, then try again:\n{now}"
+            );
             again.sort_by_key(|c| !c.shown);
             let which: Vec<String> = again.iter().take(8).map(Control::called).collect();
             bail!(
@@ -2618,6 +2632,14 @@ impl Simple {
             // A 7 on a button, or the control with the number 7: only one of them can be meant.
             if said.parse::<u64>().is_ok() {
                 all.extend(pick(&format!("#{said}")));
+            }
+            // The row by one whole part of it: `Day in row "Start Date"`.
+            if all.is_empty()
+                && let Some((name, row)) = raw.rsplit_once(" in row ")
+            {
+                let (name, row) = (loose(name), loose(row));
+                let in_it = |c: &&Control| c.row.split('·').any(|part| loose(part) == row);
+                all = pick(&name).into_iter().filter(in_it).collect();
             }
         }
         // "Search" is often a text box and the button next to it: typing means the box.
@@ -4054,6 +4076,51 @@ fn in_picture(seen: &V, window: &str, name: &str) -> Result<Option<Control>> {
         }
     }))
 }
+/// "Format:" and the dropdown right after it: on a Mac the text is often its only name.
+fn labels(all: &mut [V]) {
+    for i in 1..all.len() {
+        let (before, on) = all.split_at_mut(i);
+        let (text, c) = (&before[i - 1], &mut on[0]);
+        let empty = |k: &str| string(&c[k]).trim().is_empty();
+        let label = [&text["value"], &text["name"]].map(|t| string(t).trim());
+        let label = label.into_iter().find(|t| !t.is_empty());
+        if let Some(label) = label.filter(|t| t.ends_with(':') && t.chars().count() < 40)
+            && text["role"] == "statictext"
+            && text["depth"] == c["depth"]
+            && c["ref"].is_string()
+            && c["cell"].is_null()
+            && empty("name")
+            && empty("description")
+            && (is_field(string(&c["role"])) || kind_of(string(&c["role"])) == "dropdown")
+        {
+            c["name"] = json!(label);
+        }
+    }
+}
+/// There is one cursor. An app that says so of all its boxes, like Pages, says nothing.
+fn one_cursor(all: &mut [V]) {
+    let on = |c: &V| {
+        let states = c["states"].as_array();
+        c["ref"].is_string()
+            && is_field(string(&c["role"]))
+            && states.is_some_and(|a| a.iter().any(|s| s == "focused"))
+    };
+    let (mut boxes, mut end) = (0, 0);
+    for (i, c) in all.iter().enumerate() {
+        // The text box in a dropdown has it together with that.
+        if i >= end && on(c) {
+            boxes += 1;
+            end = i + 1 + c["inside"].as_u64().unwrap_or(0) as usize;
+        }
+    }
+    if boxes > 1 {
+        for c in all.iter_mut().filter(|c| on(c)) {
+            if let Some(states) = c["states"].as_array_mut() {
+                states.retain(|s| s != "focused");
+            }
+        }
+    }
+}
 /// The templates a new document can start from. Each says that it is switched off, and has its look
 /// in its name: "Basic White, Black text on white backgrounds". A double click takes it.
 fn templates(all: &mut [V]) {
@@ -4582,6 +4649,25 @@ mod tests {
         s.call("type_text", &json!({"control":"Search","text":"a"}))
             .await;
         assert_eq!(refs(), ["@a:2", "@a:2", "@a:2", "@a:3"]);
+    }
+    #[tokio::test]
+    async fn a_row_goes_by_one_whole_part_of_it() {
+        let (mut s, _, _, log) = scene(json!([
+            {"role":"textfield","name":"Day:","ref":"@a:1","row":"Start Date · Month: · Year:"},
+            {"role":"textfield","name":"Day:","ref":"@a:2","row":"End Date · Month: · Year:"},
+            {"role":"textfield","name":"Year:","ref":"@a:3","row":"Start Date · Day:"}]));
+        s.call("read_window", &json!({})).await;
+        let call = json!({"control":"Day in row Start Date","text":"12"});
+        let (text, _, failed) = s.call("type_text", &call).await;
+        assert!(!failed, "{text}");
+        assert_eq!(log.lock().unwrap().last().unwrap()["ref"], "@a:1");
+        let sent = log.lock().unwrap().len();
+        // Both have a month in their row, and none is only called "Start".
+        for row in ["Month", "Start", "Day"] {
+            let call = json!({"control":format!("Day in row \"{row}\""),"text":"12"});
+            assert!(s.call("type_text", &call).await.2, "{row}");
+        }
+        assert_eq!(log.lock().unwrap().len(), sent);
     }
     #[tokio::test]
     async fn numbers_in_names_and_rows_stay_names() {
@@ -5166,6 +5252,35 @@ mod tests {
             assert!(failed && text.contains("clean_up"), "{text}");
             assert!(log.lock().unwrap().is_empty());
         }
+    }
+    #[tokio::test]
+    async fn a_box_goes_by_the_text_before_it_and_many_cursors_are_none() {
+        let (mut s, view, _, log) = scene(json!([
+            {"role":"statictext","value":"Format:","depth":2},
+            {"role":"popupbutton","value":"PNG","ref":"@a:1","depth":2},
+            {"role":"statictext","value":"Pages","depth":2},
+            {"role":"textfield","value":"3","ref":"@a:2","depth":2}]));
+        let (text, ..) = s.call("read_window", &json!({})).await;
+        assert!(text.contains("dropdown \"Format:\" = \"PNG\""), "{text}");
+        assert!(!text.contains("text box \"Pages"), "{text}");
+        s.call(
+            "select_option",
+            &json!({"control":"Format","option":"JPEG"}),
+        )
+        .await;
+        assert_eq!(log.lock().unwrap().last().unwrap()["ref"], "@a:1");
+        // Pages says so of its header and of its body. Then nobody knows where text would go.
+        let on = |name: &str, r: &str| json!({"role":"textfield","name":name,"ref":r,"states":["focused"]});
+        *view.lock().unwrap() = vec![on("Left Header", "@b:1"), on("Body", "@b:2")];
+        let (text, ..) = s.call("read_window", &json!({})).await;
+        assert!(!text.contains("focused"), "{text}");
+        let sent = log.lock().unwrap().len();
+        let (text, _, failed) = s.call("type_text", &json!({"text":"one\ntwo"})).await;
+        assert!(
+            failed && text.contains("\"Left Header\" or \"Body\""),
+            "{text}"
+        );
+        assert_eq!(log.lock().unwrap().len(), sent);
     }
     #[tokio::test]
     async fn templates_go_by_their_short_name() {

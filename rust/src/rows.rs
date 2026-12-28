@@ -412,13 +412,15 @@ pub fn label(tree: &V, controls: &mut [V], hidden: &dyn Fn(&V) -> bool) -> HashM
 }
 
 /// Each twin sits in a part of the window of its own: a table row, a card, a list item. The
-/// smallest one with text in it is the row, and nothing outside it is ever said.
+/// smallest one with text in it is the row, and nothing outside it is ever said. Only where two of
+/// these say the same, the heading over it comes first: the day of "Start Date" or of "End Date".
 fn by_part(all: &[Node], members: &[usize], name: &str) -> Vec<Vec<String>> {
-    let row = |k: usize| -> Vec<(bool, String)> {
-        let m = members[k];
+    // The parts around a twin with no other twin in them, the smallest first.
+    let around = |k: usize| -> Vec<std::ops::Range<usize>> {
+        let mut found = vec![];
         let before = k.checked_sub(1).map(|k| members[k]);
         let next = members.get(k + 1);
-        let mut at = m;
+        let mut at = members[k];
         while all[at].parent != at {
             at = all[at].parent;
             let end = all[at].end;
@@ -429,7 +431,14 @@ fn by_part(all: &[Node], members: &[usize], name: &str) -> Vec<Vec<String>> {
             {
                 break;
             }
-            let texts: Vec<(bool, String)> = (at..end)
+            found.push(at..end);
+        }
+        found
+    };
+    let row = |k: usize| -> Vec<(bool, String)> {
+        let m = members[k];
+        for part in around(k) {
+            let texts: Vec<(bool, String)> = part
                 .filter(|i| !(m..all[m].end).contains(i) && !sums_up(all, *i))
                 .filter_map(|i| Some((role(all[i].node).contains("button"), words(all[i].node)?)))
                 .filter(|(_, t)| t.to_lowercase() != name)
@@ -443,7 +452,32 @@ fn by_part(all: &[Node], members: &[usize], name: &str) -> Vec<Vec<String>> {
         }
         vec![]
     };
-    let rows: Vec<Vec<(bool, String)>> = (0..members.len()).map(row).collect();
+    let heading = |k: usize| -> Option<String> {
+        around(k).into_iter().find_map(|part| {
+            let mut above = (part.start..members[k]).rev();
+            above.find_map(|i| {
+                (role(all[i].node) == "heading")
+                    .then(|| words(all[i].node))
+                    .flatten()
+            })
+        })
+    };
+    let mut rows: Vec<Vec<(bool, String)>> = (0..members.len()).map(row).collect();
+    let same: Vec<bool> = rows
+        .iter()
+        .map(|r| !r.is_empty() && rows.iter().filter(|o| *o == r).count() > 1)
+        .collect();
+    if same.contains(&true) {
+        let over: Vec<_> = (0..members.len()).map(heading).collect();
+        for k in (0..members.len()).filter(|k| same[*k]) {
+            if let Some(text) = &over[k]
+                && over.iter().filter(|o| *o == &over[k]).count() == 1
+                && rows[k].iter().all(|(_, t)| t != text)
+            {
+                rows[k].insert(0, (false, text.clone()));
+            }
+        }
+    }
     // Buttons that every one has next to it, like Edit and Done, tell nothing.
     let every = |t: &(bool, String)| t.0 && rows.iter().all(|r| r.contains(t));
     let own = |row: &Vec<(bool, String)>| {
@@ -680,6 +714,37 @@ mod tests {
         // A flat list does not say which text belongs to which button.
         let flat = vec![t("Tasks"), b("Delete", 1), t("Alice"), b("Delete", 2)];
         assert_eq!(rows(&within("webarea", flat)), [V::Null, V::Null]);
+    }
+    #[test]
+    fn the_heading_tells_equal_rows_apart() {
+        let date = |name: &str, id: u32| {
+            let day = json!({"role":"textfield","name":"Day","ref_id":format!("@s:e{id}")});
+            let line = within("group", vec![day, t("Month"), t("Year")]);
+            within("group", vec![n("heading", name), line])
+        };
+        let form = |a: &str, b: &str| within("webarea", vec![date(a, 1), date(b, 2)]);
+        let said = |form: V| {
+            let mut out = vec![1, 2]
+                .into_iter()
+                .map(|i| json!({"role":"textfield","name":"Day","ref":format!("@s:e{i}")}))
+                .collect::<Vec<_>>();
+            label(&form, &mut out, &|_| false);
+            out.into_iter()
+                .map(|c| c["row"].clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            said(form("Start", "End")),
+            ["Start · Month · Year", "End · Month · Year"]
+        );
+        // Two of the same tell nothing.
+        assert_eq!(said(form("Date", "Date")), ["Month · Year", "Month · Year"]);
+        // A heading over both is of neither.
+        let both = within(
+            "webarea",
+            vec![n("heading", "Dates"), date("", 1), date("", 2)],
+        );
+        assert_eq!(said(both), ["Month · Year", "Month · Year"]);
     }
     #[test]
     fn private_text_never_names_a_row() {
