@@ -37,6 +37,7 @@ mod validation;
 mod web;
 #[cfg(windows)]
 mod windows;
+mod words;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 fn now() -> u64 {
@@ -330,11 +331,11 @@ impl Session {
             "Access paused or ended. Nothing was sent."
         );
         let key = match op {
-            "visual" | "status" | "windows" | "snapshot" => "view",
+            "visual" | "status" | "windows" | "snapshot" | "look" => "view",
             "terminal" => "terminal",
             "shell" => "terminalSession",
             "files" => "files",
-            "click" | "control" | "setValue" | "press" | "rightClick" | "scroll" | "window"
+            "click" | "control" | "setValue" | "press" | "rightClick" | "drag" | "point" | "scroll" | "window"
             | "launch" | "tidy" | "surface" | "flow" | "batch" | "web" => "interact",
             _ => bail!("Unsupported or unapproved tool"),
         };
@@ -896,6 +897,9 @@ fn activity_label(r: &V) -> &'static str {
         "launch" => "Opening app",
         "tidy" => "Closing what it opened",
         "scroll" => "Scrolling",
+        "drag" => "Dragging",
+        "look" => "Reading windows",
+        "point" => "Clicking",
         _ => "Using apps",
     }
 }
@@ -987,6 +991,10 @@ async fn step(app: &App, ch: &str, a: &V) -> Result<V> {
             );
         }
         c.s.authorize(role, op)?;
+        ensure!(
+            role == Role::Local || !matches!(op, "look" | "point"),
+            "Words in a picture are read only on this computer. Use a screenshot."
+        );
         let remote = if role == Role::Helper && !copying {
             let turn = c.s.turn.clone();
             Some(c.ask(app, "helper:request", json!({"request":r,"turn":turn}))?)
@@ -1023,7 +1031,8 @@ async fn step(app: &App, ch: &str, a: &V) -> Result<V> {
     // Status, the browser lanes and approved shell work need no desktop control.
     if remote.is_none() && !matches!(op, "web" | "status" | "terminal" | "shell" | "files") {
         let local = state.lock().unwrap().s.role == Role::Local;
-        let missing = missing_permissions(op == "visual", true);
+        // Reading a picture is a help. It never makes the computer ask for anything.
+        let missing = missing_permissions(matches!(op, "visual" | "look" | "point"), op != "look");
         if !missing.is_empty() {
             let mut c = state.lock().unwrap();
             if let Some(id) = activity {

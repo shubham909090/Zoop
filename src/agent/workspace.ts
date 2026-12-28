@@ -447,7 +447,7 @@ export class AgentWorkspace {
           if (error instanceof SessionChanged || error instanceof TeamBusy || error instanceof WorkspaceError) throw error;
           const failure = failureOf(error);
           const code = String(failure.error.code);
-          if (!['click', 'rightClick', 'scroll', 'setValue'].includes(String(raw.op)) ||
+          if (!['click', 'rightClick', 'drag', 'scroll', 'setValue'].includes(String(raw.op)) ||
               !['STALE_REF', 'UNKNOWN_REF', 'AMBIGUOUS_TARGET'].includes(code)) throw error;
           const sid = typeof raw.ref === 'string' && REF_SNAPSHOT.exec(raw.ref)?.[1];
           const windowId = sid && this.snapshotWindows.get(sid);

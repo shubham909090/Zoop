@@ -1,5 +1,7 @@
 import Cocoa
 import ApplicationServices
+import ScreenCaptureKit
+import Vision
 
 // Quit is an application request, never a process signal. Bind the displayed
 // name and window owner again immediately before asking the app to quit.
@@ -26,6 +28,102 @@ if CommandLine.arguments.dropFirst().first == "--quit" {
     }
     print(app.isTerminated ? "confirmed" : "pending")
     exit(0)
+}
+
+// The words that can be seen in one window, each with its place in it (in points, from the top left).
+// The system's own reader runs here, on this computer, and the picture is gone with this process.
+if CommandLine.arguments.dropFirst().first == "--words" {
+    let args = CommandLine.arguments
+    guard args.count == 4, let id = UInt32(args[2]), id > 0, let pid = Int32(args[3]), pid > 1,
+          CGPreflightScreenCaptureAccess(),
+          let rows = CGWindowListCopyWindowInfo(.optionIncludingWindow,id) as? [[String:Any]],
+          let row = rows.first(where:{ ($0[kCGWindowNumber as String] as? UInt32)==id &&
+              ($0[kCGWindowOwnerPID as String] as? Int32)==pid }),
+          let place = row[kCGWindowBounds as String] as? NSDictionary,
+          let bounds = CGRect(dictionaryRepresentation: place), bounds.width > 1, bounds.height > 1,
+          let picture = picture(of: id, size: bounds.size) else { exit(2) }
+    guard let lines = read(picture) else { exit(3) }
+    var found: [[String:Any]] = []
+    for line in lines.prefix(600) {
+        guard let best = line.topCandidates(1).first, best.confidence >= 0.3 else { continue }
+        // What stands apart in one line is not one thing: columns, or buttons next to each other.
+        var part: [(String,CGRect)] = []
+        func end() {
+            guard let first = part.first else { return }
+            let box = part.dropFirst().reduce(first.1) { $0.union($1.1) }
+            let words = part.map { [$0.0, Int($0.1.minX), Int($0.1.width)] as [Any] }
+            found.append(["text":part.map(\.0).joined(separator:" "),"words":words,
+                "x":Int(box.minX),"y":Int(box.minY),"w":Int(box.width),"h":Int(box.height)])
+            part = []
+        }
+        for word in best.string.split(separator:" ") {
+            guard let at = (try? best.boundingBox(for: word.startIndex..<word.endIndex))?.boundingBox else { continue }
+            let box = CGRect(x:at.minX*bounds.width,y:(1-at.maxY)*bounds.height,width:at.width*bounds.width,height:at.height*bounds.height)
+            if let last = part.last, box.minX - last.1.maxX > box.height * 0.9 { end() }
+            part.append((String(word),box))
+        }
+        end()
+    }
+    let out: [String:Any] = ["x":Int(bounds.minX),"y":Int(bounds.minY),"width":Int(bounds.width),"height":Int(bounds.height),"items":found]
+    FileHandle.standardOutput.write(try! JSONSerialization.data(withJSONObject: ["ok":true,"data":out]))
+    exit(0)
+}
+// The system prepares its reader the first time a program uses it, and the first time at all on a
+// computer that takes up to a minute. A small picture of our own does it.
+if CommandLine.arguments.dropFirst().first == "--words-ready" {
+    let size = CGSize(width: 480, height: 120)
+    guard let page = CGContext(data: nil, width: 480, height: 120, bitsPerComponent: 8, bytesPerRow: 0,
+        space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { exit(2) }
+    page.setFillColor(.white)
+    page.fill(CGRect(origin: .zero, size: size))
+    page.textPosition = CGPoint(x: 20, y: 50)
+    let words = NSAttributedString(string: "Zoop reads 123", attributes: [.font: NSFont.systemFont(ofSize: 32)])
+    CTLineDraw(CTLineCreateWithAttributedString(words), page)
+    guard let image = page.makeImage(), let lines = read(image), !lines.isEmpty else { exit(3) }
+    exit(0)
+}
+func read(_ picture: CGImage) -> [VNRecognizedTextObservation]? {
+    let request = VNRecognizeTextRequest()
+    request.recognitionLevel = .accurate
+    // Names, codes and numbers stay as they are.
+    request.usesLanguageCorrection = false
+    // The languages of the person here, and English. Trying all of them reads icons as Chinese.
+    let known = (try? request.supportedRecognitionLanguages()) ?? []
+    var wanted: [String] = []
+    for own in Locale.preferredLanguages + ["en-US"] {
+        let same = known.first { $0 == own } ?? known.first { $0.prefix(2) == own.prefix(2) }
+        if let same, !wanted.contains(same) { wanted.append(same) }
+    }
+    if !wanted.isEmpty { request.recognitionLanguages = wanted }
+    guard (try? VNImageRequestHandler(cgImage: picture).perform([request])) != nil else { return nil }
+    return request.results ?? []
+}
+func picture(of id: CGWindowID, size: CGSize) -> CGImage? {
+    // It needs no list of all windows first, and gives a window behind others too. The compiler
+    // does not offer it any more.
+    typealias Take = @convention(c) (CGRect, UInt32, UInt32, UInt32) -> Unmanaged<CGImage>?
+    if let found = dlsym(UnsafeMutableRawPointer(bitPattern: -2),"CGWindowListCreateImage") {
+        let ignoreFraming: UInt32 = 1, best: UInt32 = 8, only = CGWindowListOption.optionIncludingWindow.rawValue
+        if let image = unsafeBitCast(found, to: Take.self)(.null, only, id, ignoreFraming | best)?.takeRetainedValue(),
+           image.width > 1 { return image }
+    }
+    guard #available(macOS 14.0, *) else { return nil }
+    let done = DispatchSemaphore(value: 0)
+    var taken: CGImage?
+    SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: false) { all, _ in
+        guard let window = all?.windows.first(where: { $0.windowID == id }) else { done.signal(); return }
+        let filter = SCContentFilter(desktopIndependentWindow: window)
+        let how = SCStreamConfiguration()
+        how.width = Int(size.width * CGFloat(filter.pointPixelScale))
+        how.height = Int(size.height * CGFloat(filter.pointPixelScale))
+        how.showsCursor = false
+        SCScreenshotManager.captureImage(contentFilter: filter, configuration: how) { image, _ in
+            taken = image
+            done.signal()
+        }
+    }
+    _ = done.wait(timeout: .now() + 4)
+    return taken
 }
 
 // Observe hardware intent only. No characters, key codes or positions leave this process.
@@ -155,9 +253,13 @@ func click() -> Bool {
         usleep(65000)
         guard validDestination(),owns(point),let release=CGEvent(mouseEventSource:nil,mouseType:.leftMouseUp,mouseCursorPosition:end,mouseButton:.left) else {return false}
         events.append(release)
-        for event in events {
+        // As fast as a hand: what is under the pointer has to notice it, at the start, on the way
+        // and at the end.
+        for (i,event) in events.enumerated() {
             event.flags=[]
+            if i == events.count-1 { usleep(90000) }
             event.post(tap:.cghidEventTap)
+            usleep(i == 0 ? 90000 : 12000)
         }
         return true
     }

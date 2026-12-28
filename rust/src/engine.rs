@@ -374,6 +374,8 @@ struct Window {
     /// A page that is not in a Chrome kind of browser. There a value goes to the box with the
     /// cursor, whichever box it was meant for.
     webkit: bool,
+    /// The title it had when text was typed into it, until something else is done to it.
+    typed: Option<String>,
     /// The title it had when it was too long to be read in one go.
     long: Option<String>,
     /// How deep the files are in the panel in front, when they are too many to read, and what was
@@ -421,6 +423,163 @@ impl Engine {
             );
         }
         Ok(())
+    }
+    /// The words that can be seen in a window. The system's own reader finds them in its picture, in
+    /// a process that ends with it. Nothing is kept.
+    async fn words(&self, id: &str, pid: u64) -> Result<V> {
+        ensure!(
+            {
+                let guard = self.fallback.lock().unwrap();
+                !guard.full && !guard.blocked.contains(id)
+            },
+            "Owner input required. No picture was read."
+        );
+        let reader = || -> Result<Command> {
+            let mut cmd = if cfg!(windows) {
+                Command::new(std::env::current_exe()?)
+            } else {
+                Command::new(self.binary.with_file_name("PairkitePoint"))
+            };
+            cmd.env_clear().envs(environment());
+            Ok(cmd)
+        };
+        // Cut short, that preparation starts from the beginning the next time. So it goes on by
+        // itself, whoever stops waiting for it.
+        static READY: std::sync::OnceLock<watch::Receiver<bool>> = std::sync::OnceLock::new();
+        let mut ready = match READY.get() {
+            Some(ready) => ready.clone(),
+            None => {
+                let mut cmd = reader()?;
+                cmd.arg("--words-ready")
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .kill_on_drop(true);
+                #[cfg(windows)]
+                cmd.creation_flags(0x08000000);
+                READY
+                    .get_or_init(|| {
+                        let (done, ready) = watch::channel(false);
+                        tokio::spawn(async move {
+                            let _ = tokio::time::timeout(Duration::from_secs(300), cmd.status()).await;
+                            done.send_replace(true);
+                            // Nobody may be listening yet.
+                            std::mem::forget(done);
+                        });
+                        ready
+                    })
+                    .clone()
+            }
+        };
+        ready.wait_for(|r| *r).await?;
+        // One after the other: it is heavy for a moment.
+        static ONE: AsyncMutex<()> = AsyncMutex::const_new(());
+        let _one = ONE.lock().await;
+        let mut cmd = reader()?;
+        cmd.args(["--words", &id[2..], &pid.to_string()]);
+        self.process(cmd, "", false)
+            .await
+            .context("The picture of this window could not be read.")
+    }
+    /// What only shows in the picture of a window: its words, and clicks and drags on them.
+    async fn picture(&self, r: &V) -> Result<V> {
+        let id = string(&r["windowId"]).to_owned();
+        ensure!(valid_id(&id), "Invalid window");
+        let find = |wins: &[V]| -> Result<V> {
+            let win = unique(wins, &id)?;
+            ensure!(
+                !protected(win) && win["minimized"] != true,
+                "Protected or minimized window. Nothing was read."
+            );
+            Ok(win.clone())
+        };
+        let wins = self.live_windows().await?;
+        let win = find(&wins)?;
+        let owner = (
+            win["pid"].as_u64().context("Window owner")?,
+            string(&win["app"]).to_owned(),
+        );
+        if r["op"] == "look" {
+            self.check()?;
+            let mut seen = self.words(&id, owner.0).await?;
+            seen["ok"] = json!(true);
+            only_page(&mut seen, &owner.1, owner.0, &id).await;
+            return Ok(seen);
+        }
+        let _step = self.step();
+        self.tabs_before(&id).await?;
+        let home = private_home()?;
+        let selector = format!("--window-id={id}");
+        if focused(&wins, &win) {
+            self.borrow(&wins, &id).await?;
+        } else {
+            self.to_front(home.path(), &selector, &id, &owner, &wins)
+                .await?;
+            tokio::time::sleep(Duration::from_millis(120)).await;
+        }
+        // Where the words are at this very moment, not where they were when they were read.
+        let mut seen = self.words(&id, owner.0).await?;
+        only_page(&mut seen, &owner.1, owner.0, &id).await;
+        let spot = |at: &V| -> Result<(i64, i64)> {
+            let n = |v: &V| v.as_i64().unwrap_or(0);
+            let now = crate::words::again(&seen, string(&at["text"]), n(&at["x"]), n(&at["y"]))
+                .context("These words are not at their place any more, so nothing was clicked. Read the window again.")?;
+            // Next to it, for what is dropped before or after it.
+            let beside = match string(&at["place"]) {
+                "before" => -now.high,
+                "after" => now.high,
+                _ => 0,
+            };
+            Ok((n(&seen["x"]) + now.x, n(&seen["y"]) + now.y + beside))
+        };
+        let from = spot(r)?;
+        let to = r["to"].is_object().then(|| spot(&r["to"])).transpose()?;
+        // The person did something since, so it may be another place now.
+        ensure!(
+            !self.pause().await?,
+            "The user was typing or clicking just now, so nothing was clicked. Read the window again first."
+        );
+        self.check()?;
+        for (key, slot) in self.windows.lock().unwrap().iter() {
+            if *key == id
+                && let Ok(mut w) = slot.try_lock()
+            {
+                w.refs.clear();
+            }
+        }
+        let helper = if cfg!(windows) {
+            "PairkitePoint.exe"
+        } else {
+            "PairkitePoint"
+        };
+        let mut cmd = Command::new(self.binary.with_file_name(helper));
+        cmd.args([
+            id[2..].to_owned(),
+            owner.0.to_string(),
+            from.0.to_string(),
+            from.1.to_string(),
+        ]);
+        match (&to, string(&r["gesture"])) {
+            (Some((x, y)), _) => {
+                cmd.args(["drag", &x.to_string(), &y.to_string()]);
+            }
+            (None, "") => {}
+            (None, gesture) => {
+                cmd.arg(gesture);
+            }
+        }
+        let at = crate::tidy::native::pointer();
+        let own = crate::tidy::Own::new();
+        let done = self.process(cmd, "", true).await;
+        if crate::tidy::at_work() {
+            crate::tidy::native::pointer_back(at.0, at.1);
+        }
+        drop(own);
+        ensure!(
+            done?["exitCode"] == 0,
+            "Something else is in front of these words, so nothing was clicked."
+        );
+        Ok(json!({"ok":true,"windowId":id}))
     }
     pub fn tick(&self) {
         system::ax_rest(Duration::from_secs(600));
@@ -1145,8 +1304,7 @@ impl Engine {
         // An agent works in a window of its own: the tabs of the person stay as they are, and two
         // agents are never in the same one. Its next pages open in there too.
         let mut own = false;
-        if r["show"] != true
-            && let [pid] = pids.as_slice()
+        if let [pid] = pids.as_slice()
             && !target.is_empty()
             // A new window takes the person out of what fills their screen.
             && !(cfg!(target_os = "macos") && theirs && crate::tidy::native::full_screen())
@@ -1479,6 +1637,9 @@ impl Engine {
                 "Use window quit with the exact Mac app name for a requested app quit. Never force."
             );
         }
+        if matches!(op, "look" | "point") {
+            return Box::pin(self.picture(r)).await;
+        }
         if op == "launch" {
             let _step = self.step();
             return Box::pin(self.launch(r)).await;
@@ -1499,7 +1660,9 @@ impl Engine {
                         w["profile"] = json!(profile);
                     }
                     let id = string(&w["windowId"]);
-                    if self.by_itself(id) || crate::tidy::of_another(string(&r["for"]), id) {
+                    if crate::tidy::of_another(string(&r["for"]), id) {
+                        w["byAgent"] = json!(true);
+                    } else if self.by_itself(id) {
                         w["byUser"] = json!(true);
                     }
                 }
@@ -1560,7 +1723,7 @@ impl Engine {
         let reference = string(&r["ref"]);
         let by_ref = matches!(
             op,
-            "control" | "click" | "rightClick" | "scroll" | "setValue"
+            "control" | "click" | "rightClick" | "drag" | "scroll" | "setValue"
         );
         let (id, slot) = {
             let mut slots = self.windows.lock().unwrap();
@@ -1603,6 +1766,9 @@ impl Engine {
             }
         };
         let mut w = slot.lock().await;
+        if by_ref {
+            w.typed = None;
+        }
         let sensitive_search = op == "snapshot"
             && (private_search(string(&r["query"])) || private_search(string(&r["role"])));
         if sensitive_search {
@@ -1667,7 +1833,7 @@ impl Engine {
             tokio::time::sleep(Duration::from_millis(300)).await;
         }
         let _step = (op != "snapshot").then(|| self.step());
-        if matches!(op, "click" | "rightClick" | "press" | "control") {
+        if matches!(op, "click" | "rightClick" | "drag" | "press" | "control") {
             Box::pin(self.tabs_before(&id)).await?;
         }
         w.owner = Some(owner.clone());
@@ -2297,15 +2463,31 @@ impl Engine {
             "press" => {
                 // `text` types into the keyboard focus; `key` sends one shortcut.
                 // Both need the same proof of where the focus is.
-                let text = r["text"].as_str();
+                // `block` types a table into a sheet, or several lines.
+                let text = r["text"].as_str().or(r["block"].as_str());
+                let rows: Option<Vec<Vec<&str>>> = r["block"].as_str().map(|b| {
+                    let lines = b.split('\n');
+                    match string(&r["as"]) {
+                        "cells" => lines.map(|l| l.split('\t').collect()).collect(),
+                        _ => lines.map(|l| vec![l]).collect(),
+                    }
+                });
                 let key = string(&r["key"]);
+                let fine = |t: &str| t.is_empty() || crate::validation::valid_text(t);
                 ensure!(
-                    match text {
-                        Some(t) => crate::validation::valid_text(t) && key.is_empty(),
-                        None => valid_key(key),
+                    match (&rows, text) {
+                        (Some(rows), _) =>
+                            key.is_empty()
+                                && rows.iter().map(Vec::len).sum::<usize>() <= 600
+                                && rows.iter().flatten().all(|t| fine(t)),
+                        (_, Some(t)) => crate::validation::valid_text(t) && key.is_empty(),
+                        (_, None) => valid_key(key),
                     },
                     "Unsupported shortcut"
                 );
+                // After a tab in a sheet that an app draws itself, the page has the cursor.
+                let title = string(&win["title"]).to_owned();
+                let sheet = w.typed.take().is_some_and(|t| t == title);
                 ensure!(!owner.1.is_empty() && win["minimized"] != true);
                 #[cfg(target_os = "macos")]
                 if key == "cmd+s"
@@ -2412,8 +2594,15 @@ impl Engine {
                     let labels = tokio::task::spawn_blocking(system::focused_input).await?;
                     // Text into a list or a button would type-select items, and a
                     // following Return could rename the wrong file.
+                    let place = tokio::task::spawn_blocking(system::cursor).await?;
                     ensure!(
-                        text.is_none() || labels.is_some(),
+                        string(&r["as"]) != "lines" || place == system::Place::Lines,
+                        "The box with the cursor takes one line. Nothing typed. Type one line, or name the box."
+                    );
+                    ensure!(
+                        text.is_none()
+                            || labels.is_some()
+                            || sheet && place == system::Place::Page,
                         "No text field has keyboard focus. Nothing typed. Click the field first (in Finder, select the item and press return to open its name box), then type."
                     );
                     ensure!(
@@ -2435,17 +2624,46 @@ impl Engine {
                     let (t, total) = (t.to_owned(), t.chars().count());
                     let rx = self.cancel.subscribe();
                     let go = move || system::safe() && !*rx.borrow();
-                    let ready = move || {
+                    let ready = move |sheet: bool| {
                         check(pid, wid)
-                            && system::focused_input()
-                                .is_some_and(|l| !l.lines().any(private_search))
+                            && match system::focused_input() {
+                                Some(l) => !l.lines().any(private_search),
+                                None => sheet && system::cursor() == system::Place::Page,
+                            }
                     };
+                    let cells = r["as"] == "cells";
+                    let block: Option<Vec<Vec<String>>> = rows.map(|all| {
+                        let own = |row: Vec<&str>| row.into_iter().map(str::to_owned).collect();
+                        all.into_iter().map(own).collect()
+                    });
+                    let parts = block.as_ref().map(|b| b.iter().map(Vec::len).sum::<usize>());
                     let (typed, why) = tokio::task::spawn_blocking(move || {
                         let _own = crate::tidy::Own::new();
+                        if let Some(block) = block {
+                            let rows: Vec<Vec<&str>> = block
+                                .iter()
+                                .map(|r| r.iter().map(String::as_str).collect())
+                                .collect();
+                            let ready = |first: bool| ready(sheet || cells && !first);
+                            return system::type_block((pid, proven), &rows, cells, ready, go);
+                        }
                         let t = system::before_ending(&t, system::kept_ending().as_deref());
-                        system::type_text(pid, &t, ready, go)
+                        system::type_text(pid, &t, || ready(sheet), go)
                     })
                     .await?;
+                    w.typed = Some(title);
+                    if let (Some(parts), Some(why)) = (parts, why) {
+                        ensure!(typed > 0, "Nothing typed: {why}.");
+                        let what = if cells { "cells" } else { "lines" };
+                        let note = format!(
+                            "Only the first {typed} of {parts} {what} were typed: {why}. Look at what is there before you type more. (INTERRUPTED)"
+                        );
+                        let mut r =
+                            input_result(&json!({"disposition":{"delivery":"unknown"}}), &id, "");
+                        r["ok"] = json!(false);
+                        r["error"] = json!({"code":"INTERRUPTED","message":note});
+                        return Ok(r);
+                    }
                     if let Some(why) = why {
                         ensure!(typed > 0, "Nothing typed: {why}. Inspect the field.");
                         // Some text went in: not done, not safely retryable.
@@ -2466,6 +2684,9 @@ impl Engine {
                 }
                 self.check()?;
                 w.refs.clear();
+                // These only go on to another cell.
+                const STEPS: [&str; 7] = ["tab", "shift+tab", "return", "up", "down", "left", "right"];
+                w.typed = (STEPS.contains(&key) && sheet).then_some(title);
                 if !cfg!(test) {
                     let k = key.to_owned();
                     if let Some(sent) = tokio::task::spawn_blocking(move || {
@@ -2662,6 +2883,35 @@ impl Engine {
                     Err(e) => e,
                 })?
             }
+            // The pointer takes one thing to the place of another, or to its edge.
+            "drag" => {
+                let to = string(&r["to"]);
+                ensure!(w.refs.contains(to), "Take a fresh snapshot (STALE_REF)");
+                if focused(&wins, win) {
+                    Box::pin(self.borrow(&wins, &id)).await?;
+                } else {
+                    Box::pin(self.to_front(&home, &selector, &id, &owner, &wins)).await?;
+                }
+                let place = string(&r["place"]);
+                let mut target = vec!["--to".to_owned(), to.to_owned()];
+                if !place.is_empty() {
+                    let ask = ["get", to, "--property=bounds", "--timeout-ms=2000"];
+                    let at = self.desktop(&home, &ask, "").await?["value"].take();
+                    let [x, y, wide, high] = ["x", "y", "width", "height"].map(|k| at[k].as_f64());
+                    let (Some(x), Some(y), Some(wide), Some(high)) = (x, y, wide, high) else {
+                        bail!("The place to drop it could not be found. Nothing was moved.");
+                    };
+                    let part = if place == "before" { 0.15 } else { 0.85 };
+                    let point = format!("--to-xy={},{}", x + wide / 2., y + high * part);
+                    target = vec![point];
+                }
+                self.check()?;
+                w.refs.clear();
+                let mut args = vec!["drag", "--from", reference];
+                args.extend(target.iter().map(String::as_str));
+                args.extend(["--headed", "--timeout-ms=9000"]);
+                self.desktop(&home, &args, "").await?
+            }
             // A long list gives only the rows on screen. Asked for by itself, it gives them all.
             "scroll" if r["to"].is_string() => {
                 let to = string(&r["to"]).trim().to_lowercase();
@@ -2739,6 +2989,10 @@ impl Engine {
         }
         if op == "shell" {
             return crate::shell::run(&self.shell, r, &self.cancel, self.project.as_deref()).await;
+        }
+        // It changes nothing and can take a while the first time, so nothing waits for it.
+        if op == "look" {
+            return self.picture(r).await;
         }
         if matches!(op, "status" | "windows" | "snapshot") {
             let _reads = self.inventory.read().await;
@@ -2902,6 +3156,28 @@ pub fn command_environment(project: Option<&Path>) -> Vec<(String, String)> {
         env.push(("ZOOP_PROJECT".into(), path.to_string_lossy().into_owned()))
     }
     env
+}
+/// Of a browser only its page counts: around it are its tabs, its address and the bookmarks.
+async fn only_page(seen: &mut V, app: &str, pid: u64, id: &str) {
+    if !crate::validation::browser(app) {
+        return;
+    }
+    let wid = id[2..].parse::<usize>().unwrap_or(0);
+    let find = move || crate::tidy::native::page_frame(pid as u32, wid);
+    let Ok(Some([x, y, w, h])) = tokio::task::spawn_blocking(find).await else {
+        return;
+    };
+    let n = |v: &V| v.as_f64().unwrap_or(0.);
+    let (left, top) = (n(&seen["x"]), n(&seen["y"]));
+    if let Some(items) = seen["items"].as_array_mut() {
+        items.retain(|i| {
+            let at = (
+                left + n(&i["x"]) + n(&i["w"]) / 2.,
+                top + n(&i["y"]) + n(&i["h"]) / 2.,
+            );
+            (x..=x + w).contains(&at.0) && (y..=y + h).contains(&at.1)
+        });
+    }
 }
 pub fn environment() -> impl Iterator<Item = (String, String)> {
     std::env::vars().filter(|(k, _)| {

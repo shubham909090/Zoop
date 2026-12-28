@@ -1,0 +1,271 @@
+//! Words that only show in the picture of a window: a drawing, a game, a web spreadsheet, a remote
+//! screen. The system's own reader finds them ("look"), each with its place in the window.
+use crate::*;
+
+/// Something that was read, with its middle.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Spot {
+    pub text: String,
+    pub x: i64,
+    pub y: i64,
+    pub high: i64,
+}
+/// One word, for comparing: the reader sometimes adds or drops a comma.
+fn bare(word: &str) -> String {
+    let low = word.to_lowercase();
+    let mark = |c: char| ".,:;…\"'“”‘’()[]·•|".contains(c);
+    let short = low.trim_matches(mark);
+    if short.is_empty() { low } else { short.into() }
+}
+fn lettering(word: &str) -> bool {
+    word.contains(char::is_alphanumeric)
+}
+/// Its words. A sign that stands alone, as an icon reads, counts only when there is nothing else.
+fn split(text: &str) -> Vec<String> {
+    let all: Vec<String> = text.split_whitespace().map(bare).collect();
+    if all.iter().any(|w| lettering(w)) {
+        all.into_iter().filter(|w| lettering(w)).collect()
+    } else {
+        all
+    }
+}
+fn items(seen: &V) -> impl Iterator<Item = &V> {
+    seen["items"].as_array().into_iter().flatten()
+}
+fn whole(item: &V) -> Spot {
+    let n = |k: &str| item[k].as_i64().unwrap_or(0);
+    Spot {
+        text: string(&item["text"]).to_owned(),
+        x: n("x") + n("w") / 2,
+        y: n("y") + n("h") / 2,
+        high: n("h").max(1),
+    }
+}
+/// Everywhere these words stand by themselves. Else everywhere they are part of something longer.
+pub fn places(seen: &V, text: &str) -> Vec<Spot> {
+    let wanted = split(text);
+    if wanted.is_empty() {
+        return vec![];
+    }
+    let own: Vec<Spot> = items(seen)
+        .filter(|i| split(string(&i["text"])) == wanted)
+        .map(whole)
+        .collect();
+    if !own.is_empty() {
+        return own;
+    }
+    let lettered = wanted.iter().any(|w| lettering(w));
+    let mut parts = vec![];
+    for item in items(seen) {
+        let words = item["words"].as_array().into_iter().flatten();
+        let words: Vec<&V> = words
+            .filter(|w| !lettered || lettering(string(&w[0])))
+            .collect();
+        for run in words.windows(wanted.len()) {
+            let own = run.iter().map(|w| bare(string(&w[0])));
+            if own.ne(wanted.iter().cloned()) {
+                continue;
+            }
+            let n = |w: &V, i: usize| w[i].as_i64().unwrap_or(0);
+            let (first, last) = (run[0], run[run.len() - 1]);
+            parts.push(Spot {
+                x: (n(first, 1) + n(last, 1) + n(last, 2)) / 2,
+                ..whole(item)
+            });
+        }
+    }
+    parts
+}
+/// The place of these words now, when it is about where they were.
+// Only the app clicks. The command line has no use for it.
+#[allow(dead_code)]
+pub fn again(seen: &V, text: &str, x: i64, y: i64) -> Option<Spot> {
+    const NEAR: i64 = 60;
+    let far = |s: &Spot| (s.x - x).abs().max((s.y - y).abs());
+    let near = places(seen, text).into_iter().filter(|s| far(s) <= NEAR);
+    near.min_by_key(far)
+}
+/// All of it from top to bottom, what stands side by side together.
+pub fn rows(seen: &V) -> Vec<Vec<Spot>> {
+    let mut all: Vec<Spot> = items(seen).map(whole).collect();
+    all.sort_by_key(|s| (s.y, s.x));
+    let mut rows: Vec<Vec<Spot>> = vec![];
+    for s in all {
+        match rows.last_mut() {
+            Some(row) if (s.y - row[0].y).abs() * 5 <= s.high.min(row[0].high) * 2 => row.push(s),
+            _ => rows.push(vec![s]),
+        }
+    }
+    for row in &mut rows {
+        row.sort_by_key(|s| s.x);
+    }
+    rows
+}
+pub fn same(a: &str, b: &str) -> bool {
+    split(a) == split(b)
+}
+/// All of it as one text.
+pub fn text(seen: &V) -> String {
+    let all: Vec<_> = items(seen).map(|i| string(&i["text"])).collect();
+    all.join(" ")
+}
+/// The rows that are in another order now, as they are now.
+pub fn moved(old: &V, now: &V) -> Option<String> {
+    let lines = |v: &V| -> Vec<String> { rows(v).iter().map(|r| line(r)).collect() };
+    let (old, now) = (lines(old), lines(now));
+    let same = |(a, b): &(&String, &String)| split(a) == split(b);
+    let start = old.iter().zip(&now).take_while(same).count();
+    let left = old.len().min(now.len()) - start;
+    let end = old.iter().rev().zip(now.iter().rev());
+    let end = end.take(left).take_while(same).count();
+    let part = &now[start..now.len() - end];
+    (part.len() > 1).then(|| part.join(" / "))
+}
+pub fn line(row: &[Spot]) -> String {
+    let all: Vec<_> = row.iter().map(|s| s.text.as_str()).collect();
+    all.join(" | ")
+}
+/// Everything a call can mean: `120`, `120 in row "Lamp"` or `120 #2`, each with what is next to it.
+pub fn meant(seen: &V, name: &str) -> Vec<(Spot, String)> {
+    let (name, row) = match name.rsplit_once(" in row ") {
+        Some((name, row)) => (name, split(row).join(" ")),
+        None => (name, String::new()),
+    };
+    let nth = name
+        .rsplit_once('#')
+        .and_then(|(name, n)| Some((name, n.trim().parse::<usize>().ok()?)));
+    let rows = rows(seen);
+    let find = |name: &str| -> Vec<(Spot, String)> {
+        let mut all: Vec<_> = places(seen, name)
+            .into_iter()
+            .map(|s| {
+                let own = |o: &&Spot| (&o.text, o.y) != (&s.text, s.y);
+                let row = rows.iter().find(|r| r.iter().any(|o| !own(&o)));
+                let rest = row.into_iter().flatten().filter(own).cloned();
+                let rest = line(&rest.collect::<Vec<_>>());
+                (s, rest)
+            })
+            .filter(|(s, rest)| {
+                row.is_empty() || {
+                    let all = split(&format!("{} {rest}", s.text)).join(" ");
+                    format!(" {all} ").contains(&format!(" {row} "))
+                }
+            })
+            .collect();
+        all.sort_by_key(|(s, _)| (s.y, s.x));
+        all
+    };
+    let all = find(name);
+    match nth {
+        Some((name, n)) if all.is_empty() => {
+            let mut all = find(name);
+            match n {
+                1.. if n <= all.len() => vec![all.swap_remove(n - 1)],
+                _ => vec![],
+            }
+        }
+        _ => all,
+    }
+}
+/// The rows of the picture with something the list of the window does not have, only that. And how
+/// many things that are, of how many.
+pub fn unlisted(seen: &V, listed: &str) -> (Vec<Vec<Spot>>, usize, usize) {
+    let listed = split(listed);
+    let words: std::collections::HashSet<&str> = listed.iter().map(String::as_str).collect();
+    let text = format!(" {} ", listed.join(" "));
+    let (mut new, mut all) = (0, 0);
+    let mut out = vec![];
+    for mut row in rows(seen) {
+        row.retain(|s| {
+            // An icon reads as a stray letter or sign. A digit counts: calculators, games, cells.
+            let own = split(&s.text);
+            let signs = own.join("").chars().filter(|c| c.is_alphanumeric()).count();
+            if signs == 0 || signs == 1 && !s.text.contains(|c: char| c.is_ascii_digit()) {
+                return false;
+            }
+            all += 1;
+            // What has no room ends in the middle: "Quarterly rep..."
+            let cut = s.text.trim_end().ends_with(['.', '…']);
+            let own_text = own.join(" ");
+            let there = text.contains(&format!(" {own_text} "))
+                || cut && text.contains(&format!(" {own_text}"))
+                // The reader misses a letter now and then, and a long text goes over many lines.
+                || own.len() > 3 && {
+                    let known = own.iter().filter(|w| words.contains(w.as_str())).count();
+                    known * 10 >= own.len() * 7
+                };
+            new += usize::from(!there);
+            !there
+        });
+        if !row.is_empty() {
+            out.push(row);
+        }
+    }
+    (out, new, all)
+}
+#[cfg(test)]
+fn sheet() -> V {
+    let item = |text: &str, x: i64, y: i64| {
+        let mut at = x;
+        let words: Vec<V> = text
+            .split(' ')
+            .map(|w| {
+                let wide = w.chars().count() as i64 * 8;
+                at += wide + 6;
+                json!([w, at - wide - 6, wide])
+            })
+            .collect();
+        json!({"text":text,"words":words,"x":x,"y":y,"w":at - x - 6,"h":14})
+    };
+    json!({"x":100,"y":50,"width":800,"height":600,"items":[
+        item("Price", 200, 41), item("Item", 100, 40), item("Tent", 100, 62), item("120", 200, 61),
+        item("Lamp", 100, 82), item("120", 200, 83), item("New game Options", 100, 200)]})
+}
+#[test]
+fn words_side_by_side_are_one_row() {
+    let lines: Vec<_> = rows(&sheet()).iter().map(|r| line(r)).collect();
+    assert_eq!(
+        lines,
+        ["Item | Price", "Tent | 120", "Lamp | 120", "New game Options"]
+    );
+}
+#[test]
+fn words_are_found_where_they_are_now() {
+    let seen = sheet();
+    assert_eq!(places(&seen, "item:").len(), 1);
+    assert_eq!(places(&seen, "120").len(), 2);
+    // Part of something longer, by whole words only.
+    let part = places(&seen, "options");
+    assert_eq!((part.len(), part[0].x), (1, 196));
+    assert!(places(&seen, "Opt").is_empty() && places(&seen, " ").is_empty());
+    assert_eq!(again(&seen, "120", 212, 100).unwrap().y, 90);
+    assert_eq!(again(&seen, "120", 212, 400), None);
+}
+#[test]
+fn one_of_several_is_meant_by_its_row_or_number() {
+    let seen = sheet();
+    let ys = |name: &str| -> Vec<i64> { meant(&seen, name).iter().map(|(s, _)| s.y).collect() };
+    assert_eq!(ys("120"), [68, 90]);
+    assert_eq!(meant(&seen, "120")[1].1, "Lamp");
+    assert_eq!(ys("120 in row \"Lamp\""), [90]);
+    assert_eq!(ys("\"120\" #2"), [90]);
+    assert!(ys("120 #3").is_empty() && ys("120 in row Chair").is_empty());
+}
+#[test]
+fn what_the_list_has_is_left_out() {
+    let (rows, new, all) = unlisted(&sheet(), "button: New Game. Item, Price; tent");
+    let lines: Vec<_> = rows.iter().map(|r| line(r)).collect();
+    assert_eq!(lines, ["120", "Lamp | 120", "New game Options"]);
+    assert_eq!((new, all), (4, 7));
+}
+#[test]
+fn another_order_is_told() {
+    let list = |all: &[&str]| -> V {
+        let item = |(i, t): (usize, &&str)| json!({"text":t,"words":[],"x":10,"y":20 * i,"w":40,"h":14});
+        json!({"items":all.iter().enumerate().map(item).collect::<Vec<_>>()})
+    };
+    let old = list(&["Tasks", "One", "Two", "Three", "Done"]);
+    let now = list(&["Tasks", "Two", "Three", "One", "Done"]);
+    assert_eq!(moved(&old, &now).unwrap(), "Two / Three / One");
+    assert_eq!(moved(&old, &old), None);
+}

@@ -200,6 +200,77 @@ pub fn type_text(text: &str) -> bool {
     sent as usize == inputs.len()
 }
 
+/// One key of many for the window that was just proven to have the keyboard.
+pub fn next_key(front: usize, combo: &str) -> bool {
+    use ::windows::Win32::UI::{
+        Input::KeyboardAndMouse::{
+            INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
+            KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, MapVirtualKeyW, SendInput, VIRTUAL_KEY,
+        },
+        WindowsAndMessaging::GetForegroundWindow,
+    };
+    let Some((held, code)) = keys_of(combo, |_| None) else {
+        return false;
+    };
+    let key = |code: u16, up: bool| {
+        let mut flags = KEYBD_EVENT_FLAGS(0);
+        if matches!(code, 0x21..=0x28 | 0x2D | 0x2E) {
+            flags |= KEYEVENTF_EXTENDEDKEY;
+        }
+        if up {
+            flags |= KEYEVENTF_KEYUP;
+        }
+        INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: VIRTUAL_KEY(code),
+                    wScan: unsafe { MapVirtualKeyW(code.into(), MAPVK_VK_TO_VSC) } as u16,
+                    dwFlags: flags,
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        }
+    };
+    // All at once, so nothing comes between the shift and the key.
+    let mut keys: Vec<INPUT> = held.iter().map(|k| key(*k, false)).collect();
+    keys.extend([key(code, false), key(code, true)]);
+    keys.extend(held.iter().rev().map(|k| key(*k, true)));
+    unsafe {
+        GetForegroundWindow().0 as usize == front
+            && SendInput(&keys, std::mem::size_of::<INPUT>() as i32) as usize == keys.len()
+    }
+}
+/// What has the cursor: 1 a box of one line, 2 one of several, 3 a page, a drawing or a cell of a
+/// table, 0 anything else.
+pub fn focus_kind() -> i32 {
+    let Some(at) = Focus::new() else {
+        return 0;
+    };
+    unsafe {
+        let web = at
+            .start
+            .CurrentFrameworkId()
+            .is_ok_and(|f| matches!(f.to_string().as_str(), "Chrome" | "Gecko"));
+        let several = at
+            .start
+            .CurrentAriaProperties()
+            .is_ok_and(|p| p.to_string().contains("multiline=true"));
+        match at.start.CurrentControlType().map_or(0, |c| c.0) {
+            // Edit and ComboBox.
+            50003 | 50004 if several => 2,
+            50003 | 50004 => 1,
+            // Document: a page in a browser, the text in Word.
+            50030 if web => 3,
+            50030 => 2,
+            // Custom, Group, DataGrid, DataItem, Table, Pane, Image.
+            50025 | 50026 | 50028 | 50029 | 50036 | 50033 | 50006 => 3,
+            _ => 0,
+        }
+    }
+}
+
 /// Sends one shortcut to the app in front, as a hand does it: ctrl is down for a moment before the
 /// letter comes. `front` is the window it is for. A window that has just come to the front hands
 /// the keyboard on to a part of it. When ctrl arrives before that and the letter after it, it is
@@ -1348,6 +1419,28 @@ pub mod beside {
                 },
             );
             text
+        })
+    }
+    /// Where the page of a browser window shows: left, top, width and height.
+    pub fn page_frame(_: u32, wid: usize) -> Option<[f64; 4]> {
+        with(|ui| unsafe {
+            let root = ui.ElementFromHandle(hwnd(wid)).ok()?;
+            let mut at = None;
+            walk(
+                &ui.ControlViewWalker().ok()?,
+                &root,
+                0,
+                &mut 800,
+                &mut |e, kind, _| {
+                    let page = kind == UIA_DocumentControlTypeId;
+                    if at.is_none() && page {
+                        at = e.CurrentBoundingRectangle().ok();
+                    }
+                    at.is_none() && !page
+                },
+            );
+            let r = at.filter(|r| r.right - r.left > 1 && r.bottom - r.top > 1)?;
+            Some([r.left, r.top, r.right - r.left, r.bottom - r.top].map(f64::from))
         })
     }
     /// The address of the page that is shown. Whether it is loaded, no browser tells here.

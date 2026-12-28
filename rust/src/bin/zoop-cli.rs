@@ -6,6 +6,8 @@ use std::{fs, path::PathBuf};
 mod cli;
 #[path = "../validation.rs"]
 mod validation;
+#[path = "../words.rs"]
+mod words;
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 fn string(v: &V) -> &str {
     v.as_str().unwrap_or("")

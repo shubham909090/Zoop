@@ -56,7 +56,7 @@ if (['win32','darwin'].includes(process.platform)) {
 }
 
 if (process.platform==='darwin') {
-  execFileSync('xcrun',['swiftc','-O','native/Point.swift','-o','dist/PairkitePoint'],{stdio:'inherit'});
+  execFileSync('xcrun',['swiftc','-O','-target','arm64-apple-macos13','native/Point.swift','-o','dist/PairkitePoint'],{stdio:'inherit'});
 } else if(process.platform==='win32') {
   execFileSync(join(process.env.SystemRoot,'Microsoft.NET','Framework64','v4.0.30319','csc.exe'),
     ['/nologo','/target:winexe','/platform:x64','/reference:System.Windows.Forms.dll',

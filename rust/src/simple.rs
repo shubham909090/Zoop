@@ -8,7 +8,10 @@
 //! - Replies are short plain text, and an error says what to do next.
 //!
 //! Everything goes through the same local session as `zoop local`: same grants, same limits.
-use crate::*;
+use crate::{
+    words::{self, Spot},
+    *,
+};
 use std::{
     collections::HashMap,
     future::Future,
@@ -44,6 +47,9 @@ const CALM: &str = " The window looks the same, which is normal for many command
 const UNSEEN: &str = "That was not in the list you saw, so nothing was done yet. If you want";
 const END: &str = " Nothing new came up: this is the end, or the list already has everything.";
 const BEHIND: &str = " behind the window the user is working in";
+const DRAWN: &str = "Only in its picture (click and drag take these words too):";
+const NOTHING: &str =
+    "Nothing readable here yet. It may still be loading: use wait_for, or read it again.";
 const NO_TEXT_BOX: &str = "This window has no text box yet, so nothing was typed.";
 
 pub type Reply = Pin<Box<dyn Future<Output = Result<V>> + Send>>;
@@ -66,13 +72,12 @@ pub fn tools(vision: bool) -> Vec<V> {
         || text("Window id like w-12, or part of its app name or title. Default: the last window.");
     let control =
         || text("Its name as shown, e.g. Save. If it has a number like #12, use the number.");
-    let show = || json!({"type":"boolean","description":"Leave this out, unless the user asked you to open it for them to keep using. It then stays open."});
     let mut list = vec![
         (
             "open_app",
             "Open an app and show its window.",
             schema(
-                json!({"name":text("App name, e.g. Notes"),"keep_open":show()}),
+                json!({"name":text("App name, e.g. Notes")}),
                 &["name"],
             ),
         ),
@@ -80,7 +85,7 @@ pub fn tools(vision: bool) -> Vec<V> {
             "open_website",
             "Open a web page in the browser and show it.",
             schema(
-                json!({"url":text("Web address, e.g. https://example.com"),"browser":text("Only if the user named one, e.g. Safari"),"keep_open":show()}),
+                json!({"url":text("Web address, e.g. https://example.com"),"browser":text("Only if the user named one, e.g. Safari")}),
                 &["url"],
             ),
         ),
@@ -143,6 +148,14 @@ pub fn tools(vision: bool) -> Vec<V> {
             ),
         ),
         (
+            "drag",
+            "Drag one thing onto another with the mouse, e.g. to reorder a list or to put a file into a folder.",
+            schema(
+                json!({"from":text("Name of the thing to drag, as shown"),"to":text("Name of the thing to drop it on, as shown"),"place":{"type":"string","enum":["on","before","after"],"description":"Default on"}}),
+                &["from", "to"],
+            ),
+        ),
+        (
             "wait_for",
             "Wait until some text appears in the window.",
             schema(
@@ -154,7 +167,7 @@ pub fn tools(vision: bool) -> Vec<V> {
             "clean_up",
             "The last step of a task: closes the windows, tabs and apps you opened. What was open before stays.",
             schema(
-                json!({"keep":text("Leave this one open: its app name or title")}),
+                json!({"keep":text("Only if the user asked to have something open: its app name or title. It stays open, in front of them.")}),
                 &[],
             ),
         ),
@@ -167,9 +180,9 @@ pub fn tools(vision: bool) -> Vec<V> {
         ));
         list.push((
             "click_at",
-            "Click a point in the last screenshot.",
+            "Click a point in the last screenshot, or drag from there to another point.",
             schema(
-                json!({"x":number("Pixels from the left"),"y":number("Pixels from the top")}),
+                json!({"x":number("Pixels from the left"),"y":number("Pixels from the top"),"to_x":number("Only to drag: where to let go"),"to_y":number("Only to drag: where to let go")}),
                 &["x", "y"],
             ),
         ));
@@ -202,6 +215,8 @@ struct Control {
     state: String,
     /// The model has seen it in a list.
     shown: bool,
+    /// Not in the list of the window at all: words in its picture.
+    spot: Option<Spot>,
 }
 impl Control {
     fn key(&self) -> String {
@@ -293,7 +308,20 @@ struct Typing {
     /// The one cell of a spreadsheet that is selected, by its ref: each table has an A1.
     cell: Option<String>,
 }
+/// What the pictures of windows say, for what their lists leave out.
+#[derive(Default)]
+struct Pictures {
+    /// Read last, by window, with the title it had then.
+    last: HashMap<String, (String, V)>,
+    /// Much of these shows only there, so it is read again with every list.
+    often: std::collections::HashSet<String>,
+    /// The model asks what is in a window: then the picture is read again too.
+    asked: bool,
+    /// Not allowed on this computer, or not ready. Tried again then.
+    off: Option<std::time::Instant>,
+}
 pub struct Simple {
+    pictures: Pictures,
     backend: Backend,
     agent: String,
     window: Option<String>,
@@ -348,12 +376,6 @@ fn arg(args: &V, names: &[&str]) -> String {
             _ => None,
         })
         .unwrap_or_default()
-}
-/// The user asked to have it open, to look at it.
-fn for_user(args: &V) -> bool {
-    ["keep_open", "for_user", "show"]
-        .iter()
-        .any(|k| args[*k] == true || string(&args[*k]).eq_ignore_ascii_case("true"))
 }
 /// The window a call names. Words like "current" mean the last one.
 fn window_of(args: &V) -> String {
@@ -743,6 +765,9 @@ fn window_line(w: &V) -> String {
     } else if w["minimized"] == true {
         line += " (minimized)";
     }
+    if w["byAgent"] == true {
+        line += " (another agent works in it)";
+    }
     line
 }
 /// What went wrong, in words that say what to do next.
@@ -853,6 +878,7 @@ fn several_lines_are_typed_one_by_one() {
 impl Simple {
     pub fn new(backend: Backend, agent: String) -> Self {
         Self {
+            pictures: Pictures::default(),
             backend,
             agent,
             window: None,
@@ -1134,12 +1160,25 @@ impl Simple {
     }
     async fn look(&mut self, id: &str, find: &str, page: usize) -> Result<String> {
         // Known to be too long, and nothing was done to it since.
-        let whole = if !find.is_empty() && self.long.as_deref() == Some(id) {
-            Err(anyhow::anyhow!("TREE_TOO_LARGE"))
-        } else {
-            self.engine(json!({"op":"snapshot","windowId":id,"nested":true}))
-                .await
+        let first = find.is_empty() && page <= 1;
+        let asked = std::mem::take(&mut self.pictures.asked);
+        let new =
+            asked || !self.pictures.last.contains_key(id) || self.pictures.often.contains(id);
+        let whole = async {
+            if !find.is_empty() && self.long.as_deref() == Some(id) {
+                Err(anyhow::anyhow!("TREE_TOO_LARGE"))
+            } else {
+                self.engine(json!({"op":"snapshot","windowId":id,"nested":true}))
+                    .await
+            }
         };
+        let (whole, picture) = tokio::join!(whole, async {
+            match first && new {
+                true => self.picture(id, false).await,
+                false => None,
+            }
+        });
+        self.keep(id, whole.as_ref().ok(), picture);
         let long = whole
             .as_ref()
             .is_err_and(|e| e.to_string().contains("TREE_TOO_LARGE"));
@@ -1147,7 +1186,18 @@ impl Simple {
         if find.is_empty() {
             return match whole {
                 Err(e) if long => self.contents(id, e).await,
-                whole => Ok(self.show(&whole?, id, find, page)),
+                Err(e) if first => self.drawn_only(id).ok_or(e),
+                Err(e) => Err(e),
+                Ok(v) if first => {
+                    // Another page or document in the same window.
+                    if self.pictures.last.get(id).is_some_and(|l| v["title"] != l.0) {
+                        let picture = self.picture(id, false).await;
+                        self.keep(id, Some(&v), picture);
+                    }
+                    let out = self.show(&v, id, find, page);
+                    Ok(self.with_picture(&v, id, out))
+                }
+                Ok(v) => Ok(self.show(&v, id, find, page)),
             };
         }
         // The whole window first: a word is worth little without the lines around it.
@@ -1205,10 +1255,197 @@ impl Simple {
         if let Some(part) = part {
             return Ok(part);
         }
+        if let Some(rows) = self.drawn(id, find).await {
+            self.typing = Typing::default();
+            return Ok(format!(
+                "Window {id}: {} ({}). What has \"{find}\", with the lines around it. {DRAWN}\n{rows}",
+                string(&v["title"]),
+                string(&v["app"])
+            ));
+        }
         let now = self.read_all(id).await?;
         Ok(format!(
             "Nothing here contains \"{find}\". The window now:\n{now}"
         ))
+    }
+    /// The words in the picture of a window. The first time on a computer it has to get ready for
+    /// that, and only who asked for something in the picture waits for it.
+    async fn picture(&self, id: &str, wait: bool) -> Option<V> {
+        let now = std::time::Instant::now();
+        if self.pictures.off.is_some_and(|t| now < t) && !wait {
+            return None;
+        }
+        let ask = self.engine(json!({"op":"look","windowId":id}));
+        let long = Duration::from_millis(if wait { 25_000 } else { 1500 });
+        match tokio::time::timeout(long, ask).await {
+            Ok(Ok(v)) => v["items"].is_array().then_some(v),
+            Ok(Err(e)) if e.to_string().contains("PERM") => Some(json!(60)),
+            Ok(Err(_)) => None,
+            Err(_) => Some(json!(10)),
+        }
+    }
+    /// Keeps what `picture` said about a window.
+    fn keep(&mut self, id: &str, list: Option<&V>, picture: Option<V>) {
+        match picture {
+            Some(V::Number(n)) => {
+                let pause = Duration::from_secs(n.as_u64().unwrap_or(60));
+                self.pictures.off = Some(std::time::Instant::now() + pause);
+            }
+            Some(v) => {
+                let title = list.map_or("", |l| string(&l["title"])).to_owned();
+                // A handful of windows is enough to remember.
+                if self.pictures.last.len() > 20 {
+                    self.pictures.last.clear();
+                    self.pictures.often.clear();
+                }
+                self.pictures.last.insert(id.to_owned(), (title, v));
+            }
+            None => {}
+        }
+    }
+    /// The picture of a window as it is now.
+    async fn picture_now(&mut self, id: &str) -> Option<V> {
+        let now = self.picture(id, true).await;
+        let title = self.pictures.last.get(id).map(|l| json!({"title":l.0}));
+        self.keep(id, title.as_ref(), now.clone());
+        now.filter(V::is_object)
+    }
+    /// The list of a window, and what only its picture says when that is much of it.
+    fn with_picture(&mut self, v: &V, id: &str, out: String) -> String {
+        let Some((_, seen)) = self.pictures.last.get(id) else {
+            return out;
+        };
+        let mut listed = string(&v["title"]).to_owned();
+        for c in v["controls"].as_array().into_iter().flatten() {
+            for k in ["name", "value", "description"] {
+                listed += " ";
+                listed += string(&c[k]);
+            }
+        }
+        let (rows, new, all) = words::unlisted(seen, &listed);
+        let empty = out.ends_with(NOTHING);
+        // A word here and there is on every window: an icon, a clock, a badge.
+        let much = new >= 5 && new * 10 >= all * 3 || empty && new > 0;
+        if !much {
+            self.pictures.often.remove(id);
+            return out;
+        }
+        self.pictures.often.insert(id.to_owned());
+        let drawn = picture_lines(&rows);
+        // What changed in the picture is a change of the window too.
+        let mut look = std::hash::DefaultHasher::new();
+        (self.seen.1, &drawn).hash(&mut look);
+        self.seen.1 = look.finish();
+        let out = match empty {
+            true => out.replace(NOTHING, &format!("{DRAWN}\n{drawn}")),
+            false => format!("{out}\n{DRAWN}\n{drawn}"),
+        };
+        if self.full.0 == id {
+            self.full.1 = out.clone();
+        }
+        out
+    }
+    /// A window without any list: a game, a remote screen. Its picture is all there is.
+    fn drawn_only(&mut self, id: &str) -> Option<String> {
+        let (_, seen) = self.pictures.last.get(id)?;
+        let (rows, new, _) = words::unlisted(seen, "");
+        if new == 0 {
+            return None;
+        }
+        self.pictures.often.insert(id.to_owned());
+        self.on(id);
+        self.controls.retain(|c| c.window != id);
+        self.typing = Typing::default();
+        self.looked = (id.to_owned(), String::new(), 1);
+        let drawn = picture_lines(&rows);
+        let mut look = std::hash::DefaultHasher::new();
+        drawn.hash(&mut look);
+        self.seen = (id.to_owned(), look.finish());
+        let out = format!("Window {id}: {}. {DRAWN}\n{drawn}", self.app);
+        self.full = (id.to_owned(), out.clone());
+        Some(out)
+    }
+    /// The lines of the picture with this text, each with its neighbours.
+    async fn drawn(&mut self, id: &str, find: &str) -> Option<String> {
+        let seen = self.picture_now(id).await?;
+        let rows = words::rows(&seen);
+        let find = find.trim().to_lowercase();
+        let hits: Vec<usize> = (0..rows.len())
+            .filter(|i| words::line(&rows[*i]).to_lowercase().contains(&find))
+            .collect();
+        let near = |i: usize| hits.iter().any(|h| i.abs_diff(*h) <= 1);
+        let rows = rows.into_iter().enumerate().filter(|(i, _)| near(*i));
+        let rows: Vec<_> = rows.map(|(_, r)| r).collect();
+        (!rows.is_empty()).then(|| picture_lines(&rows))
+    }
+    /// What a step changed that only the picture shows.
+    async fn picture_news(&mut self, id: &str) -> Option<String> {
+        let (_, old) = self.pictures.last.get(id).cloned()?;
+        let now = self.picture_now(id).await?;
+        let say = |rows: Vec<Vec<Spot>>| {
+            let all: Vec<_> = rows.iter().take(8).map(|r| words::line(r)).collect();
+            short(&all.join(" / "), 400)
+        };
+        let new = words::unlisted(&now, &words::text(&old)).0;
+        let gone = words::unlisted(&old, &words::text(&now)).0;
+        if new.is_empty() && gone.is_empty() {
+            let moved = words::moved(&old, &now)?;
+            return Some(format!(
+                " The list of the window is the same, but in its picture the order is now: {}.",
+                short(&moved, 400)
+            ));
+        }
+        let new = (!new.is_empty()).then(|| format!(" now shows: {}", say(new)));
+        let gone = (!gone.is_empty()).then(|| format!(" no longer shows: {}", say(gone)));
+        let both: Vec<_> = new.into_iter().chain(gone).collect();
+        (!both.is_empty()).then(|| {
+            format!(
+                " The list of the window is the same, but its picture{}.",
+                both.join(". It")
+            )
+        })
+    }
+    /// Something that can be seen in a window and is not in its list.
+    async fn words_named(&mut self, window: &str, name: &str) -> Result<Option<Control>> {
+        let Some(seen) = self.picture_now(window).await else {
+            return Ok(None);
+        };
+        let name = name.trim().trim_matches(['"', '“', '”']);
+        let mut all = words::meant(&seen, name);
+        ensure!(
+            all.len() < 2,
+            "\"{}\" can be seen {} times in this window, so nothing was done. Say which one: {}.",
+            short(name, 60),
+            all.len(),
+            all.iter()
+                .take(8)
+                .enumerate()
+                .map(|(i, (_, by))| {
+                    let by = match by.is_empty() {
+                        true => String::new(),
+                        false => format!(" (next to {})", short(by, 60)),
+                    };
+                    format!("\"{}\" #{}{by}", short(name, 60), i + 1)
+                })
+                .collect::<Vec<_>>()
+                .join(" or ")
+        );
+        Ok(all.pop().map(|(spot, _)| {
+            // The words that were asked for. They can be a part of the line.
+            let text = match name.rsplit_once(" in row ").or(name.rsplit_once(" #")) {
+                Some((own, _)) if !words::same(&spot.text, name) => own.trim_matches('"'),
+                _ => name,
+            };
+            Control {
+                window: window.to_owned(),
+                role: "words".into(),
+                label: text.to_owned(),
+                name: text.to_owned(),
+                shown: true,
+                spot: Some(spot),
+                ..Control::default()
+            }
+        }))
     }
     /// A page as long as a book is not read whole: what is in it says where to look.
     async fn contents(&mut self, id: &str, too_long: anyhow::Error) -> Result<String> {
@@ -1244,7 +1481,8 @@ impl Simple {
         let v = self
             .engine(json!({"op":"snapshot","windowId":id,"nested":true}))
             .await?;
-        Ok(self.show(&v, id, "", 1))
+        let out = self.show(&v, id, "", 1);
+        Ok(self.with_picture(&v, id, out))
     }
     /// Search results: a part of the window never tells where text would go.
     fn show_part(&mut self, v: &V, id: &str, find: &str, page: usize) -> String {
@@ -1816,6 +2054,7 @@ impl Simple {
                     number: None,
                     state: line.clone(),
                     shown: false,
+                    spot: None,
                 }),
                 heading: false,
                 text: line,
@@ -1939,7 +2178,7 @@ impl Simple {
         }
         if lines.is_empty() {
             return format!(
-                "{head}\n{out}Nothing readable here yet. It may still be loading: use wait_for, or read it again."
+                "{head}\n{out}{NOTHING}"
             );
         }
         // Whole pages, so page 2 starts exactly where page 1 stopped.
@@ -2028,6 +2267,7 @@ impl Simple {
             let fresh = |w: &&V| {
                 w["accessible"] != false
                     && w["byUser"] != true
+                    && w["byAgent"] != true
                     && !self.known.contains_key(string(&w["windowId"]))
             };
             // The user may open things too: follow only a window of the app being used.
@@ -2077,12 +2317,11 @@ impl Simple {
                 self.tell(&next, &told);
             }
             let now = news.unwrap_or(now);
-            let same = if before == self.seen && note.is_empty() {
-                SAME
-            } else {
-                note
-            };
-            Ok::<_, anyhow::Error>(format!("{done}{same}\n{now}"))
+            let mut note = note.to_owned();
+            if before == self.seen && note.is_empty() {
+                note = self.picture_news(&next).await.unwrap_or(SAME.into());
+            }
+            Ok::<_, anyhow::Error>(format!("{done}{note}\n{now}"))
         }
         .await;
         // The action itself went through: say so, whatever the look afterwards says.
@@ -2156,6 +2395,16 @@ impl Simple {
                 "{UNSEEN} {}, use it as shown here:\n{now}",
                 short(&name, 80)
             );
+        }
+        // What only the picture shows: text without a control, a drawing, a sheet in a web page.
+        let drawn = self.words_named(&window, &name).await;
+        if let Some(c) = drawn.map_err(|e| anyhow::anyhow!("{e}\n{now}"))? {
+            ensure!(
+                kind == Kind::Any,
+                "\"{}\" can be seen in this window but is no text box or dropdown Zoop can name. Click it first. Then type_text without a control types there, and press_key works too.\n{now}",
+                short(&name, 60)
+            );
+            return Ok(c);
         }
         if kind == Kind::Field && self.typing.fields == 0 && !self.typing.page {
             bail!("{NO_TEXT_BOX} {}\n{now}", self.openers(&window));
@@ -2289,18 +2538,14 @@ impl Simple {
                 listing(&wins)
             }
             "open_app" => {
-                self.open_app(
-                    &arg(args, &["name", "app", "app_name", "application"]),
-                    for_user(args),
-                )
-                .await?
+                self.open_app(&arg(args, &["name", "app", "app_name", "application"]))
+                    .await?
             }
             "clean_up" => self.clean_up(&arg(args, &["keep", "except"])).await?,
             "open_website" => {
                 self.open_website(
                     &arg(args, &["url", "address", "website", "name"]),
                     &arg(args, &["browser", "app"]),
-                    for_user(args),
                 )
                 .await?
             }
@@ -2315,6 +2560,7 @@ impl Simple {
                     self.target(&wanted).await?
                 };
                 let find = arg(args, &["find", "query", "search", "text"]);
+                self.pictures.asked = true;
                 self.read(&id, &find, count(args, "page", 1) as usize)
                     .await?
             }
@@ -2331,13 +2577,22 @@ impl Simple {
                 let button = arg(args, &["button"]).to_lowercase();
                 let (right, double) = (button == "right", button.contains("double"));
                 let mut ask = json!({"op":"click","ref":c.reference});
-                if right {
+                if let Some(spot) = &c.spot {
+                    ask = point(&c, spot);
+                    ask["op"] = json!("point");
+                    ask["windowId"] = json!(c.window);
+                    if right || double {
+                        ask["gesture"] = json!(if right { "right" } else { "double" });
+                    }
+                } else if right {
                     ask["op"] = json!("rightClick");
                 } else if double {
                     ask["double"] = json!(true);
                 }
                 self.act(&c, ask).await?;
-                self.cursor = (!right && is_field(&c.role)).then(|| c.window.clone());
+                // What is behind words in a picture only the app knows.
+                let types = c.spot.is_some() || is_field(&c.role);
+                self.cursor = (!right && types).then(|| c.window.clone());
                 let wait = if double || c.role == "link" {
                     1200
                 } else {
@@ -2347,6 +2602,44 @@ impl Simple {
                 self.after(&format!("{done} {}.", c.called()), wait).await?
             }
             "type_text" => self.type_text(args).await?,
+            "drag" => {
+                let mut one = async |keys: &[&str]| {
+                    let name = arg(args, keys);
+                    ensure!(!name.is_empty(), "Say what to drag (from) and where to drop it (to).");
+                    let ask = json!({"control":name,"window":args["window"]});
+                    self.control(&ask, Kind::Any).await
+                };
+                let mut from = one(&["from", "control", "source"]).await?;
+                let mut to = one(&["to", "onto", "target"]).await?;
+                ensure!(from.window == to.window, "Both have to be in the same window.");
+                let place = arg(args, &["place"]).to_lowercase();
+                let place = Some(place).filter(|p| matches!(p.as_str(), "before" | "after"));
+                // One of them only shows in the picture: then both are looked for there.
+                if from.spot.is_some() != to.spot.is_some() {
+                    let other = if from.spot.is_none() { &mut from } else { &mut to };
+                    let name = other.label.clone();
+                    let window = other.window.clone();
+                    *other = self.words_named(&window, &name).await?.with_context(|| {
+                        format!("{} cannot be seen in the window, so nothing was dragged. Scroll until both can be seen.", other.called())
+                    })?;
+                }
+                let mut ask = json!({"op":"drag","ref":from.reference,"to":to.reference});
+                if let (Some(a), Some(b)) = (&from.spot, &to.spot) {
+                    ask = point(&from, a);
+                    ask["op"] = json!("point");
+                    ask["windowId"] = json!(from.window);
+                    ask["to"] = point(&to, b);
+                    if let Some(place) = place {
+                        ask["to"]["place"] = json!(place);
+                    }
+                } else if let Some(place) = place {
+                    ask["place"] = json!(place);
+                }
+                self.act(&from, ask).await?;
+                self.cursor = None;
+                let done = format!("Dragged {} to {}.", from.called(), to.called());
+                self.after(&done, 600).await?
+            }
             "press_key" => {
                 let id = self.target(&window_of(args)).await?;
                 let wins = self.windows().await?;
@@ -2497,6 +2790,12 @@ impl Simple {
                         self.show_part(&v, &id, &words, 1)
                     ),
                     Err(e) if e.to_string().contains("NOT_FOUND") => {
+                        if let Some(rows) = self.drawn(&id, &words).await {
+                            return Ok((
+                                format!("\"{words}\" is there. {DRAWN}\n{rows}"),
+                                None,
+                            ));
+                        }
                         let now = self.read(&id, "", 1).await?;
                         bail!(
                             "\"{words}\" did not appear in {seconds} seconds. The window now:\n{now}"
@@ -2522,8 +2821,14 @@ impl Simple {
                     .take()
                     .context("Take a new screenshot first, then give a point in it.")?;
                 let (x, y) = (count(args, "x", 0), count(args, "y", 0));
-                self.engine(json!({"op":"visual","action":"point","frame":frame,"x":x,"y":y}))
-                    .await?;
+                let mut ask = json!({"op":"visual","action":"point","frame":frame,"x":x,"y":y});
+                let mut done = format!("Clicked at {x}, {y}.");
+                if !args["to_x"].is_null() || !args["to_y"].is_null() {
+                    let (to_x, to_y) = (count(args, "to_x", x), count(args, "to_y", y));
+                    ask = json!({"op":"visual","action":"gesture","gesture":"drag","frame":frame,"x":x,"y":y,"toX":to_x,"toY":to_y});
+                    done = format!("Dragged from {x}, {y} to {to_x}, {to_y}.");
+                }
+                self.engine(ask).await?;
                 self.typing = Typing::default();
                 self.cursor = window.clone();
                 if let Some(w) = window {
@@ -2531,11 +2836,11 @@ impl Simple {
                 } else {
                     self.window = None;
                     return Ok((
-                        format!("Clicked at {x}, {y}. Take a new screenshot to see the result."),
+                        format!("{done} Take a new screenshot to see the result."),
                         None,
                     ));
                 }
-                self.after(&format!("Clicked at {x}, {y}."), 450).await?
+                self.after(&done, 450).await?
             }
             _ => bail!(
                 "There is no tool named {name}. Use one of: {}.",
@@ -2569,6 +2874,12 @@ impl Simple {
             none if none.is_empty() => "There was nothing to close.".to_owned(),
             closed => format!("Closed: {closed}."),
         };
+        // What the user wanted to have is what they look at next.
+        if let Some(id) = v["kept"][0].as_str() {
+            let _ = self
+                .engine(json!({"op":"window","action":"focus","windowId":id}))
+                .await;
+        }
         if !names("open").is_empty() {
             out += &format!(" Left open: {}.", names("open"));
         }
@@ -2600,10 +2911,10 @@ impl Simple {
         .trim_start()
         .to_owned())
     }
-    async fn open_app(&mut self, name: &str, show: bool) -> Result<String> {
+    async fn open_app(&mut self, name: &str) -> Result<String> {
         ensure!(!name.is_empty(), "Give the app name, e.g. Notes.");
         if validation::web_address(name) {
-            return self.open_website(name, "", show).await;
+            return self.open_website(name, "").await;
         }
         let wins = self.windows().await?;
         self.remember(&wins);
@@ -2639,12 +2950,6 @@ impl Simple {
                     }
                 }
             }
-            if show {
-                let front = json!({"op":"window","action":"focus","windowId":id});
-                self.engine(front).await?;
-                let theirs = json!({"op":"tidy","action":"note","windowId":id,"show":true});
-                let _ = self.engine(theirs).await;
-            }
             let more = if open.len() > 1 {
                 format!(
                     " It has {} windows:\n{}",
@@ -2665,16 +2970,12 @@ impl Simple {
         }
         let app = installed(name)?;
         self.leave();
-        let mut launch = json!({"op":"launch","app":app});
-        if show {
-            launch["show"] = json!(true);
-        }
-        let v = self.engine(launch).await?;
+        let v = self.engine(json!({"op":"launch","app":app})).await?;
         let app = v["app"].as_str().unwrap_or(&app).to_owned();
         let behind = if v["behind"] == true { BEHIND } else { "" };
         self.opened(&format!("{app}{behind}"), &app, &v).await
     }
-    async fn open_website(&mut self, url: &str, browser: &str, show: bool) -> Result<String> {
+    async fn open_website(&mut self, url: &str, browser: &str) -> Result<String> {
         let url = url.trim();
         let url = if url.contains("://") {
             url.to_owned()
@@ -2702,9 +3003,6 @@ impl Simple {
         let mut launch = json!({"op":"launch","app":url});
         if let Some(b) = &within {
             launch["browser"] = json!(b);
-        }
-        if show {
-            launch["show"] = json!(true);
         }
         let v = self.engine(launch).await?;
         // The very tab that was opened, once its page was loaded.
@@ -2868,8 +3166,7 @@ impl Simple {
         }
         let t = &self.typing;
         let ready = self.cursor.as_ref() == Some(&window) || t.focused;
-        // Several lines are not typed by keys, where a return could send what is there so far. The
-        // empty box with the cursor takes them whole.
+        // The empty box with the cursor takes several lines whole. Else they are typed.
         if lines && ready {
             let at = |c: &&Control| {
                 c.window == window
@@ -2992,6 +3289,32 @@ impl Simple {
         }
         Ok(())
     }
+    /// Types a table into a sheet, or several lines into a box, where nothing takes them whole.
+    async fn type_block(
+        &mut self,
+        window: &str,
+        into: Option<&Control>,
+        text: &str,
+        sheet: bool,
+    ) -> Result<String> {
+        let how = if sheet { "cells" } else { "lines" };
+        let mut press = json!({"op":"press","windowId":window,"block":text,"as":how});
+        if let Some(c) = into {
+            if !sheet {
+                // Replaces what is in the box, as everywhere.
+                self.type_over(c, "").await?;
+            } else {
+                press["into"] = json!(c.inner.as_ref().unwrap_or(&c.reference));
+            }
+        }
+        self.boxed = None;
+        self.on(window);
+        self.engine(press).await?;
+        self.cursor = Some(window.to_owned());
+        let parts = text.split(['\n', '\t']).count();
+        let done = format!("Typed {parts} {how}, one after the other.");
+        self.after(&done, 400).await
+    }
     /// Where a text box is among those of its window, to find it again after the next look.
     fn place_of(&self, c: &Control) -> Boxed {
         let all = self.boxes(&c.window);
@@ -3042,6 +3365,23 @@ impl Simple {
         }
         let enter = flag(args, "enter") || flag(args, "submit");
         let mut done = "Typed the text.".to_owned();
+        // A sheet in a web page takes a table cell by cell, as a hand types it. So does a form.
+        let whole = text.trim_end_matches(['\r', '\n']).replace("\r\n", "\n");
+        if whole.contains(['\t', '\n']) {
+            let window = self.target(&window_of(args)).await?;
+            if self.typing.window != window {
+                self.read(&window, "", 1).await?;
+            }
+            let drawn = self.pictures.often.contains(&window);
+            let web = crate::validation::browser(&self.app);
+            if web && (whole.contains('\t') || drawn) {
+                let into = match wanted(args).is_empty() {
+                    true => None,
+                    false => Some(self.control(args, Kind::Field).await?),
+                };
+                return self.type_block(&window, into.as_ref(), &whole, true).await;
+            }
+        }
         let into = if !wanted(args).is_empty() {
             Some(self.control(args, Kind::Field).await?)
         } else if let Some(c) = self.chosen_cell(args, text.contains(['\t', '\n'])).await? {
@@ -3101,6 +3441,15 @@ impl Simple {
                     // The cursor is there now.
                     (boxed, self.boxed) = (None, None);
                 }
+                // Word by word it takes them. Return could send what is there so far, so the new
+                // lines come with shift.
+                Err(e)
+                    if e.to_string().contains("did not take a direct write")
+                        && is_field(&c.role) =>
+                {
+                    let sheet = whole.contains('\t');
+                    return self.type_block(&c.window.clone(), Some(&c), &whole, sheet).await;
+                }
                 Err(_) if !is_field(&c.role) => bail!(
                     "{} is a {}, not a text box, so nothing was typed. Click it first if it opens one.",
                     c.called(),
@@ -3126,10 +3475,10 @@ impl Simple {
                 self.openers(&window)
             );
             ensure!(ready || t.fields == 0, "{}", self.which_box(&window));
-            ensure!(
-                !text.contains('\n'),
-                "To type several lines, give the name of the text box as control."
-            );
+            if whole.contains(['\n', '\t']) {
+                let sheet = whole.contains('\t');
+                return self.type_block(&window, None, &whole, sheet).await;
+            }
             let mut press = json!({"op":"press","windowId":window,"text":text});
             if let Some(at) = self.box_again(&window) {
                 press["into"] = json!(at);
@@ -3338,6 +3687,26 @@ impl Simple {
         )
     }
 }
+/// Where words in a picture were, as the engine wants it.
+fn point(c: &Control, at: &Spot) -> V {
+    json!({"text":c.label,"x":at.x,"y":at.y})
+}
+/// The words of a picture, a line for each row.
+fn picture_lines(rows: &[Vec<Spot>]) -> String {
+    let (mut out, mut left) = (String::new(), 0);
+    for row in rows {
+        if left > 0 || out.chars().count() > 2500 {
+            left += 1;
+            continue;
+        }
+        out += &short(&words::line(row), 300);
+        out.push('\n');
+    }
+    if left > 0 {
+        out += &format!("({left} more lines, which read_window with find shows)");
+    }
+    out.trim_end().to_owned()
+}
 fn in_menu(path: &[String], items: &[(Vec<String>, String)]) -> String {
     let inside: Vec<&str> = items
         .iter()
@@ -3411,7 +3780,7 @@ mod tests {
                     }
                     *n
                 };
-                if !matches!(string(&r["op"]), "" | "snapshot" | "windows") {
+                if !matches!(string(&r["op"]), "" | "snapshot" | "windows" | "look") {
                     log.lock().unwrap().push(r.clone());
                 }
                 Box::pin(async move {
@@ -3529,6 +3898,7 @@ mod tests {
                 let answer = match string(&r["op"]) {
                     "" => json!({"grants":{"view":true,"interact":true}}),
                     "windows" => json!({"ok":true,"windows":*wins.lock().unwrap()}),
+                    "look" => json!({"ok":true,"items":wins.lock().unwrap()[0]["picture"]}),
                     "snapshot" if r["menu"] == true => {
                         let item = |name: &str, depth: u64| json!({"role":"menuitem","name":name,"depth":depth,"ref":format!("@m:{name}{depth}")});
                         json!({"ok":true,"app":"Notes","title":"T","controls":[item("File",1),{"role":"menu","name":"File","depth":2},
@@ -4126,6 +4496,70 @@ mod tests {
         assert_eq!(page_at(&page), Some(1));
         let editor = [d("document", 2, true), d("button", 2, true)];
         assert_eq!(page_at(&editor), None);
+    }
+    fn drawing(all: &[(&str, i64, i64)]) -> V {
+        let item = |(t, x, y): &(&str, i64, i64)| {
+            let wide = t.chars().count() as i64 * 8;
+            json!({"text":t,"words":[[t, x, wide]],"x":x,"y":y,"w":wide,"h":14})
+        };
+        all.iter().map(item).collect()
+    }
+    #[tokio::test(start_paused = true)]
+    async fn words_in_the_picture_work_like_controls() {
+        let (mut s, _, wins, log) = scene(json!([
+            {"role":"button","name":"Undo","ref":"@s:e1"},{"role":"statictext","value":"Sheet"}]));
+        let sheet = [
+            ("Item", 10, 100),
+            ("Price", 90, 100),
+            ("Tent", 10, 120),
+            ("120", 90, 121),
+            ("Lamp", 10, 140),
+            ("120", 90, 140),
+            ("Undo", 10, 10),
+        ];
+        wins.lock().unwrap()[0]["picture"] = drawing(&sheet);
+        let (text, _, _) = s.call("read_window", &json!({})).await;
+        assert_eq!(
+            text,
+            format!("Window w-1: T (Notes)\nbutton \"Undo\"\ntext: Sheet\n{DRAWN}\nItem | Price\nTent | 120\nLamp | 120")
+        );
+        let last = || log.lock().unwrap().last().cloned().unwrap_or_default();
+        // The name on a control always means the control.
+        s.call("click", &json!({"control":"Undo"})).await;
+        assert_eq!(last()["ref"], "@s:e1");
+        let (text, _, _) = s.call("click", &json!({"control":"Tent","button":"double"})).await;
+        assert!(text.starts_with("Double-clicked \"Tent\"."), "{text}");
+        let sent = last();
+        assert_eq!(
+            (&sent["op"], &sent["text"], &sent["x"], &sent["y"], &sent["gesture"]),
+            (&json!("point"), &json!("Tent"), &json!(26), &json!(127), &json!("double"))
+        );
+        // Two of a kind are never guessed between.
+        let sent = log.lock().unwrap().len();
+        let (text, _, failed) = s.call("click", &json!({"control":"120"})).await;
+        assert!(
+            failed && text.contains("\"120\" #1 (next to Tent) or \"120\" #2 (next to Lamp)"),
+            "{text}"
+        );
+        assert_eq!(log.lock().unwrap().len(), sent);
+        s.call("click", &json!({"control":"120 #2"})).await;
+        assert_eq!((&last()["text"], &last()["y"]), (&json!("120"), &json!(147)));
+        s.call("drag", &json!({"from":"Tent","to":"Lamp","place":"after"})).await;
+        assert_eq!(
+            last()["to"],
+            json!({"text":"Lamp","x":26,"y":147,"place":"after"})
+        );
+        // It says when only the picture changed.
+        wins.lock().unwrap()[0]["picture"][2]["text"] = json!("Boat");
+        let (text, _, _) = s.call("click", &json!({"control":"Undo"})).await;
+        assert!(text.contains("Boat | 120") && !text.contains(SAME), "{text}");
+        let (text, _, _) = s.call("read_window", &json!({"find":"boat"})).await;
+        assert!(text.contains("What has \"boat\"") && text.contains("Boat | 120"), "{text}");
+        // Nothing is typed into words.
+        let (text, _, failed) = s
+            .call("type_text", &json!({"control":"Lamp","text":"x"}))
+            .await;
+        assert!(failed && text.contains("Click it first"), "{text}");
     }
     #[tokio::test]
     async fn a_first_look_never_clicks() {

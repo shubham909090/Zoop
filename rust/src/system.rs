@@ -205,6 +205,151 @@ fn pieces(text: &str) -> Vec<String> {
     out.retain(|p| !p.is_empty());
     out
 }
+/// Where the cursor is, to see later whether it is still there.
+#[cfg(target_os = "macos")]
+struct Mark(*const std::ffi::c_void);
+#[cfg(target_os = "macos")]
+impl Mark {
+    fn new() -> Self {
+        unsafe extern "C" {
+            fn zoop_focus_mark() -> *const std::ffi::c_void;
+        }
+        Self(unsafe { zoop_focus_mark() })
+    }
+    fn same(&self) -> bool {
+        unsafe extern "C" {
+            fn zoop_focus_same(mark: *const std::ffi::c_void) -> i32;
+        }
+        unsafe { zoop_focus_same(self.0) == 1 }
+    }
+}
+#[cfg(target_os = "macos")]
+impl Drop for Mark {
+    fn drop(&mut self) {
+        unsafe extern "C" {
+            fn zoop_focus_release(mark: *const std::ffi::c_void);
+        }
+        unsafe { zoop_focus_release(self.0) }
+    }
+}
+#[cfg(windows)]
+struct Mark(Option<windows::Focus>);
+#[cfg(windows)]
+impl Mark {
+    fn new() -> Self {
+        Self(windows::Focus::new())
+    }
+    fn same(&self) -> bool {
+        unlocked() && self.0.as_ref().is_some_and(|f| f.same())
+    }
+}
+/// What has the cursor.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Place {
+    Line,
+    Lines,
+    /// A page, a drawing or a cell of a table: apps that draw their own sheets.
+    Page,
+    Other,
+}
+pub fn cursor() -> Place {
+    #[cfg(target_os = "macos")]
+    let kind = {
+        unsafe extern "C" {
+            fn zoop_focus_kind() -> i32;
+        }
+        unsafe { zoop_focus_kind() }
+    };
+    #[cfg(windows)]
+    let kind = windows::focus_kind();
+    match kind {
+        1 => Place::Line,
+        2 => Place::Lines,
+        3 => Place::Page,
+        _ => Place::Other,
+    }
+}
+/// One key to the app that was just proven to have the keyboard, while it types a block.
+fn next_key(pid: u32, front: usize, key: &str) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = front;
+        unsafe extern "C" {
+            fn zoop_next_key(pid: u32, combo: *const std::ffi::c_char) -> i32;
+        }
+        std::ffi::CString::new(key).is_ok_and(|k| unsafe { zoop_next_key(pid, k.as_ptr()) } == 1)
+    }
+    #[cfg(windows)]
+    {
+        let _ = pid;
+        windows::next_key(front, key)
+    }
+}
+/// Types a table into a sheet, cell by cell as a hand does it, or several lines into one box.
+/// `ready` has to say yes before every part: the first time, and after that. Returns how many
+/// parts went in, and why it stopped early.
+pub fn type_block(
+    (pid, front): (u32, usize),
+    rows: &[Vec<&str>],
+    sheet: bool,
+    ready: impl Fn(bool) -> bool,
+    go: impl Fn() -> bool,
+) -> (usize, Option<&'static str>) {
+    const MOVED: &str = "the cursor went somewhere else";
+    let wait = |ms| std::thread::sleep(Duration::from_millis(ms));
+    let start = Mark::new();
+    let mut done = 0;
+    for (i, row) in rows.iter().enumerate() {
+        for cell in row {
+            if !ready(done == 0) {
+                return (done, Some(MOVED));
+            }
+            let mut rest = *cell;
+            // A sheet opens the cell at the first key. What it opened takes the others.
+            if sheet && let Some(first) = cell.chars().next() {
+                let (first, more) = cell.split_at(first.len_utf8());
+                if let (_, Some(why)) = type_text(pid, first, || true, &go) {
+                    return (done, Some(why));
+                }
+                wait(70);
+                rest = more;
+            }
+            if let (_, Some(why)) = type_text(pid, rest, || true, &go) {
+                return (done, Some(why));
+            }
+            done += 1;
+            if !sheet {
+                continue;
+            }
+            // What the sheet proposes after the text goes, so tab does not take it.
+            let own = cell.is_empty() || next_key(pid, front, "delete");
+            wait(20);
+            if !own || !next_key(pid, front, "tab") {
+                return (done, Some("the system refused the keys"));
+            }
+            wait(60);
+            // In a form the cursor is in the next box now, and there are no rows.
+            if rows.len() > 1 && cursor() != Place::Page && !start.same() {
+                return (done, Some("this is a form and no sheet, so fill one box at a time"));
+            }
+        }
+        if i + 1 == rows.len() {
+            break;
+        }
+        // Back to the first column, one row down. Return would send what is in a chat.
+        let keys = match sheet {
+            true => std::iter::once("down").chain(row.iter().map(|_| "left")).collect(),
+            false => vec!["shift+return"],
+        };
+        for key in keys {
+            if !go() || !ready(false) || !next_key(pid, front, key) {
+                return (done, Some(MOVED));
+            }
+            wait(25);
+        }
+    }
+    (done, None)
+}
 /// Type one line into the keyboard focus of `pid` (just proven by
 /// keyboard_target), piece by piece. `ready` repeats those checks once focus
 /// is marked. Before every piece the session must still
@@ -218,48 +363,25 @@ pub fn type_text(
     go: impl Fn() -> bool,
 ) -> (usize, Option<&'static str>) {
     #[cfg(target_os = "macos")]
-    let (same, post) = {
+    let post = |p: &str| {
         unsafe extern "C" {
             fn zoop_type_text(pid: u32, text: *const std::ffi::c_char) -> i32;
-            fn zoop_focus_mark() -> *const std::ffi::c_void;
-            fn zoop_focus_same(mark: *const std::ffi::c_void) -> i32;
-            fn zoop_focus_release(mark: *const std::ffi::c_void);
         }
-        struct Mark(*const std::ffi::c_void);
-        impl Drop for Mark {
-            fn drop(&mut self) {
-                unsafe { zoop_focus_release(self.0) }
-            }
-        }
-        let mark = Mark(unsafe { zoop_focus_mark() });
-        (
-            // Use the whole Mark (not just its field) so it lives as long as the closure.
-            move || {
-                let mark = &mark;
-                unsafe { zoop_focus_same(mark.0) == 1 }
-            },
-            move |p: &str| {
-                std::ffi::CString::new(p)
-                    .is_ok_and(|t| unsafe { zoop_type_text(pid, t.as_ptr()) } == 1)
-            },
-        )
+        std::ffi::CString::new(p).is_ok_and(|t| unsafe { zoop_type_text(pid, t.as_ptr()) } == 1)
     };
     #[cfg(windows)]
-    let (same, post) = {
+    let post = {
         let _ = pid;
-        let focus = windows::Focus::new();
-        (
-            move || unlocked() && focus.as_ref().is_some_and(|f| f.same()),
-            windows::type_text,
-        )
+        windows::type_text
     };
+    let mark = Mark::new();
     // The checks run after the mark, so focus cannot move between them unseen.
     if !ready() {
         return (0, Some("keyboard focus moved"));
     }
     let mut typed = 0;
     for p in pieces(text) {
-        if !same() {
+        if !mark.same() {
             return (typed, Some("keyboard focus moved"));
         }
         if !go() {

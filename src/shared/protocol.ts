@@ -36,9 +36,9 @@ export type AgentResponse = { ok: true; result: unknown } | { ok: false; error: 
 export const GRANT_FOR_OP: Record<Op, Grant> = {
   flow:'interact', web:'interact', batch: 'interact', visual: 'view', shell: 'terminal', status: 'view',
   windows: 'view',
-  snapshot: 'view',
+  snapshot: 'view', look: 'view', point: 'interact',
   control: 'interact', click: 'interact',
-  window: 'interact', launch: 'interact', tidy: 'interact', surface: 'interact', rightClick: 'interact', scroll: 'interact', press: 'interact',
+  window: 'interact', launch: 'interact', tidy: 'interact', surface: 'interact', rightClick: 'interact', drag: 'interact', scroll: 'interact', press: 'interact',
   setValue: 'interact',
   terminal: 'terminal', files: 'files',
 };
@@ -94,7 +94,7 @@ export function parseEngineRequest(input: unknown): EngineRequest {
       try { return filesRequest(r); } catch (e) { throw new ProtocolError((e as Error).message); }
     case 'visual': case 'shell':
       try { return extraRequest(r); } catch (e) { throw new ProtocolError((e as Error).message); }
-    case 'window': case 'launch': case 'tidy': case 'surface': case 'press': case 'control': case 'rightClick': case 'scroll':
+    case 'window': case 'launch': case 'tidy': case 'look': case 'point': case 'surface': case 'press': case 'control': case 'rightClick': case 'drag': case 'scroll':
       try { return navigation(r); } catch (err) { throw new ProtocolError((err as Error).message); }
     case 'status':
     case 'windows':
@@ -175,6 +175,9 @@ export function describeRequest(r: EngineRequest): string {
     case 'press': return 'Sent a key to window ' + r.windowId;
     case 'control': return 'Native control · '+r.action;
     case 'rightClick': return 'Opened context menu for ' + r.ref;
+    case 'drag': return 'Dragged ' + r.ref;
+    case 'look': return 'Read the words in the picture of window ' + r.windowId;
+    case 'point': return (r.to ? 'Dragged' : 'Clicked') + ' words in window ' + r.windowId;
     case 'scroll': return 'to' in r ? 'Scrolled a list to a row' : 'Scrolled ' + r.direction + ' on ' + r.ref;
     case 'status':
       return 'Checked desktop status';

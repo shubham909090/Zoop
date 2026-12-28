@@ -853,6 +853,8 @@ export function createEngine(options: EngineOptions): Engine {
           if (error) refuse("LAUNCH_FAILED", error);
           return {ok:true, app:req.app, next:"Launch requested. List windows to verify startup before interacting."};
         });
+      case "look": case "point": case "drag":
+        refuse("UNAVAILABLE", "Use a screenshot or a gesture here.");
       case "tidy":
         refuse("UNAVAILABLE", "Close the windows you opened one by one here.");
       case "surface":

@@ -28,7 +28,8 @@ mkdir -p "$bin" "$res"
 cp rust/target/release/zoop "$bin/$binary"
 cp rust/target/release/zoop-cli "$bin/"
 cp rust/bin/*darwin-arm64 "$bin/"
-xcrun swiftc -O native/Point.swift -o "$bin/PairkitePoint"
+# As old as Info.plist promises. Else it runs only on the macOS of the build computer.
+xcrun swiftc -O -target arm64-apple-macos13 native/Point.swift -o "$bin/PairkitePoint"
 cp rust/bin/RUST-NOTICES.txt build/icon.icns skills/pairkite/SKILL.md LICENSE THIRD_PARTY_NOTICES.md "$res/"
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

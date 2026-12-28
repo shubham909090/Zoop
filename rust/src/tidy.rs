@@ -668,6 +668,7 @@ impl Engine {
             );
         }
         let (mut closed, mut asks, mut open, mut rest) = (vec![], vec![], vec![], vec![]);
+        let mut stay = vec![];
         // Apps in which something stays open.
         let mut stays = std::collections::HashSet::new();
         // Windows in which links can have opened more.
@@ -698,6 +699,9 @@ impl Engine {
             }
             if kept(&wins, &o) {
                 stays.insert(pid);
+                if let What::Window(id) | What::Tab(id, _) = &o.what {
+                    stay.push(id.clone());
+                }
                 if !name.is_empty() {
                     open.push(label);
                 }
@@ -856,7 +860,7 @@ impl Engine {
         if taken.is_empty() && asks.is_empty() {
             system::ax_rest(Duration::ZERO);
         }
-        let mut done = json!({"ok":true,"closed":closed,"asks":asks,"open":open});
+        let mut done = json!({"ok":true,"closed":closed,"asks":asks,"open":open,"kept":stay});
         let seen = UNSURE.lock().unwrap().remove(&who).unwrap_or_default();
         let unsure: Vec<_> = wins
             .iter()
@@ -1183,6 +1187,7 @@ pub mod native {
         fn zoop_tab_close(pid: u32, wid: u32, n: std::ffi::c_long) -> i32;
         fn zoop_tab_by(pid: u32, wid: u32, id: std::ffi::c_long) -> std::ffi::c_long;
         fn zoop_tab_ids(pid: u32, wid: u32, all: *mut i64, n: usize) -> i32;
+        fn zoop_page_frame(pid: u32, wid: u32, frame: *mut f64) -> i32;
         fn zoop_page(pid: u32, wid: u32, buf: *mut c_char, n: usize) -> i32;
         fn zoop_default_browser(buf: *mut c_char, n: usize) -> i32;
         fn zoop_main_window(pid: u32) -> u32;
@@ -1306,6 +1311,11 @@ pub mod native {
             .into_owned();
         unsafe { free(raw.cast()) };
         Some(text)
+    }
+    /// Where the page of a browser window shows: left, top, width and height.
+    pub fn page_frame(pid: u32, wid: usize) -> Option<[f64; 4]> {
+        let mut frame = [0.; 4];
+        (unsafe { zoop_page_frame(pid, wid as u32, frame.as_mut_ptr()) } == 1).then_some(frame)
     }
     pub fn page(pid: u32, wid: usize) -> Option<(String, bool)> {
         let mut buf = [0 as c_char; 4096];

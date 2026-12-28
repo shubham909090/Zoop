@@ -357,11 +357,9 @@ static BOOL zoop_menu_open(unsigned int pid) {
         if ([item[(id)kCGWindowOwnerPID] unsignedIntValue]==pid && [item[(id)kCGWindowLayer] intValue]==NSPopUpMenuWindowLevel) return YES;
     return NO;
 }
-// Send one shortcut ("cmd+shift+g", "return") as the keyboard would, to the Save
-// or Open panel or the open menu of the app in front. 0: neither, 1: sent, -1: failed.
-int zoop_real_key(unsigned int pid, const char *combo) {
+// `to` is the app that gets it. 0: whatever has the keyboard, as from a real one.
+static int zoop_send_key(pid_t to, const char *combo) {
     @autoreleasepool {
-        if (!AXIsProcessTrusted() || !(zoop_in_panel() || zoop_menu_open(pid))) return 0;
         NSArray<NSString *> *parts = [[NSString stringWithUTF8String:combo ?: ""] componentsSeparatedByString:@"+"];
         NSDictionary *held = @{@"cmd":@[@55,@(kCGEventFlagMaskCommand)],@"shift":@[@56,@(kCGEventFlagMaskShift)],
             @"ctrl":@[@59,@(kCGEventFlagMaskControl)],@"alt":@[@58,@(kCGEventFlagMaskAlternate)],@"option":@[@58,@(kCGEventFlagMaskAlternate)]};
@@ -382,7 +380,7 @@ int zoop_real_key(unsigned int pid, const char *combo) {
             CGEventRef e = CGEventCreateKeyboardEvent(own, k, down);
             if (!e) return;
             CGEventSetFlags(e, flags | extra);
-            CGEventPost(kCGSessionEventTap, e);
+            if (to) CGEventPostToPid(to, e); else CGEventPost(kCGSessionEventTap, e);
             CFRelease(e);
         };
         for (NSString *m in mods) {
@@ -399,6 +397,34 @@ int zoop_real_key(unsigned int pid, const char *combo) {
         }
         if (own) CFRelease(own);
         return 1;
+    }
+}
+
+// Send one shortcut ("cmd+shift+g", "return") as the keyboard would, to the Save
+// or Open panel or the open menu of the app in front. 0: neither, 1: sent, -1: failed.
+int zoop_real_key(unsigned int pid, const char *combo) {
+    if (!AXIsProcessTrusted() || !(zoop_in_panel() || zoop_menu_open(pid))) return 0;
+    return zoop_send_key(0, combo);
+}
+// One key of many for an app that was just proven to have the keyboard.
+int zoop_next_key(unsigned int pid, const char *combo) {
+    return pid && AXIsProcessTrusted() && zoop_front(pid) && zoop_send_key((pid_t)pid, combo)==1;
+}
+// What has the cursor: 1 a box of one line, 2 one of several, 3 a page, a drawing or a cell of a
+// table, 0 anything else.
+int zoop_focus_kind(void) {
+    @autoreleasepool {
+        if (!AXIsProcessTrusted()) return 0;
+        AXUIElementRef sys = AXUIElementCreateSystemWide();
+        AXUIElementSetMessagingTimeout(sys, 0.4);
+        id focused = zoop_attr(sys,kAXFocusedUIElementAttribute);
+        CFRelease(sys);
+        if (!focused || CFGetTypeID((__bridge CFTypeRef)focused)!=AXUIElementGetTypeID()) return 0;
+        NSString *role = zoop_attr((__bridge AXUIElementRef)focused,kAXRoleAttribute) ?: @"";
+        if ([role isEqual:@"AXTextArea"]) return 2;
+        if ([@[@"AXTextField",@"AXComboBox",@"AXIncrementor"] containsObject:role]) return 1;
+        return [@[@"AXWebArea",@"AXCell",@"AXGrid",@"AXTable",@"AXGroup",@"AXLayoutArea",@"AXLayoutItem",@"AXImage",@"AXScrollArea",
+            @"AXApplicationGroup",@"AXUnknown"] containsObject:role] ? 3 : 0;
     }
 }
 
@@ -946,6 +972,33 @@ char *zoop_page_text(unsigned int pid, unsigned int wid) {
         if (range) CFRelease(range);
         NSString *all = CFBridgingRelease(text);
         return [all isKindOfClass:NSString.class] && all.UTF8String ? strdup(all.UTF8String) : NULL;
+    }
+}
+// The part of the screen where the page of a browser window shows.
+int zoop_page_frame(unsigned int pid, unsigned int wid, double *box) {
+    @autoreleasepool {
+        if (!AXIsProcessTrusted()) return 0;
+        AXUIElementRef app = AXUIElementCreateApplication((pid_t)pid);
+        AXUIElementSetMessagingTimeout(app, 1);
+        id w = zoop_window(app, wid);
+        CFRelease(app);
+        int left = 1500;
+        id e = w ? zoop_web_area((__bridge AXUIElementRef)w,0,&left) : nil;
+        if (!e) return 0;
+        // A long page goes on above and below what is around it.
+        CGRect all = CGRectInfinite;
+        for (int up = 0; e && up < 30; up++) {
+            CGPoint at; CGSize size;
+            id p = zoop_attr((__bridge AXUIElementRef)e,kAXPositionAttribute), s = zoop_attr((__bridge AXUIElementRef)e,kAXSizeAttribute);
+            if (p && s && AXValueGetValue((__bridge AXValueRef)p,kAXValueTypeCGPoint,&at) &&
+                AXValueGetValue((__bridge AXValueRef)s,kAXValueTypeCGSize,&size) && size.width > 1 && size.height > 1)
+                all = CGRectIntersection(all,CGRectMake(at.x,at.y,size.width,size.height));
+            if (CFEqual((__bridge CFTypeRef)e,(__bridge CFTypeRef)w)) break;
+            e = zoop_attr((__bridge AXUIElementRef)e,kAXParentAttribute);
+        }
+        if (CGRectIsNull(all) || CGRectIsInfinite(all) || all.size.width < 2 || all.size.height < 2) return 0;
+        box[0] = all.origin.x; box[1] = all.origin.y; box[2] = all.size.width; box[3] = all.size.height;
+        return 1;
     }
 }
 // The address of the page shown in a browser window. 1 loaded, 2 still loading, 0 no page.

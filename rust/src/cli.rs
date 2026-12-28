@@ -296,6 +296,7 @@ fn parse_command(args: &[String]) -> Result<V> {
         "photo" => a.len() <= 1,
         "history" | "clip" => a.len() <= 1,
         "click" | "double-click" | "right-click" | "record" | "surface" => a.len() == 1,
+        "drag" => matches!(a.len(), 2 | 3),
         "window" if a.first() == Some(&"quit") => {
             a.len() == 3 && !a[2].starts_with("--") && !a[2].trim().is_empty()
         }
@@ -393,6 +394,13 @@ fn parse_command(args: &[String]) -> Result<V> {
                 "Use control ACTION REF [OPTION]"
             );
             "control"
+        }
+        "drag" => {
+            (r["ref"], r["to"]) = (json!(get(0)?), json!(get(1)?));
+            if a.len() == 3 {
+                r["place"] = json!(get(2)?);
+            }
+            "drag"
         }
         "click" | "double-click" | "right-click" | "set-value" | "scroll" => {
             r["ref"] = json!(get(0)?);

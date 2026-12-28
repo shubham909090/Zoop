@@ -14,12 +14,19 @@ export type Navigation =
   | { op: 'tidy'; action: 'close'; keep?: string; for?: string; skip?: string[]; shared?: string[] }
   // show: the user has it now.
   | { op: 'tidy'; action: 'note'; windowId: string; maybe?: true; show?: true; for?: string }
+  // The words that can be seen in a window, read from its picture on that computer.
+  | { op: 'look'; windowId: string }
+  // The pointer goes to such words, where they are now. x and y: where they were.
+  | { op: 'point'; windowId: string; text: string; x: number; y: number; gesture?: 'double' | 'right'; to?: { text: string; x: number; y: number } }
   | { op: 'surface'; surface: string }
   | { op: 'rightClick'; ref: string }
+  | { op: 'drag'; ref: string; to: string; place?: 'before' | 'after' }
   | { op: 'scroll'; ref: string; direction: string; amount: number }
   | { op: 'scroll'; ref: string; to: string }
   | { op: 'press'; windowId: string; key: string; into?: string }
-  | { op: 'press'; windowId: string; text: string; into?: string };
+  | { op: 'press'; windowId: string; text: string; into?: string }
+  // A table cell by cell, or several lines, where nothing takes them in one go.
+  | { op: 'press'; windowId: string; block: string; as: 'cells' | 'lines'; into?: string };
 
 // Only group navigation that doesn't type, submit, close a tab or open another window.
 export function isTabNavigation(key: string): boolean {
@@ -64,6 +71,19 @@ export function navigation(r: Record<string, unknown>): Navigation {
       const skip = { ...(Array.isArray(r.skip) ? { skip: list(r.skip) } : {}), ...(Array.isArray(r.shared) ? { shared: list(r.shared) } : {}) };
       return { op: 'tidy', action: 'close', ...(r.keep === undefined ? {} : { keep: field('keep') }), ...skip, ...own };
     }
+    case 'look': return { op: 'look', windowId: field('windowId') };
+    case 'point': {
+      const spot = (v: unknown) => {
+        const { text, x, y } = (v ?? {}) as Record<string, unknown>;
+        if (typeof text !== 'string' || !text.trim() || text.length > 256 || ![x, y].every(n => Number.isInteger(n) && Math.abs(n as number) <= 32768))
+          throw new Error('Give words that were seen in the window, and where.');
+        return { text, x: x as number, y: y as number };
+      };
+      if (r.gesture !== undefined && r.gesture !== 'double' && r.gesture !== 'right') throw Error('Gesture is double or right.');
+      const place = (r.to as Record<string, unknown> | undefined)?.place;
+      if (place !== undefined && place !== 'before' && place !== 'after') throw Error('Place is before or after.');
+      return { op: 'point', windowId: field('windowId'), ...spot(r), ...(r.gesture ? { gesture: r.gesture } : {}), ...(r.to === undefined ? {} : { to: { ...spot(r.to), ...(place ? { place } : {}) } }) };
+    }
     case 'surface': {
       const surface = field('surface');
       if (!surfaces.includes(surface)) throw new Error('Unsupported system surface.');
@@ -82,6 +102,13 @@ export function navigation(r: Record<string, unknown>): Navigation {
       return {op:'control', ref, action};
     }
     case 'rightClick': return { op: 'rightClick', ref: field('ref') };
+    case 'drag': {
+      const ref = field('ref'), to = field('to');
+      // Both as they were in one and the same read.
+      if (ref === to || ref.split(':e')[0] !== to.split(':e')[0]) throw Error('Drag from one ref to another of the same snapshot.');
+      if (r.place !== undefined && r.place !== 'before' && r.place !== 'after') throw Error('Place is before or after.');
+      return { op: 'drag', ref, to, ...(r.place ? { place: r.place } : {}) };
+    }
     case 'scroll': {
       if (r.to !== undefined) {
         const to = field('to');
@@ -104,6 +131,15 @@ export function navigation(r: Record<string, unknown>): Navigation {
         if(r.key!==undefined || typeof text!=='string' || !text || text.length>2000 || /[\p{C}\p{Zl}\p{Zp}]/u.test(text))
           throw new Error('Type one line of printable text (up to 2000 characters). Press return or tab separately.');
         return { op: 'press', windowId: field('windowId'), text, ...inBox };
+      }
+      if(r.block!==undefined){
+        // A table: tabs between its cells, new lines between its rows. Or several lines of text.
+        const block=r.block;
+        const parts=typeof block==='string'?block.split(/[\t\n]/):[];
+        if(r.key!==undefined || typeof block!=='string' || !block.trim() || block.length>20000 || parts.length>600 ||
+          parts.some(p=>p.length>2000 || /[\p{C}\p{Zl}\p{Zp}]/u.test(p)) || (r.as!=='cells' && r.as!=='lines'))
+          throw new Error('Give a block of printable text as cells or lines (up to 600 parts of 2000 characters).');
+        return { op: 'press', windowId: field('windowId'), block, as: r.as, ...inBox };
       }
       const key = field('key').toLowerCase().replace(/(^|\+)enter$/, '$1return');
       if(key.endsWith('+q') && key.split('+').includes('cmd'))throw Error('For a requested Mac app quit use window quit <windowId> "<exact app name>". Never force quit.');

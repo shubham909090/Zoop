@@ -31,6 +31,9 @@ function describe(request:EngineRequest, result:any):string {
     case 'click':return 'Clicked a control';
     case 'control':return 'Native control · '+request.action;
     case 'rightClick':return 'Opened context menu';
+    case 'drag':return 'Dragged a control';
+    case 'look':return 'Read '+request.windowId+' from its picture';
+    case 'point':return request.to?'Dragged words':'Clicked on words';
     case 'scroll':return 'Scrolled';
     case 'press':return 'Keyboard shortcut';
     case 'status':return 'Checked desktop status';

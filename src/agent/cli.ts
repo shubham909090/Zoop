@@ -328,6 +328,9 @@ function parseCommand(args:string[]):CliCommand {
     case 'right-click':
       need(1);
       return {kind:'engine',request:{op:'rightClick',ref:rest[0]}};
+    case 'drag':
+      if(rest.length!==2&&rest.length!==3)throw Error('Use drag REF REF [before|after]');
+      return {kind:'engine',request:parseEngineRequest({op:'drag',ref:rest[0],to:rest[1],place:rest[2]})};
     case 'double-click':
       need(1);
       return {kind:'engine',request:{op:'click',ref:rest[0],double:true}};
