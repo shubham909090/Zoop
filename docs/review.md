@@ -21,7 +21,7 @@ npm ci --ignore-scripts
 npm run check
 npm run build:cli -- --source
 npm pack ./release/cli --pack-destination release
-npm install --prefix ./release/review --ignore-scripts ./release/pairkite-cli-0.6.4-source.0.tgz
+npm install --prefix ./release/review --ignore-scripts ./release/pairkite-cli-0.6.3-source.0.tgz
 npm ci --prefix qa/session --ignore-scripts
 node --import tsx qa/session/standalone.mjs ./release/review/node_modules/@pairkite/cli/pairkite.cjs
 ```

@@ -43,5 +43,5 @@ Each action uses three warm-ups and 40 timed runs per route. p50 and p95 in mill
 
 The largest improvement was removing calls between screen transitions. Individual relay clicks, text entry and the multi-read did not improve in this run. Sub-millisecond differences are sensitive to machine load. A previous photo taking 250 ms or longer enables pacing for one minute on supporting peers. That cut slow transfers here but increased median screenshot latency. A photo always needs separate permission. A flow never takes one automatically.
 
-The transport reuses at most one previous eligible control list per direction, drops it on permission changes and rebinds unchanged rows to the fresh snapshot ID. It never substitutes an old accessibility read for a new one. CLI and MCP use the same flow syntax. See [the client guide](../cli/README.md#move-through-a-menu-in-one-call).
+The transport reuses at most one previous eligible control list per direction, drops it on permission changes and rebinds unchanged rows to the fresh snapshot ID. It never substitutes an old accessibility read for a new one. CLI and MCP use the same flow syntax. See [the client guide](cli.md#move-through-a-menu-in-one-call).
 

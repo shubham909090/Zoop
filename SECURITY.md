@@ -34,7 +34,7 @@ If anything looks wrong, use **End** on the banner, close the app and check what
 
 ## Standalone Node CLI in source
 
-The CLI can join an attended session without the helper desktop. The owner still approves in Zoop. Use a fresh invite in the private prompt. Configure private servers explicitly in the [CLI profile](cli/README.md#installation-details) before joining. The default uses public PeerJS signaling, STUN and an optional encrypted iroh fallback. Treat connection metadata as visible to service operators.
+The CLI can join an attended session without the helper desktop. The owner still approves in Zoop. Use a fresh invite in the private prompt. Configure private servers explicitly in the [CLI profile](docs/cli.md#installation-details) before joining. The default uses public PeerJS signaling, STUN and an optional encrypted iroh fallback. Treat connection metadata as visible to service operators.
 
 The viewer uses a temporary loopback HTTP port. Its private link acts as a short-lived viewing credential. Keep it out of chats, logs and public browsers. The viewer exposes only the approved live stream. It never accepts agent commands. Closing the tab stops polling. End the viewer process to invalidate the link immediately.
 

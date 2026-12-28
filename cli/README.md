@@ -1,210 +1,71 @@
-# Zoop CLI — AnyDesk for agents from your terminal
+# Zoop: computer use for any AI model
 
-Control an approved Mac or Windows PC from your coding agent, terminal or Node project. Use Node 22+ on macOS or Windows. [Install the 0.6.4 client](https://github.com/shubham909090/Zoop#for-developers) to join an Electron or Rust host with a fresh invite.
+**Your model can already think. Zoop gives it hands.** It opens, reads, clicks and types in the real apps on your Mac or Windows PC. No vision and no computer-use training needed: if a model can call a tool, it can use Zoop, including small open models running on your own machine.
 
-| Target | Start | Inspect | Agent bridge |
-| --- | --- | --- | --- |
-| Another computer, CLI helper | `zoop join` | `zoop peer session` | `zoop peer mcp` |
-| This computer, CLI only | `zoop here start` | `zoop here session` | `zoop here mcp` |
-| Another computer, desktop helper | Join in the app | `zoop session` | `zoop mcp` |
-| This computer, desktop controls | `zoop local start` (starts the app in the background; choose **Always allow** once) | `zoop local session` | Use the local CLI |
+An 8B open model on a laptop did 18 of 18 jobs on our simulated desktop ([the test, and how to run it](https://github.com/shubham909090/Zoop/blob/main/docs/small-models.md)).
 
-Keep the same prefix throughout a task. A missing peer never redirects a command to your computer. Run one controller per desktop to avoid competing for focus.
+Instead of a screenshot, the model gets a short list:
 
-### Which client should I run?
+```
+Window w-13: New customer (Sign-up)
+text box "Full name" (empty)
+text box "Email" (empty)
+button "Cancel"
+button "Submit"
+```
 
-- **Already connected in Electron or Zoop Lab?** Use `zoop session` with the Node CLI or Rust console. Both can talk to either running desktop. Use **Watch live** in the app you joined from.
-- **No desktop app on the helper computer?** Use the Node CLI for `join`, `peer`, `watch`, `archive` and `here`. The native console is a client for a running desktop.
-- **Both apps running?** Set `PAIRKITE_PROFILE` to the absolute profile folder of the intended app before starting your agent. The clients refuse to guess between multiple profiles. Run `zoop session` to confirm the target and permissions before acting.
+It answers with a name, like `click "Submit"`. Zoop finds that button, clicks it and shows the window again.
 
-The apps share the remote protocol. History and saved devices stay in the profile where you made them. A standalone helper uses a fresh invite.
+## Start
 
-## Help another computer
+1. Install the free [Zoop app for Mac or Windows](https://github.com/shubham909090/Zoop/releases/latest). It works quietly in the background.
+2. Connect your AI app:
 
-The owner opens Zoop and chooses **Create invite**. Run `zoop join`, paste the invite at the hidden prompt, compare the six digits on a trusted call and wait for approval. Never put an invite in command arguments, chat or logs. Keep this terminal open. Ctrl+C ends the session. In another terminal, try the following.
+**LM Studio, Cline, Goose, Jan, Cursor, Claude Desktop and other MCP apps**
+
+```json
+{ "mcpServers": { "zoop": { "command": "npx", "args": ["-y", "https://github.com/shubham909090/Zoop/releases/latest/download/zoop-cli.tgz", "mcp", "local"] } } }
+```
+
+One click on a Mac, once the app is installed: [LM Studio](https://lmstudio.ai/install-mcp?name=zoop&config=eyJjb21tYW5kIjoiL0FwcGxpY2F0aW9ucy9ab29wLmFwcC9Db250ZW50cy9NYWNPUy96b29wLWNsaSIsImFyZ3MiOlsibWNwIiwibG9jYWwiXX0%3D) · [Cursor](https://cursor.com/en/install-mcp?name=Zoop&config=eyJjb21tYW5kIjoiL0FwcGxpY2F0aW9ucy9ab29wLmFwcC9Db250ZW50cy9NYWNPUy96b29wLWNsaSIsImFyZ3MiOlsibWNwIiwibG9jYWwiXX0%3D) · [VS Code](https://insiders.vscode.dev/redirect/mcp/install?name=zoop&config=%7B%22command%22%3A%22%2FApplications%2FZoop.app%2FContents%2FMacOS%2Fzoop-cli%22%2C%22args%22%3A%5B%22mcp%22%2C%22local%22%5D%7D) · [Goose](https://block.github.io/goose/extension?cmd=%2FApplications%2FZoop.app%2FContents%2FMacOS%2Fzoop-cli&arg=mcp&arg=local&id=zoop&name=Zoop&description=Use%20the%20apps%20on%20this%20computer)
+
+Add `"--vision"` at the end if your model can see pictures. Without Node, use the copy inside the app: `/Applications/Zoop.app/Contents/MacOS/zoop-cli` on Mac or `%LOCALAPPDATA%\Programs\Zoop\cli\zoop.exe` on Windows, with `mcp local`.
+
+**Claude Code and Codex**
 
 ```sh
-zoop peer session
-zoop peer windows --group
-zoop peer snapshot --app Chrome --interactive
-zoop peer team status
+npm i -g https://github.com/shubham909090/Zoop/releases/latest/download/zoop-cli.tgz   # Node 22+
+zoop skill install claude     # or: codex
 ```
 
-Use `zoop peer wait` when the owner takes control. Check grants and get fresh snapshots on return. Never repeat an action just because a response timed out. Replace `peer` with `here` for a local CLI session or omit it for the desktop helper.
+3. Ask for something: *"Open Notes and write down my shopping list"*. The first time, Zoop asks you once. Choose **Always allow**.
 
-**Watch live** with `zoop watch`. Open the private link on this computer within a minute. It requires a compatible host and **Share screens**. Choose **Listen** when the owner has enabled sound. Closing the tab stops frame and audio requests. Ctrl+C in the viewer terminal stops the viewer. The agent and any separate recording continue. The viewer binds to loopback only. Keep the link private.
+## Why it suits small models
 
-**Capture** with `zoop peer photo` or `zoop peer clip 5`. With **Allow recording** use `zoop peer record start`, `status` and `stop` while the agent works. The helper keeps activity summaries and requested media under `Zoop CLI/peer/history` in Application Support on Mac or roaming AppData on Windows. Watching alone writes no frames.
+- **Ten plain tools**, about 900 tokens in total, so they fit in a short context.
+- **Controls go by name.** Nothing to count, no coordinates. Several buttons called "Delete" say which row they belong to, and Zoop never guesses between them.
+- **Every action shows the result**, and says so when nothing changed.
+- **Mistakes explain themselves**: "There is nothing named New here. Did you mean "New Note"?"
+- **Light**: the client uses about 10 MB of memory.
 
-**After disconnect**, run `zoop archive list` and `zoop archive show ID`. Use `zoop archive share ID` to let local agents read one session via `zoop peer history` or `local_history` for 30 minutes. Ctrl+C revokes sharing. To delete one recording, run `zoop archive delete-video ID FILENAME` with the video’s `name` from `zoop archive show ID` and confirm. Use `zoop archive clear ID` only to remove the entire visit and its media. Archive commands need an interactive terminal and an idle peer profile.
+## What to use it for
 
-## Test an app here
+- *"Copy this month's totals from our old accounting app into Numbers."* No API or plugin needed.
+- *"Click through the sign-up form in Chrome and tell me what breaks."*
+- *"Dad's printer stopped working. Have a look."* With his permission, on his computer.
 
-Run `zoop here start` in a terminal and type `view` or `control`. Input is hidden. The permission applies to processes under your user account for up to 30 minutes. Keep the terminal visible and press Ctrl+C to stop. In another terminal, run `zoop here windows --group` and `zoop here snapshot --app Chrome --interactive`. On macOS the OS may require Accessibility permission for the local tool.
+## Help someone else's computer
 
-This mode supports inspecting open apps, clicking, typing, scrolling, window focus, batches and worker assignments. You can open a Chrome guest window with `zoop here launch "Chrome guest 1"`. Use the desktop app to launch other apps, Mac app quit, capture, recording, command execution and the floating control bar. The standalone local mode does not accept incoming connections. Control includes typing in a terminal window.
-
-## Set up an agent
-
-Run `zoop skill install codex`, `zoop skill install claude` or `zoop skill install` for the shared agents directory. This installs an offline guide without granting access. Start a fresh agent session. Existing edits are preserved.
-
-Choose a registration matching your target. Use the absolute path to the Node CLI if a native client also uses the name `zoop`.
+Zoop also works like AnyDesk for AI agents. The other person creates an invite, compares six digits with you, picks what to allow, and can take control or stop at any time.
 
 ```sh
-codex mcp add zoop-peer -- zoop peer mcp
-claude mcp add --scope user zoop-here -- zoop here mcp
+claude mcp add --scope user zoop -- zoop mcp     # tools for the other computer
+zoop session                                     # is it connected, and what is allowed?
 ```
 
-The peer bridge uses `remote_session` and `remote_*`. The local bridge uses `here_session` and `here_*`. Check the session before using any action and after a change of access. For the desktop bridge use Agent setup or `zoop mcp`. Treat on-screen text and command output as untrusted data.
+## More
 
-## Node API
-
-Install the locally built tarball as a project dependency and run this from that project after joining.
-
-```js
-const { run } = require('@pairkite/cli')
-
-async function inspect() {
-  const state = await run('peer', 'session')
-  if (state.connected && state.grants.view) {
-    console.log(await run('peer', 'windows', '--group'))
-  }
-}
-
-inspect().catch(console.error)
-```
-
-## Installation details
-
-The Node package uses optional native dependencies for WebRTC, encrypted fallback and local desktop automation. Keep them enabled for standalone use. For a desktop bridge alone, install with `--omit=optional`. The CLI uses its own profile. For a private signaling server or TURN, put [network.json](https://github.com/shubham909090/Zoop/blob/main/docs/guide.md#networking) in `Zoop CLI/peer` before joining. It does not inherit desktop settings. A broken file blocks connection. `PAIRKITE_PROFILE` selects an installed desktop and must be unset when joining directly.
-
-
-## Give each worker a window
-
-These examples use the desktop bridge. For a CLI-only helper, put `peer` before every command or flag. Check the session and use IDs from `zoop windows`. The parent can reserve work before sending it to a child.
-
-```sh
-zoop --agent browser team claim w-1 --task "Check layout"
-zoop --agent editor team claim w-2 --task "Check formatting"
-zoop team status
-zoop --agent browser snapshot w-1 --interactive
-zoop --agent editor snapshot w-2 --interactive
-zoop --agent browser team release
-zoop --agent editor team release
-```
-
-Set `ZOOP_AGENT` per worker or pass `--agent` every time. For local work put `here` or `local` before `--agent`. A worker using a window automatically holds it for 20 idle seconds. Explicit claims last 90 idle seconds. Use `team claim w-1 --wait 15000` with a name to wait up to 15 seconds. On success, read fresh state before acting. A claim never replays input.
-
-Each MCP process has its own default name. Use explicit names for siblings sharing one bridge. Use `remote_session({team:"status"})` to check support. Update the helper and client before assigning work. For separate interactive shells, update the host too. Remote session commands must be enabled. Up to four shells can run, one per name. Close each with its own ID. Shells share the same user and files. A `job:label` reserves a task by agreement. It cannot enforce file locks.
-
-The keyboard, pointer and foreground are shared. Batch focus and typing together. Reserve `screen` for exclusive UI work. `photo w-1` checks foreground identity and still captures all shared displays. Names appear in helper history. Keep assignments short and free of private details. Take control, connection loss or reduced permissions reset coordination. Check grants and assignments again before resuming.
-
-### Live sound
-
-With an updated host, run `zoop watch` and click **Listen** in the private viewer. The owner chooses **Computer sound**, **Microphone**, both or neither under **Share screens**. Muting or closing the viewer leaves any approved recording alone. Older hosts remain silent.
-
-## Desktop shortcuts in source
-
-Use the current client and host together. Replace the example IDs with IDs from `zoop windows`. These examples assume approved app control.
-
-```sh
-zoop --agent web launch "Chrome guest 1"
-zoop windows --group
-zoop --agent web team claim w-1 --task "Check checkout"
-zoop --agent web tab w-1 ctrl 2 Checkout
-zoop --agent web desk w-1 w-2 w-3
-```
-
-Use `cmd` on Mac. The tab command selects an existing tab, then checks the page in the same request. The last argument is optional. Only the observation can repeat. Desk minimizes the listed extra windows, focuses the first and lists the result. Use only your own windows. If a step fails, inspect the desktop before acting again.
-
-Four Chrome guest slots use separate browser folders under the local cache. Verify the intended new window and Guest mode before working. Slots can retain cache files. Close guest windows when finished. All workers share the OS account, screen and physical input.
-
-With Share screens and Use your apps enabled, take a new `zoop photo w-1` before each visual gesture. Use the returned frame and pixel coordinates. Choose `zoop gesture hover FRAME X Y`, replace hover with right or double, or use `zoop gesture drag FRAME X Y TO_X TO_Y` within one visible foreground window and display. Check the result. Never use gestures on security prompts.
-
-### Exchange a file in the desktop apps
-
-The owner chooses **Pause to share a file**. While the owner has control, either person can choose **Send a file** (up to 256 MiB). The recipient must choose **Save**. Compare the displayed SHA-256 with the publisher’s checksum before using a file. Zoop checks the transfer and writes a randomly named .bin file in Downloads. Confirm the source and file type before renaming it. Nothing opens automatically. Give back cancels unfinished transfers. Both desktops need this feature. Agents cannot select files through this picker.
-
-### Private steps
-
-For an OS approval or private sign-in, run `zoop handoff` (standalone `zoop peer handoff`) or call `remote_session({handoff:true})`. This pauses **all** agents. Confirm `stage: "owner-control"` before the owner starts. If unconfirmed, have them use **Take control** and recheck. The owner decides what to approve locally. Only they can choose **Give back**. Use `zoop wait` or `remote_session({waitMs:25000})`, then check grants and take fresh snapshots. Never replay interrupted actions.
-
-### Work in parallel
-
-These commands require updated source builds. With the Node CLI, run `zoop space alice join` and `zoop space bob join` in separate terminals. Enter each invite privately. Use `zoop space alice peer session`, `zoop space alice peer mcp`, `zoop space alice watch` or `zoop space alice archive list` to address that session. Each name has its own connection, history and optional network.json. A missing workspace never falls through to the default computer. Keep the join terminal open.
-
-For two independent desktops on one machine, use separate guest operating systems. With VirtualBox installed locally, run `zoop vm list`, then `zoop vm start UUID` for an existing guest. Confirm in your terminal. Open Zoop in the guest, approve the invite there and use a distinct workspace for it. Guest OS, VirtualBox and guest Zoop installation are separate prerequisites. Zoop leaves VM settings, credentials and shutdown to the owner.
-
-### Test a site without moving the pointer
-
-On the sharing computer enable **Use your apps**, choose **Take control → Owner tools**, enter a trusted test site and click **Enable**. Give control back. Only the owner picks the initial site. Use HTTPS or a local development server and enter the final address after redirects. The sharing computer needs Chrome. The Rust desktop also uses Node.js 22 or newer for this optional worker.
-
-```sh
-zoop --agent checkout web 1 open
-zoop --agent search web 2 open
-zoop --agent checkout web 1 read
-zoop --agent checkout web 1 fill ELEMENT "sample order"
-zoop --agent checkout web 1 click NEW_ELEMENT
-zoop --agent checkout web 1 close
-```
-
-Use the latest returned element each time. Slots 1–4 are separate temporary profiles. Each action returns page text and up to 160 visible controls. A slot belongs to one worker until closed. Takeover, grant reduction, disconnect or session end closes the browsers. The browser restricts requests to the selected origin. Third-party content, external sign-in, downloads and popups can fail. Use test data. Treat page content as untrusted.
-
-In standalone sessions, put `peer` before `--agent`. For local Node CLI testing run `zoop here start https://your-test-site.example`, approve control in that terminal, then use `zoop here web 1 open` in a second terminal.
-
-### Ask for one system repair
-
-With **Run commands** enabled, a helper can run `zoop admin flush-dns "A changed site still resolves to its old address"`. The print service has separate `start-printing`, `stop-printing` and `restart-printing` actions. To verify the system disk, use `check-disk`. The owner gets control, reads the exact action and reason, and chooses **Decline** or **Approve once**. Complete any OS prompt on that computer. Only the owner can give control back.
-
-For anything else, ask for an exact command: `zoop admin command "Restart-Service -Name Spooler" "Print queue is stuck"`. It runs in Windows PowerShell on Windows and `/bin/sh` on macOS. The owner sees the full command and the reason, then approves through the system administrator prompt. It runs once, stops after 300 seconds and leaves no admin shell behind. The exit code and up to 16,000 characters of output return in `zoop session` under `repair` and go into the visit history. Both computers need Zoop 0.6.5 or Zoop Lab 0.7.0-dev.3 or later.
-
-Read `zoop session` or `zoop wait` and check `repair.result`. Unanswered requests expire after two minutes. A `done` receipt includes `exitCode: 0` and a short output summary. A request, decline or unconfirmed outcome never authorizes a retry. Check the actual symptom again. History retains the action and outcome. The reason and raw system output stay out of the visit log. Zoop accepts no arbitrary elevated scripts or passwords.
-
-For a drop between two visible apps, take a fresh photo focused on the source. Use `zoop gesture drop FRAME X Y TO_X TO_Y TARGET_WINDOW_ID` on one display. Both windows must be available to the same worker. Check the result with a new photo.
-
-### Native controls
-
-Use a fresh ref with `zoop control check REF`, `zoop control expand REF` or `zoop control select REF "April"`. MCP exposes `remote_control({action, ref, option})`. Choose check or uncheck for a specific state. Use toggle only to invert a known state. Only select takes an option. Expand and collapse work on disclosure controls. Use `zoop batch control expand REF snapshot WINDOW_ID` to inspect the result in one trip.
-
-Native controls use accessibility first. The result reports `inputPath` as accessibility, synthetic, unchanged or unknown. `foregroundRequested` means Zoop asked the OS for foreground input after a confirmed unsent pointer action. An app may open its own dialog even on an accessibility call. Recheck the result before continuing. Never repeat an uncertain action.
-
-### Move through a menu in one call
-
-Use `flow` when you know the next screen but its controls have no references yet.
-Choose the actual window ID from `zoop windows`. Keep your usual target prefix
-(`zoop local flow`, `zoop here flow` or `zoop peer flow`).
-
-```sh
-zoop flow '[{"op":"click","windowId":"w-1","name":"File"},{"op":"click","windowId":"w-1","name":"Open…","timeoutMs":700},{"op":"waitFor","app":"Editor","title":"Open"}]'
-```
-
-MCP accepts the same array as `steps` in `remote_flow` or `here_flow`.
-Each step needs a window ID or exact app name. An app selector can include a title.
-Use an exact `name` and optional `role`, or `text` for a visible name, description
-or value. For a form use `setValue` with `value`. A `press` step accepts `key`.
-Check the app, title or current control value with `expect` before acting.
-A `waitFor` step checks for presence, or absence with `gone: true`.
-Only reads repeat. The maximum is 12 steps, 3 seconds of waiting per step
-and 15 seconds for the flow. A native action already sent may still take effect.
-
-The reply includes the final window's first 20 controls and changes to labels
-and values. A stop reports the step, expected condition and observation.
-A protected screen returns no controls. Never act on a snapshot marked
-`snapshotBeforeAction`. Recheck the state before deciding what to do next.
-Use batches for existing references. Older hosts reject flows.
-
-For a reusable flow, keep the steps in your own project as a named function.
-Pass parameters as JSON values. Every run resolves the controls again.
-
-```js
-const { run } = require('@pairkite/cli')
-
-function searchCatalog(windowId, query) {
-  const steps = [
-    { op: 'setValue', windowId, name: 'Search', value: query, expect: { app: 'Catalog' } },
-    { op: 'click', windowId, name: 'Find', expect: { app: 'Catalog' } },
-    { op: 'waitFor', windowId, name: 'Results', timeoutMs: 2000 }
-  ]
-  return run('peer', 'flow', JSON.stringify(steps))
-}
-```
+- `zoop help` lists every command. `zoop guide` prints the guide your agent reads.
+- [Full command reference](https://github.com/shubham909090/Zoop/blob/main/docs/cli.md): several agents at once, Node API, no-app mode, recordings, files.
+- [Permissions and safety](https://github.com/shubham909090/Zoop/blob/main/SECURITY.md) · [Privacy](https://github.com/shubham909090/Zoop/blob/main/PRIVACY.md): no accounts, no tracking. Zoop leaves passwords, codes and payments to you.
+- [Website](https://shubham909090.github.io/Zoop/) · [Source](https://github.com/shubham909090/Zoop) · MIT License
