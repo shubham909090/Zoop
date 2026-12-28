@@ -1,10 +1,13 @@
-//! Five buttons named "Delete" look the same in a list. Each one here gets the text that only
-//! its own row has, so an agent can tell them apart: `button "Delete" row="Pay rent"`.
-//! Nothing is guessed: where the layout does not settle it, there is no row.
+//! Five buttons named "Delete" look the same in a list. Each one here gets the text of the part
+//! of the window that is its own, so an agent can tell them apart: `button "Delete"
+//! row="Pay rent"`. The label says everything found in that part, so it cannot name another
+//! row by mistake. Where the layout gives a button no part of its own, there is no label.
 use crate::*;
 use std::collections::HashSet;
 
 const LONGEST: usize = 60;
+/// A part with more texts than this is a section, not a row.
+const TEXTS: usize = 12;
 
 struct Node<'a> {
     node: &'a V,
@@ -40,13 +43,9 @@ fn told_apart(role: &str) -> bool {
         .iter()
         .any(|r| role.contains(r))
 }
-/// Words that can name a row: not the names of buttons next to it.
+/// What a node says, for the label of the row it is in.
 fn words(n: &V) -> Option<String> {
-    let role = role(n);
-    if role.contains("button") || role.starts_with("menu") || role.contains("window") {
-        return None;
-    }
-    let text = ["name", "value"]
+    ["name", "value"]
         .iter()
         .map(|k| {
             string(&n[*k])
@@ -54,12 +53,7 @@ fn words(n: &V) -> Option<String> {
                 .collect::<Vec<_>>()
                 .join(" ")
         })
-        .find(|t| t.chars().any(char::is_alphanumeric))?;
-    Some(if text.chars().count() > LONGEST {
-        text.chars().take(LONGEST).collect::<String>() + "…"
-    } else {
-        text
-    })
+        .find(|t| t.chars().any(char::is_alphanumeric))
 }
 
 /// `hidden` is true for private parts: neither they nor anything inside them is used.
@@ -94,9 +88,7 @@ pub fn label(tree: &V, controls: &mut [V], hidden: &dyn Fn(&V) -> bool) {
                     && string(&n["name"]).trim().to_lowercase() == name
             })
             .collect();
-        let labels = by_part(&all, &members, &name)
-            .or_else(|| by_order(&all, &members, &name))
-            .unwrap_or_default();
+        let labels = by_part(&all, &members, &name);
         for i in group {
             let at = controls[i]["ref"].as_str().and_then(|r| place.get(r));
             if let Some(text) = at.and_then(|at| labels.get(at)) {
@@ -107,81 +99,89 @@ pub fn label(tree: &V, controls: &mut [V], hidden: &dyn Fn(&V) -> bool) {
 }
 type Labels = HashMap<usize, String>;
 
-/// Each twin sits in a part of the window of its own: a table row, a card, a list item.
-fn by_part(all: &[Node], members: &[usize], name: &str) -> Option<Labels> {
-    let mut texts: Vec<(usize, Vec<String>)> = vec![];
-    for (k, &m) in members.iter().enumerate() {
-        let before = k.checked_sub(1).map(|k| members[k]);
-        let next = members.get(k + 1);
-        let alone =
-            |a: usize| before.is_none_or(|b| b < a) && next.is_none_or(|n| *n >= all[a].end);
-        let (mut part, mut up) = (m, all[m].parent);
-        while up != part && alone(up) {
-            part = up;
-            up = all[up].parent;
-        }
-        let found = if part == m {
-            vec![]
-        } else {
-            (part..all[part].end)
-                .filter(|i| !(m..all[m].end).contains(i))
-                .filter_map(|i| words(all[i].node))
-                .filter(|t| t.to_lowercase() != name)
-                .take(12)
-                .collect()
-        };
-        texts.push((m, found));
-    }
-    let mut seen: HashMap<&String, usize> = HashMap::new();
-    for (_, found) in &texts {
-        for t in found.iter().collect::<HashSet<_>>() {
-            *seen.entry(t).or_default() += 1;
-        }
-    }
-    let labels: Labels = texts
+/// Each twin sits in a part of the window of its own: a table row, a card, a list item. The
+/// smallest one with text in it is the row; it grows only while two rows read the same.
+fn by_part(all: &[Node], members: &[usize], name: &str) -> Labels {
+    // The parts around each twin with no other twin inside, smallest first.
+    let parts: Vec<Vec<HashSet<usize>>> = members
         .iter()
-        .filter_map(|(m, found)| Some((*m, found.iter().find(|t| seen[t] == 1)?.clone())))
+        .enumerate()
+        .map(|(k, &m)| {
+            let before = k.checked_sub(1).map(|k| members[k]);
+            let next = members.get(k + 1);
+            let (mut found, mut at) = (vec![], m);
+            while all[at].parent != at {
+                at = all[at].parent;
+                let end = all[at].end;
+                let alone = before.is_none_or(|b| b < at) && next.is_none_or(|n| *n >= end);
+                // With a private field in it, the label would not say everything.
+                if !alone || (at..end).any(|i| all[i].node.is_null()) {
+                    break;
+                }
+                let texts: HashSet<usize> = (at..end)
+                    .filter(|i| !(m..all[m].end).contains(i))
+                    .filter(|i| words(all[*i].node).is_some_and(|t| t.to_lowercase() != name))
+                    .collect();
+                if texts.len() > TEXTS {
+                    break;
+                }
+                if !texts.is_empty() && found.last() != Some(&texts) {
+                    found.push(texts);
+                }
+            }
+            found
+        })
         .collect();
-    (!labels.is_empty()).then_some(labels)
-}
-/// Rows without a container, as web pages often have them: text, button, text, button. Only
-/// when every twin has its text on the same side and nothing is left over on the other.
-fn by_order(all: &[Node], members: &[usize], name: &str) -> Option<Labels> {
-    let parent = all[members[0]].parent;
-    if members.iter().any(|m| all[*m].parent != parent) {
-        return None;
-    }
-    let texts = |from: usize, to: usize| -> Vec<String> {
-        (from..to)
-            .filter_map(|i| words(all[i].node))
-            .filter(|t| t.to_lowercase() != name)
-            .collect()
+    // What every row says, like "Edit" or "Due:", tells nothing.
+    let said = |texts: &HashSet<usize>| -> HashSet<String> {
+        texts.iter().filter_map(|i| words(all[*i].node)).collect()
     };
-    // Before the first, between each two, after the last.
-    let mut gaps = vec![texts(parent + 1, members[0])];
-    for pair in members.windows(2) {
-        gaps.push(texts(all[pair[0]].end, pair[1]));
+    let mut widest = parts
+        .iter()
+        .map(|p| p.last().map(&said).unwrap_or_default());
+    let mut common = widest.next().unwrap_or_default();
+    for w in widest {
+        common.retain(|t| w.contains(t));
     }
-    gaps.push(texts(all[*members.last()?].end, all[parent].end));
-    let inner = &gaps[1..gaps.len() - 1];
-    if inner.iter().any(Vec::is_empty) {
-        return None;
-    }
-    let (first, last) = (gaps.first()?.is_empty(), gaps.last()?.is_empty());
-    let picked: Vec<String> = match (first, last) {
-        // Text first. A heading above the list adds words to the first gap only.
-        (false, true) => {
-            let own = &gaps[..gaps.len() - 1];
-            let n = own.iter().map(Vec::len).min()?;
-            own.iter().map(|g| g[g.len() - n].clone()).collect()
+    let label = |texts: &HashSet<usize>| -> String {
+        let mut order: Vec<usize> = texts.iter().copied().collect();
+        order.sort_unstable();
+        let mut list: Vec<String> = vec![];
+        for t in order.into_iter().filter_map(|i| words(all[i].node)) {
+            if !common.contains(&t) && !list.contains(&t) {
+                list.push(t);
+            }
         }
-        (true, false) => gaps[1..].iter().map(|g| g[0].clone()).collect(),
-        _ => return None,
+        let text = list.join(" · ");
+        if text.chars().count() > LONGEST {
+            text.chars().take(LONGEST).collect::<String>() + "…"
+        } else {
+            text
+        }
     };
-    if picked.iter().collect::<HashSet<_>>().len() != picked.len() {
-        return None;
+    let mut size = vec![0; members.len()];
+    loop {
+        let labels: Vec<String> = parts
+            .iter()
+            .zip(&size)
+            .map(|(p, s)| p.get(*s).map(&label).unwrap_or_default())
+            .collect();
+        let settled = |i: usize| {
+            !labels[i].is_empty() && labels.iter().filter(|l| **l == labels[i]).count() == 1
+        };
+        let grow: Vec<usize> = (0..members.len())
+            .filter(|i| !settled(*i) && size[*i] + 1 < parts[*i].len())
+            .collect();
+        if grow.is_empty() {
+            return (0..members.len())
+                .filter(|i| settled(*i))
+                .map(|i| (members[i], labels[i].clone()))
+                .collect();
+        }
+        for i in grow {
+            size[i] += 1;
+        }
     }
-    Some(members.iter().copied().zip(picked).collect())
 }
 
 #[cfg(test)]
@@ -214,64 +214,57 @@ mod tests {
             .map(|c| c["row"].clone())
             .collect()
     }
+    fn t(s: &str) -> V {
+        n("statictext", s)
+    }
     #[test]
     fn each_twin_gets_the_text_of_its_own_row() {
         let row = |text: &str, id| {
-            let state = n("statictext", "Due soon");
-            within(
-                "group",
-                vec![
-                    n("statictext", text),
-                    state,
-                    b("Done", id),
-                    b("Delete", id + 1),
-                ],
-            )
+            let done = b("Done", id);
+            within("group", vec![t(text), t("Due"), done, b("Delete", id + 1)])
         };
         let list = within(
             "list",
             vec![row("Buy stamps", 1), row("Pay rent", 3), row("Call", 5)],
         );
         let tree = within("window", vec![n("heading", "Tasks"), list, b("Delete", 9)]);
-        assert_eq!(
-            rows(&tree),
-            [
-                json!("Buy stamps"),
-                json!("Pay rent"),
-                json!("Call"),
-                V::Null
-            ]
+        // The last one shares its part with the others, so it has none of its own.
+        assert_eq!(rows(&tree)[3], V::Null);
+        let tree = within(
+            "window",
+            vec![n("heading", "Tasks"), tree["children"][1].clone()],
         );
+        assert_eq!(rows(&tree), ["Buy stamps", "Pay rent", "Call"]);
     }
     #[test]
-    fn flat_lists_count_only_when_they_settle_it() {
-        let t = |s: &str| n("statictext", s);
-        let (d1, d2) = (b("Delete", 1), b("Delete", 2));
-        let flat = |c: Vec<V>| rows(&within("webarea", c));
-        assert_eq!(
-            flat(vec![
-                t("Tasks"),
-                t("Rent"),
-                b("Done", 7),
-                d1.clone(),
-                t("Bank"),
-                b("Done", 8),
-                d2.clone()
-            ]),
-            [json!("Rent"), json!("Bank")]
+    fn a_label_never_names_a_neighbour() {
+        // Alice's row has no button. Bob's must not be taken for hers.
+        let row = |c: Vec<V>| within("group", c);
+        let one = within(
+            "group",
+            vec![row(vec![t("Alice")]), row(vec![t("Bob"), b("Delete", 1)])],
         );
+        let two = within("group", vec![row(vec![t("Carol"), b("Delete", 2)])]);
+        assert_eq!(rows(&within("window", vec![one, two])), ["Bob", "Carol"]);
+        // Without rows of their own, both names are said.
+        let one = row(vec![t("Alice"), t("Bob"), b("Delete", 1)]);
+        let two = row(vec![t("Carol"), b("Delete", 2)]);
         assert_eq!(
-            flat(vec![d1.clone(), t("Rent"), d2.clone(), t("Bank")]),
-            [json!("Rent"), json!("Bank")]
+            rows(&within("window", vec![one, two])),
+            ["Alice · Bob", "Carol"]
         );
-        // Text on both sides, none in between, or twice the same: no answer is better.
-        for c in [
-            vec![t("Rent"), d1.clone(), t("Bank"), d2.clone(), t("Footer")],
-            vec![t("Rent"), d1.clone(), d2.clone()],
-            vec![t("Rent"), d1.clone(), t("Rent"), d2.clone()],
-        ] {
-            assert_eq!(flat(c), [V::Null, V::Null]);
-        }
+        // A flat list does not say which text belongs to which button.
+        let flat = vec![t("Tasks"), b("Delete", 1), t("Alice"), b("Delete", 2)];
+        assert_eq!(rows(&within("webarea", flat)), [V::Null, V::Null]);
+    }
+    #[test]
+    fn a_row_that_reads_the_same_says_more() {
+        let card = |title: &str, id| {
+            let foot = within("group", vec![t("2 comments"), b("Delete", id)]);
+            within("group", vec![t(title), foot])
+        };
+        let tree = within("window", vec![card("Rent", 1), card("Bank", 2)]);
+        assert_eq!(rows(&tree), ["Rent", "Bank"]);
     }
     #[test]
     fn private_text_never_names_a_row() {

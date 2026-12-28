@@ -1,6 +1,8 @@
 # Zoop: computer use for any AI model
 
-**Zoop lets an AI use the real apps on your Mac or Windows PC: open them, read them, click, type, fill in forms.** The model needs no vision and no computer-use training. If it can call a tool, it can use Zoop, from a small open model in LM Studio to Claude Code and Codex.
+**Your model can already think. Zoop gives it hands.** It opens, reads, clicks and types in the real apps on your Mac or Windows PC. The model needs no vision and no computer-use training: if it can call a tool, it can use Zoop, from a small open model in LM Studio to Claude Code and Codex.
+
+> **An 8B model running on a laptop did 6 of 6 desktop jobs it had never seen.** With our full tool set, made for big agents, the same model had managed 1 of 6. [See the test and run it yourself](docs/small-models.md).
 
 Instead of a screenshot, the model gets a short list, and answers with a name:
 
@@ -22,6 +24,23 @@ It's also **AnyDesk for AI agents**: with their permission, your agent can help 
   <source media="(prefers-color-scheme: dark)" srcset="docs/zoop-home.png">
   <img src="docs/zoop-home-light.png" alt="Zoop with an invitation field, saved devices and a Create invite button">
 </picture>
+
+## What to use it for
+
+**Your own computer, with a model that never leaves it**
+- *"Read me what the school wrote in Mail and add the date to Calendar."*
+- *"Copy this month's totals from our old accounting app into Numbers."* Works with apps that have no API and no plugin.
+- *"Turn on dark mode and mute notifications from Chat."*
+
+**Building and testing software**
+- *"Click through the sign-up form in Chrome and tell me what breaks."*
+- *"Open my app, try every menu, and write down anything that looks wrong."*
+- *"This bug only happens on Windows. Reproduce it on that PC and read me the log."*
+
+**Helping someone else, while they watch**
+- *"Dad's printer stopped working. Have a look."* He presses Allow, sees everything, and can take over at any time.
+- *"Set up this laptop for our new colleague."*
+- *"Find out why the export fails on the customer's computer."*
 
 ## Start in a minute
 
@@ -168,7 +187,7 @@ See [release verification](RELEASE.md) and [how preview updates work](docs/guide
 
 ## Contribute
 
-Start with a reproducible test case in a disposable app. Include the OS, CPU architecture, app version, the expected result and the first failing step. For UI actions, include whether the target was in the background and whether focus moved. Remove invites, desktop contents, command output and user paths before posting. See [security reporting](SECURITY.md) for sensitive issues.
+Start with a reproducible test case in a disposable app. Include the OS, CPU architecture, app version, the expected result and the first failing step. For UI actions, include whether the target was in the background and whether focus moved. Remove invites, desktop contents, command output and user paths before posting. See [security reporting](SECURITY.md) for sensitive issues and [privacy](PRIVACY.md) for what Zoop keeps (no accounts, no tracking).
 
 ## License
 

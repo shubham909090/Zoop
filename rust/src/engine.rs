@@ -1101,7 +1101,8 @@ impl Engine {
                         interactive: r["interactive"] == true,
                     },
                 );
-                if !menu {
+                // A tree with parts left out could put a button in the wrong row.
+                if !menu && d["complete"] == true {
                     rows::label(&d["tree"], &mut controls, &private);
                 }
                 if menu {

@@ -1,6 +1,8 @@
 # Zoop: computer use for any AI model
 
-Zoop lets an AI use the real apps on your Mac or Windows PC: open them, read them, click, type, fill in forms. **The model needs no vision and no computer-use training.** If it can call a tool, it can use Zoop, including small open models running on your own machine.
+**Your model can already think. Zoop gives it hands.** It opens, reads, clicks and types in the real apps on your Mac or Windows PC. No vision and no computer-use training needed: if a model can call a tool, it can use Zoop, including small open models running on your own machine.
+
+An 8B model on a laptop did 6 of 6 desktop jobs it had never seen ([the test](https://github.com/shubham909090/Zoop/blob/main/docs/small-models.md)).
 
 Instead of a screenshot, the model gets a short list:
 
@@ -46,7 +48,11 @@ zoop skill install claude     # or: codex
 - **Mistakes explain themselves**: "There is nothing named New here. Did you mean "New Note"?"
 - **Light**: the client uses about 10 MB of memory.
 
-[How small models did in our test, and how to run it yourself](https://github.com/shubham909090/Zoop/blob/main/docs/small-models.md)
+## What to use it for
+
+- *"Copy this month's totals from our old accounting app into Numbers."* No API or plugin needed.
+- *"Click through the sign-up form in Chrome and tell me what breaks."*
+- *"Dad's printer stopped working. Have a look."* With his permission, on his computer.
 
 ## Help someone else's computer
 
@@ -61,5 +67,5 @@ zoop session                                     # is it connected, and what is 
 
 - `zoop help` lists every command. `zoop guide` prints the guide your agent reads.
 - [Full command reference](https://github.com/shubham909090/Zoop/blob/main/docs/cli.md): several agents at once, Node API, no-app mode, recordings, files.
-- [Permissions and safety](https://github.com/shubham909090/Zoop/blob/main/SECURITY.md). Zoop leaves passwords, codes and payments to you.
+- [Permissions and safety](https://github.com/shubham909090/Zoop/blob/main/SECURITY.md) · [Privacy](https://github.com/shubham909090/Zoop/blob/main/PRIVACY.md): no accounts, no tracking. Zoop leaves passwords, codes and payments to you.
 - [Website](https://shubham909090.github.io/Zoop/) · [Source](https://github.com/shubham909090/Zoop) · MIT License

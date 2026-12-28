@@ -1,7 +1,9 @@
 //! `zoop mcp local`: this computer through a few plain tools, for any model that can
 //! call a tool, including small, open and text-only ones with a short context.
-//! - Controls go by the name on them, looked up in the window as it is now. Two with the same
-//!   name are never guessed between: those get a number, and a number is never reused.
+//! - Controls go by the name on them. A call has to give one whole label of the list the model
+//!   was shown: nothing is read into a part of it, and what it was not shown is never used.
+//! - Two with the same name are never guessed between: they are told apart by their row, or get
+//!   a number, and a number is never reused.
 //! - Every action answers with the window as it is now; nothing has to be asked for twice.
 //! - Replies are short plain text, and an error says what to do next.
 //!
@@ -22,6 +24,7 @@ const MAC: bool = cfg!(target_os = "macos");
 const CHANGED: &str = "The window changed, so nothing was done.";
 const SAME: &str = " Nothing in the window changed.";
 const CALM: &str = " The window looks the same, which is normal for many commands.";
+const END: &str = " Nothing new came up: this is the end, or the list already has everything.";
 const NO_TEXT_BOX: &str = "This window has no text box yet, so nothing was typed.";
 
 pub type Reply = Pin<Box<dyn Future<Output = Result<V>> + Send>>;
@@ -172,6 +175,46 @@ impl Control {
             format!(" in row \"{}\"", self.row)
         }
     }
+    /// Every way to write this control that counts, in the form of `loose`.
+    fn ways(&self) -> Vec<String> {
+        let kind = kind_of(&self.role);
+        let kinds: &[&str] = match kind {
+            "text box" => &["text box", "text field", "textbox", "field", "box", "input"],
+            "dropdown" => &["dropdown", "text box", "field", "box", "menu", "popup"],
+            _ => &[],
+        };
+        let kinds = || kinds.iter().copied().chain([kind, self.role.as_str()]);
+        let (name, row) = (loose(&self.name), loose(&self.row));
+        // The label, with and without its kind.
+        let mut ways: Vec<String> = vec![];
+        for label in [&name, &loose(&self.cell)] {
+            // "#1" is always a number of ours, never a name.
+            if !label.is_empty() && !number_name(label) {
+                ways.push(label.clone());
+                for k in kinds() {
+                    ways.push(format!("{k} {label}"));
+                    ways.push(format!("{label} {k}"));
+                }
+            }
+        }
+        if !self.cell.is_empty() && !name.is_empty() {
+            ways.push(format!("{kind} {} {name}", loose(&self.cell)));
+        }
+        if let Some(n) = self.number {
+            let named = if name.is_empty() {
+                vec![]
+            } else {
+                vec![format!("{name} #{n}"), format!("{kind} {name} #{n}")]
+            };
+            ways.extend([format!("#{n}"), format!("{kind} #{n}")]);
+            ways.extend(named);
+        }
+        if !row.is_empty() {
+            let own: Vec<String> = ways.iter().map(|w| format!("{w} {row}")).collect();
+            ways.extend(own);
+        }
+        ways
+    }
     fn called(&self) -> String {
         match self.number {
             Some(n) if self.label.is_empty() => format!("#{n}{}", self.in_row()),
@@ -190,16 +233,19 @@ struct Typing {
     only: Option<String>,
     focused: bool,
     page: bool,
+    /// Nothing was left out, so what is not listed is not there.
+    whole: bool,
 }
 pub struct Simple {
     backend: Backend,
     agent: String,
     window: Option<String>,
-    /// The app of the window read last.
+    /// The app of the window used last.
     app: String,
     controls: Vec<Control>,
     next: u64,
-    known: Vec<String>,
+    /// The windows seen so far, each with its app.
+    known: HashMap<String, String>,
     /// The last picture, and the window that was in front in it.
     frame: Option<(String, Option<String>)>,
     typing: Typing,
@@ -253,7 +299,7 @@ fn plain(s: &str) -> String {
     let s = s.to_lowercase().replace("...", "").replace('…', "");
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
-/// What a call can point at: typing can only mean a text box, choosing only a dropdown.
+/// What a call can point at: typing can only mean a text box, choosing not a plain button.
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
     Any,
@@ -265,7 +311,7 @@ impl Kind {
         match self {
             Kind::Any => true,
             Kind::Field => is_field(role),
-            Kind::Choice => kind_of(role) == "dropdown",
+            Kind::Choice => kind_of(role) == "dropdown" || ticks(role),
         }
     }
 }
@@ -296,12 +342,18 @@ fn number_name(name: &str) -> bool {
 }
 /// The same words with or without quotes and "in row".
 fn loose(s: &str) -> String {
-    let s = format!(" {} ", plain(&s.replace(['"', '(', ')'], " ")));
-    let s = s
-        .replace(" in row ", " ")
-        .replace(" in ", " ")
-        .replace(" for ", " ");
-    s.trim().to_owned()
+    let s = format!(" {} ", plain(&s.replace(['"', '“', '”', '(', ')'], " ")));
+    s.replace(" in row ", " ").trim().to_owned()
+}
+/// "https://www.example.com:443/a?b" is on example.com.
+fn host_of(address: &str) -> String {
+    let a = address.trim().to_lowercase();
+    let a = a.split_once("://").map_or(a.as_str(), |(_, rest)| rest);
+    let a = a
+        .split(['/', '?', '#', ':', ' '])
+        .next()
+        .unwrap_or_default();
+    a.trim_start_matches("www.").to_owned()
 }
 fn is_field(role: &str) -> bool {
     matches!(role, "edit" | "input")
@@ -437,7 +489,7 @@ impl Simple {
             app: String::new(),
             controls: vec![],
             next: 1,
-            known: vec![],
+            known: HashMap::new(),
             frame: None,
             typing: Typing::default(),
             seen: Default::default(),
@@ -449,11 +501,11 @@ impl Simple {
     pub async fn call(&mut self, name: &str, args: &V) -> (String, Option<String>, bool) {
         let (mut text, picture, failed) = self.answer(name, args).await;
         // Small models can repeat a step that does nothing for ever.
-        let stuck = failed || text.contains(SAME) || text.contains(" This is the end:");
+        let stuck = failed || text.contains(SAME) || text.contains(END);
         let call = format!("{name} {args}");
         self.tries = match &self.tries {
             (last, n) if stuck && *last == call => (call, n + 1),
-            _ => (call, 1),
+            _ => (call, u32::from(stuck)),
         };
         if stuck && self.tries.1 > 2 {
             text += &format!(
@@ -515,8 +567,18 @@ impl Simple {
     fn remember(&mut self, wins: &[V]) {
         self.known = wins
             .iter()
-            .map(|w| string(&w["windowId"]).to_owned())
+            .map(|w| {
+                (
+                    string(&w["windowId"]).to_owned(),
+                    string(&w["app"]).to_owned(),
+                )
+            })
             .collect();
+    }
+    /// This is the window in use from here on.
+    fn on(&mut self, id: &str) {
+        self.window = Some(id.to_owned());
+        self.app = self.known.get(id).cloned().unwrap_or_default();
     }
     /// The window in front, for a first look without a name.
     async fn front(&mut self) -> Result<String> {
@@ -605,7 +667,7 @@ impl Simple {
             .engine(json!({"op":"snapshot","windowId":id,"query":find}))
             .await?;
         if v["controls"].as_array().is_some_and(|c| !c.is_empty()) {
-            return Ok(self.show_part(&v, id, find));
+            return Ok(self.show_part(&v, id, find, page));
         }
         let now = self.read_all(id).await?;
         Ok(format!(
@@ -617,8 +679,8 @@ impl Simple {
         Ok(self.show(&v, id, "", 1))
     }
     /// Search results: a part of the window never tells where text would go.
-    fn show_part(&mut self, v: &V, id: &str, find: &str) -> String {
-        let out = self.show(v, id, find, 1);
+    fn show_part(&mut self, v: &V, id: &str, find: &str, page: usize) -> String {
+        let out = self.show(v, id, find, page);
         self.typing = Typing::default();
         self.seen = Default::default();
         out
@@ -628,6 +690,7 @@ impl Simple {
         // The engine drops this window's old refs on every read.
         self.controls.retain(|c| c.window != id);
         self.app = string(&v["app"]).to_owned();
+        self.known.insert(id.to_owned(), self.app.clone());
         let title = string(&v["title"]);
         let head = format!("Window {id}: {} ({})", short(title, 80), string(&v["app"]));
         let mut out = String::new();
@@ -650,6 +713,7 @@ impl Simple {
         let mut typing = Typing {
             window: id.to_owned(),
             page: all.iter().any(|c| c["role"] == "webarea"),
+            whole: v["complete"] == true,
             ..Typing::default()
         };
         // The address bar is not where the text of a page goes.
@@ -779,10 +843,14 @@ impl Simple {
                     || (c.row.is_empty() && shared.contains(&c.name)))
         };
         self.typing = typing;
+        // Everything that was read, also what is too long to show.
         let mut look = std::hash::DefaultHasher::new();
-        for l in &lines {
-            let c = l.control.as_ref();
-            (c.map(|c| (&c.role, &c.label, &c.cell)), &l.text).hash(&mut look);
+        title.hash(&mut look);
+        for c in all {
+            for k in ["role", "name", "description", "value", "cell", "row"] {
+                string(&c[k]).hash(&mut look);
+            }
+            c["states"].to_string().hash(&mut look);
         }
         self.seen = (id.to_owned(), look.finish());
         // Only the lines with the word, each with its neighbours.
@@ -836,6 +904,10 @@ impl Simple {
                 }
                 continue;
             };
+            if numbered(&c) {
+                c.number = Some(self.next);
+                self.next += 1;
+            }
             if here {
                 out += kind_of(&c.role);
                 if !c.cell.is_empty() {
@@ -844,10 +916,8 @@ impl Simple {
                 if !c.label.is_empty() {
                     out += &format!(" \"{}\"", c.label);
                 }
-                if numbered(&c) {
-                    c.number = Some(self.next);
-                    out += &format!(" #{}", self.next);
-                    self.next += 1;
+                if let Some(n) = c.number {
+                    out += &format!(" #{n}");
                 }
                 out += &c.in_row();
                 out += &format!("{}\n", line.text);
@@ -880,10 +950,12 @@ impl Simple {
             let id = self.window.clone().unwrap_or_default();
             let open = wins.iter().any(|w| w["windowId"] == id);
             let fresh = |w: &&V| {
-                w["accessible"] != false && !self.known.iter().any(|k| w["windowId"] == **k)
+                w["accessible"] != false && !self.known.contains_key(string(&w["windowId"]))
             };
             // The user may open things too: follow only a window of the app being used.
-            let new = wins.iter().find(|w| fresh(w) && w["app"] == self.app);
+            let new = wins
+                .iter()
+                .find(|w| fresh(w) && !self.app.is_empty() && w["app"] == self.app);
             let other = match wins.iter().find(fresh) {
                 Some(w) if new.is_none() => format!(" Another window opened: {}.", window_line(w)),
                 _ => String::new(),
@@ -922,59 +994,70 @@ impl Simple {
             !name.is_empty(),
             "Say which control: its name as shown, e.g. Save."
         );
-        let mut window = self.target(&window_of(args)).await?;
-        // A number says its own window.
-        if let Some(n) = name.strip_prefix('#').and_then(|n| n.parse::<u64>().ok())
-            && let Some(c) = self.controls.iter().find(|c| c.number == Some(n))
-        {
-            window = c.window.clone();
-        }
-        if !self.controls.iter().any(|c| c.window == window) {
-            self.read(&window, "", 1).await?;
-        }
+        let window = self.target(&window_of(args)).await?;
+        self.on(&window);
         let found = self.named(&window, &name, kind);
-        // A window too long to read whole still answers a search.
-        if found.is_empty()
-            && !name.starts_with('#')
-            && let Ok(v) = self
-                .engine(json!({"op":"snapshot","windowId":window,"query":name}))
-                .await
-        {
-            let part = self.show_part(&v, &window, "");
-            if !self.named(&window, &name, kind).is_empty() {
-                self.window = Some(window);
-                bail!(
-                    "{} was not in the list you saw, so nothing was done yet. It is here now. If it is the right one, make the same call again:\n{part}",
-                    short(&name, 80)
-                );
-            }
-        }
-        self.window = Some(window.clone());
         if let [one] = found.as_slice() {
             return Ok(one.clone());
         }
-        let now = self.read(&window, "", 1).await?;
+        let mut now = self.read(&window, "", 1).await?;
         if found.is_empty() {
+            // Only what the model has seen is used: it may be another thing with this name.
+            let mut here = !self.named(&window, &name, kind).is_empty();
+            // A window too long to read whole still answers a search.
+            if !here
+                && !self.typing.whole
+                && let Ok(v) = self
+                    .engine(json!({"op":"snapshot","windowId":window,"query":name}))
+                    .await
+            {
+                let part = self.show_part(&v, &window, "", 1);
+                here = !self.named(&window, &name, kind).is_empty();
+                now = if here {
+                    part
+                } else {
+                    self.read(&window, "", 1).await?
+                };
+            }
+            if here {
+                bail!(
+                    "{} was not in the list you saw, so nothing was done yet. It is here now. If it is the right one, make the same call again:\n{now}",
+                    short(&name, 80)
+                );
+            }
             if kind == Kind::Field && self.typing.fields == 0 && !self.typing.page {
                 bail!("{NO_TEXT_BOX} {}\n{now}", self.openers(&window));
             }
-            let (low, mut near) = (plain(&name), vec![]);
-            for c in self.controls.iter().filter(|c| c.window == window) {
-                if !c.name.is_empty()
-                    && (c.name.contains(&low) || low.contains(&c.name))
-                    && near.len() < 5
-                {
-                    near.push(c.called());
+            // Best those that have every word of it, with their row; else a similar name.
+            let low = loose(&name);
+            let near = |all: bool| -> Vec<String> {
+                self.controls
+                    .iter()
+                    .filter(|c| c.window == window && !c.name.is_empty())
+                    .filter(|c| {
+                        let own = loose(&c.name);
+                        let full = format!("{} {own} {}", kind_of(&c.role), loose(&c.row));
+                        if all {
+                            low.split(' ').all(|w| full.contains(w))
+                        } else {
+                            own.contains(&low) || low.contains(&own)
+                        }
+                    })
+                    .take(5)
+                    .map(Control::called)
+                    .collect()
+            };
+            let mut near = [near(true), near(false)];
+            let near = std::mem::take(&mut near[usize::from(near[0].is_empty())]);
+            if MAC && near.is_empty() {
+                let hint = self.menu_hint(&window, &name).await;
+                // Reading the menu bar replaced what was read of the window.
+                now = self.read(&window, "", 1).await?;
+                if let Ok(Some(hint)) = hint {
+                    bail!("{hint}\n{now}")
                 }
             }
-            let near = if MAC
-                && near.is_empty()
-                && let Ok(Some(hint)) = self.menu_hint(&window, &name).await
-            {
-                // Reading the menu bar replaced what was read of the window.
-                let now = self.read(&window, "", 1).await?;
-                bail!("{hint}\n{now}")
-            } else if near.is_empty() {
+            let near = if near.is_empty() {
                 "Use a name from this list:".to_owned()
             } else {
                 format!("Did you mean {}?", near.join(" or "))
@@ -1010,91 +1093,24 @@ impl Simple {
             )
         }
     }
-    /// Controls with exactly this name, however loosely it is quoted: `Save`, `"Save"`,
-    /// `button "Save"`, `Save button`, or a number the list gave: `#12`, `button "Delete" #12`.
+    /// The controls whose whole label this is: `Save`, `button "Save"`, `Save button`, `#12`,
+    /// `"Delete" in row "Pay rent"`. Anything else is nothing, so it cannot be a wrong one.
     fn named(&self, window: &str, raw: &str, kind: Kind) -> Vec<Control> {
-        let here = || self.controls.iter().filter(|c| c.window == window);
-        let pick = |name: &str| -> Vec<Control> {
-            let n = plain(name);
-            let all: Vec<&Control> = here()
-                .filter(|c| !n.is_empty() && (c.name == n || c.cell.eq_ignore_ascii_case(&n)))
-                .collect();
-            // "Search" is often a text box and the button next to it: typing means the box.
-            let fit: Vec<&Control> = all.iter().filter(|c| kind.fits(&c.role)).copied().collect();
-            let best = if fit.is_empty() { all } else { fit };
-            best.into_iter().cloned().collect()
+        let pick = |said: &str| -> Vec<&Control> {
+            self.controls
+                .iter()
+                .filter(|c| c.window == window && c.ways().iter().any(|w| w == said))
+                .collect()
         };
-        let raw = raw.trim();
-        // A number may stand anywhere: #12, button "Delete" #12, Delete #12 in row "Rent".
-        let bare = |w: &str| w.trim_matches(['"', '(', ')', '[', ']', ',']).to_owned();
-        let (numbers, rest): (Vec<&str>, Vec<&str>) =
-            raw.split_whitespace().partition(|w| number_name(&bare(w)));
-        let rest = rest.join(" ");
-        if !rest.is_empty() {
-            let exact = pick(raw.trim_matches('"'));
-            if !exact.is_empty() {
-                return exact;
-            }
+        let said = loose(raw);
+        let mut all = pick(&said);
+        if all.is_empty() && said.parse::<u64>().is_ok() {
+            all = pick(&format!("#{said}"));
         }
-        let said = loose(&rest);
-        let number = match numbers.first() {
-            Some(n) => bare(n)[1..].parse::<u64>().ok(),
-            None => raw.parse::<u64>().ok(),
-        };
-        let by_number: Vec<Control> = here()
-            .filter(|c| c.number.is_some() && c.number == number)
-            // "Issue #42" is a name, not control 42.
-            .filter(|c| {
-                said.is_empty()
-                    || numbers.is_empty()
-                    || said == kind_of(&c.role)
-                    || (!c.name.is_empty() && said.contains(&loose(&c.name)))
-            })
-            .cloned()
-            .collect();
-        if !by_number.is_empty() {
-            return by_number;
-        }
-        // "Delete" in row "Pay rent", Delete Pay rent
-        let by_row: Vec<Control> = here()
-            .filter(|c| !c.row.is_empty() && !c.name.is_empty())
-            .filter(|c| {
-                let full = loose(&format!("{} {}", c.name, c.row));
-                said == full || said.strip_prefix(kind_of(&c.role)).map(str::trim) == Some(&full)
-            })
-            .cloned()
-            .collect();
-        if !by_row.is_empty() {
-            return by_row;
-        }
-        // An old number with a name shared by several must not fall back to the name.
-        if !numbers.is_empty() {
-            return vec![];
-        }
-        if let Some(quoted) = raw
-            .trim_end()
-            .strip_suffix('"')
-            .and_then(|r| r.split_once('"'))
-        {
-            return pick(quoted.1);
-        }
-        let low = plain(raw);
-        [
-            " button",
-            " text box",
-            " text field",
-            " field",
-            " checkbox",
-            " link",
-            " tab",
-            " menu",
-            " dropdown",
-            " box",
-        ]
-        .iter()
-        .find_map(|w| low.strip_suffix(w))
-        .map(pick)
-        .unwrap_or_default()
+        // "Search" is often a text box and the button next to it: typing means the box.
+        let fit: Vec<&Control> = all.iter().filter(|c| kind.fits(&c.role)).copied().collect();
+        let best = if fit.is_empty() { all } else { fit };
+        best.into_iter().cloned().collect()
     }
     /// Sends one action. If the window changed first, nothing was sent: show it again.
     async fn act(&mut self, c: &Control, request: V) -> Result<V> {
@@ -1157,7 +1173,6 @@ impl Simple {
             "type_text" => self.type_text(args).await?,
             "press_key" => {
                 let id = self.target(&window_of(args)).await?;
-                self.window = Some(id.clone());
                 let wins = self.windows().await?;
                 let app = wins
                     .iter()
@@ -1165,6 +1180,7 @@ impl Simple {
                     .map(|w| string(&w["app"]).to_lowercase())
                     .unwrap_or_default();
                 self.remember(&wins);
+                self.on(&id);
                 let terminal = ["term", "ghostty", "kitty", "warp", "console", "powershell"]
                     .iter()
                     .any(|t| app.contains(t));
@@ -1229,7 +1245,10 @@ impl Simple {
                     Ok(v) if v["found"] == false => {
                         bail!("\"{words}\" is not there yet. {}", string(&v["next"]))
                     }
-                    Ok(v) => format!("\"{words}\" is there.\n{}", self.show_part(&v, &id, &words)),
+                    Ok(v) => format!(
+                        "\"{words}\" is there.\n{}",
+                        self.show_part(&v, &id, &words, 1)
+                    ),
                     Err(e) if e.to_string().contains("NOT_FOUND") => {
                         let now = self.read(&id, "", 1).await?;
                         bail!(
@@ -1258,10 +1277,12 @@ impl Simple {
                 let (x, y) = (count(args, "x", 0), count(args, "y", 0));
                 self.engine(json!({"op":"visual","action":"point","frame":frame,"x":x,"y":y}))
                     .await?;
-                self.window = window;
                 self.typing = Typing::default();
                 self.cursor = true;
-                if self.window.is_none() {
+                if let Some(w) = window {
+                    self.on(&w);
+                } else {
+                    self.window = None;
                     return Ok((
                         format!("Clicked at {x}, {y}. Take a new screenshot to see the result."),
                         None,
@@ -1344,28 +1365,33 @@ impl Simple {
         let before = self.windows().await?;
         self.remember(&before);
         let v = self.engine(json!({"op":"launch","app":url})).await?;
-        let host = url.split("://").nth(1).unwrap_or_default();
-        let host = host.split(['/', '?', '#', ':']).next().unwrap_or_default();
-        let host = host.trim_start_matches("www.").to_lowercase();
+        let host = host_of(&url);
         let mut maybe: Vec<V> = v["windows"].as_array().cloned().unwrap_or_default();
-        // Another window may change its title at the same moment. The address decides.
+        // Another window may change its title at the same moment. The address decides, and two
+        // windows on the same site decide nothing.
         for _ in 0..6 {
+            let mut there = vec![];
             for w in &maybe {
-                let id = string(&w["windowId"]).to_owned();
-                let request = json!({"op":"snapshot","windowId":id});
+                let request = json!({"op":"snapshot","windowId":w["windowId"]});
                 let Ok(v) = self.engine(request).await else {
                     continue;
                 };
-                let here = v["controls"].as_array().is_some_and(|all| {
-                    all.iter()
-                        .take_while(|c| c["role"] != "webarea")
-                        .filter(|c| is_field(string(&c["role"])))
-                        .any(|c| string(&c["value"]).to_lowercase().contains(&host))
-                });
-                if here {
-                    self.expect(id);
-                    return self.after(&format!("Opened {url}."), 900).await;
+                let all = v["controls"].as_array().cloned().unwrap_or_default();
+                let page = all.iter().position(|c| c["role"] == "webarea");
+                let at = all[..page.unwrap_or(0)]
+                    .iter()
+                    .filter(|c| is_field(string(&c["role"])))
+                    .any(|c| {
+                        let at = host_of(string(&c["value"]));
+                        at == host || at.ends_with(&format!(".{host}"))
+                    });
+                if at {
+                    there.push(w.clone());
                 }
+            }
+            if let [one] = there.as_slice() {
+                self.expect(one);
+                return self.after(&format!("Opened {url}."), 900).await;
             }
             tokio::time::sleep(Duration::from_millis(700)).await;
             maybe = self.windows().await?;
@@ -1382,12 +1408,18 @@ impl Simple {
             listing(&wins)
         ))
     }
+    /// The window that was asked for is not news.
+    fn expect(&mut self, w: &V) {
+        let id = string(&w["windowId"]).to_owned();
+        self.known.insert(id.clone(), string(&w["app"]).to_owned());
+        self.on(&id);
+    }
     /// Reads the window a launch reported, waiting a little for a slow one.
     async fn opened(&mut self, what: &str, v: &V) -> Result<String> {
         let mut found = v["windows"]
             .as_array()
             .and_then(|w| w.iter().find(|w| w["accessible"] != false))
-            .map(|w| string(&w["windowId"]).to_owned());
+            .cloned();
         let name = what.to_lowercase();
         for _ in 0..12 {
             if found.is_some() {
@@ -1397,16 +1429,16 @@ impl Simple {
             let wins = self.windows().await?;
             found = wins
                 .iter()
-                .filter(|w| !self.known.iter().any(|k| w["windowId"] == **k))
+                .filter(|w| !self.known.contains_key(string(&w["windowId"])))
                 .find(|w| {
                     let app = string(&w["app"]).to_lowercase();
                     let app = app.trim_end_matches(".exe");
                     !app.is_empty() && (app.contains(&name) || name.contains(app))
                         || string(&w["title"]).to_lowercase().contains(&name)
                 })
-                .map(|w| string(&w["windowId"]).to_owned());
+                .cloned();
         }
-        let Some(id) = found else {
+        let Some(own) = found else {
             let wins = self.windows().await?;
             self.remember(&wins);
             return Ok(format!(
@@ -1414,13 +1446,8 @@ impl Simple {
                 listing(&wins)
             ));
         };
-        self.expect(id);
+        self.expect(&own);
         self.after(&format!("Opened {what}."), 900).await
-    }
-    /// The window that was asked for is not news.
-    fn expect(&mut self, id: String) {
-        self.known.push(id.clone());
-        self.window = Some(id);
     }
     async fn type_text(&mut self, args: &V) -> Result<String> {
         let text = match &args["text"] {
@@ -1428,10 +1455,21 @@ impl Simple {
             V::String(s) => s.clone(),
             other => other.to_string(),
         };
-        ensure!(
-            !text.is_empty() || args["text"].is_string(),
-            "Give the text to type."
-        );
+        if text.is_empty() && !args["text"].is_string() {
+            let name = plain(&wanted(args));
+            match self
+                .controls
+                .iter()
+                .find(|c| !name.is_empty() && c.name == name)
+            {
+                Some(c) if !is_field(&c.role) => bail!(
+                    "Nothing was typed. {} is a {}: use click.",
+                    c.called(),
+                    kind_of(&c.role)
+                ),
+                _ => bail!("Give the text to type."),
+            }
+        }
         let enter = flag(args, "enter") || flag(args, "submit");
         let mut done = "Typed the text.".to_owned();
         let window = if !wanted(args).is_empty() {
@@ -1480,6 +1518,10 @@ impl Simple {
             }
             let t = self.typing.clone();
             let ready = self.cursor || t.focused;
+            ensure!(
+                ready || t.whole,
+                "Zoop could not read all of this window, so nothing was typed. Call type_text again with control set to the name of the text box."
+            );
             // Text with nowhere to go can rename a file or run a shortcut. Never guess.
             ensure!(
                 ready || t.page || t.fields > 0,
@@ -1502,7 +1544,7 @@ impl Simple {
                 self.engine(json!({"op":"press","windowId":window,"text":text}))
                     .await?;
             }
-            self.window = Some(window.clone());
+            self.on(&window);
             self.cursor = true;
             window
         };
@@ -1519,7 +1561,8 @@ impl Simple {
             }
             done += " Pressed Enter.";
         }
-        self.after(&done, if enter { 1200 } else { 250 }).await
+        let shown = self.after(&done, if enter { 1200 } else { 250 }).await?;
+        Ok(shown.replacen(SAME, " The window looks the same.", 1))
     }
     async fn scroll(&mut self, args: &V) -> Result<String> {
         let direction = arg(args, &["direction"]).to_lowercase();
@@ -1556,9 +1599,9 @@ impl Simple {
             self.engine(json!({"op":"press","windowId":window,"key":key}))
                 .await?;
         }
-        self.window = Some(window);
+        self.on(&window);
         let shown = self.after(&format!("Scrolled {direction}."), 350).await?;
-        Ok(shown.replacen(SAME, " This is the end: there is nothing more that way.", 1))
+        Ok(shown.replacen(SAME, END, 1))
     }
     /// The app's menu bar, each item with the way to it: File > Export > PDF.
     async fn menu(&mut self, window: &str) -> Result<Vec<(Vec<String>, String)>> {
@@ -1567,7 +1610,7 @@ impl Simple {
             .await?;
         // The menu read replaced this window's refs.
         self.controls.retain(|c| c.window != window);
-        self.window = Some(window.to_owned());
+        self.on(window);
         let (mut above, mut items): (Vec<(u64, String)>, Vec<_>) = (vec![], vec![]);
         for c in v["controls"].as_array().into_iter().flatten() {
             let depth = c["depth"].as_u64().unwrap_or(0);
@@ -1810,7 +1853,7 @@ mod tests {
                         "windows" => json!({"ok":true,"windows":[
                             {"windowId":"w-7","app":"Notes","title":"Trip","focused":true}]}),
                         "snapshot" => {
-                            json!({"ok":true,"windowId":"w-7","app":"Notes","title":"Trip","controls":[
+                            json!({"ok":true,"complete":true,"windowId":"w-7","app":"Notes","title":"Trip","controls":[
                             {"role":"window","name":"Trip"},
                             {"role":"button","name":"Back","ref":format!("@s{n}:e1")},
                             {"role":"webarea","name":"Trip"},
@@ -1927,7 +1970,7 @@ mod tests {
                             .filter(|c| string(&c["name"]).to_lowercase().contains(&q))
                             .cloned()
                             .collect();
-                        json!({"ok":true,"found":true,"app":"Notes","title":"T","controls":all})
+                        json!({"ok":true,"complete":q.is_empty(),"found":true,"app":"Notes","title":"T","controls":all})
                     }
                     "visual" => {
                         log.lock().unwrap().push(r);
@@ -2010,7 +2053,6 @@ mod tests {
             "Delete in row \"Pay rent\"",
             "\"Delete\" (Pay rent)",
             "button Delete Pay rent",
-            "Delete #99 in row \"Pay rent\"",
         ] {
             let (text, _, failed) = s.call("click", &json!({"control":control})).await;
             assert!(
@@ -2018,16 +2060,75 @@ mod tests {
                 "{control}: {text}"
             );
         }
-        assert_eq!(refs(), ["@a:2"; 4]);
+        assert_eq!(refs(), ["@a:2"; 3]);
         // #1 is no longer a number of ours, and never the link of that name.
         // A box and a button called Search are not guessed between either.
-        for control in ["#1", "Delete", "Search"] {
+        // An old number does not fall back to the row, and a row is not a control by itself.
+        for control in [
+            "#1",
+            "Delete",
+            "Search",
+            "Delete #99 in row \"Pay rent\"",
+            "Edit in row \"Search\"",
+            "Pay rent",
+        ] {
             let (_, _, failed) = s.call("click", &json!({"control":control})).await;
             assert!(failed, "{control}");
         }
         s.call("type_text", &json!({"control":"Search","text":"a"}))
             .await;
-        assert_eq!(refs(), ["@a:2", "@a:2", "@a:2", "@a:2", "@a:3"]);
+        assert_eq!(refs(), ["@a:2", "@a:2", "@a:2", "@a:3"]);
+    }
+    #[tokio::test]
+    async fn numbers_in_names_and_rows_stay_names() {
+        let (mut s, _, _, log) = scene(json!([
+            {"role":"button","name":"Delete","ref":"@a:1","row":"Issue"},
+            {"role":"button","name":"Delete","ref":"@a:2","row":"Issue #1"},
+            {"role":"button","name":"Copy","ref":"@a:3"},
+            {"role":"button","name":"Copy","ref":"@a:4"},
+            {"role":"button","name":"#1","ref":"@a:5"},
+            {"role":"checkbox","name":"Chat","ref":"@a:6","states":["checked"]},
+            {"role":"popupbutton","name":"Chat","ref":"@a:7"}]));
+        let (mut text, ..) = s.call("read_window", &json!({})).await;
+        // The literal "#1", as the list shows it: button "#1" #3.
+        let shown = |text: &str| {
+            let line = text.lines().find(|l| l.contains("\"#1\"")).unwrap();
+            line.to_owned()
+        };
+        assert_eq!(shown(&text), "button \"#1\" #3");
+        for (control, reference) in [
+            ("Delete in row \"Issue #1\"".to_owned(), "@a:2"),
+            ("Delete in row \"Issue\"".to_owned(), "@a:1"),
+            (String::new(), "@a:5"),
+        ] {
+            let control = if control.is_empty() {
+                shown(&text)
+            } else {
+                control
+            };
+            (text, ..) = s.call("click", &json!({"control":control})).await;
+            let log = log.lock().unwrap();
+            assert_eq!(log.last().unwrap()["ref"], reference, "{control}: {text}");
+        }
+        let sent = log.lock().unwrap().len();
+        let call = json!({"control":"Chat","option":"off"});
+        assert!(s.call("select_option", &call).await.2);
+        assert_eq!(log.lock().unwrap().len(), sent);
+        let call = json!({"control":"checkbox \"Chat\"","option":"off"});
+        s.call("select_option", &call).await;
+        assert_eq!(log.lock().unwrap().last().unwrap()["ref"], "@a:6");
+    }
+    #[tokio::test]
+    async fn a_first_look_never_clicks() {
+        let (mut s, _, _, log) = scene(json!([{"role":"button","name":"Delete","ref":"@a:1"}]));
+        let call = json!({"control":"Delete","window":"w-1"});
+        let (text, _, failed) = s.call("click", &call).await;
+        assert!(
+            failed && text.contains("make the same call again"),
+            "{text}"
+        );
+        assert!(log.lock().unwrap().is_empty());
+        assert!(!s.call("click", &call).await.2);
     }
     #[tokio::test]
     async fn a_picture_click_moves_to_the_window_in_the_picture() {
@@ -2105,6 +2206,9 @@ mod tests {
                 "{text}"
             );
         }
+        let call = json!({"control":"compose"});
+        let (text, _, failed) = s.call("type_text", &call).await;
+        assert!(failed && text.contains("is a button: use click"), "{text}");
         assert!(log.lock().unwrap().is_empty());
     }
     #[tokio::test]

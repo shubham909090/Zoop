@@ -1173,8 +1173,8 @@ fn start_hidden() -> Result<()> {
             Some(PathBuf::from(programs).join(r"Programs\Zoop\zoop.exe"))
         };
         let app = desktop_beside(&exe)
-            .or_else(usual)
             .filter(|p| p.is_file())
+            .or_else(|| usual().filter(|p| p.is_file()))
             .context("Install Zoop first.")?;
         std::process::Command::new(app)
             .arg("--background")
