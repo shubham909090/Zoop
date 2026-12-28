@@ -149,6 +149,10 @@ int wmain(int argc, wchar_t** argv) {
             m.dx=LONG(((int64_t(next.x)-left)*65536+32768)/width);
             m.dy=LONG(((int64_t(next.y)-top)*65536+32768)/height);
         }
+        // It lets go at that place, wherever the person moved the mouse meanwhile.
+        auto& last=clicks[count-1].mi;
+        last=clicks[count-2].mi;
+        last.dwFlags|=MOUSEEVENTF_LEFTUP;
     }
     if(!unchanged()) return 7;
     if(carry){
@@ -162,6 +166,14 @@ int wmain(int argc, wchar_t** argv) {
                 return 7;
             }
             Sleep(i?12:90);
+        }
+        return 0;
+    }
+    if(count==4){
+        // As fast as a hand: some lists take two clicks at one moment for one.
+        for(UINT i=0;i<count;i++){
+            if(SendInput(1,&clicks[i],sizeof(INPUT))!=1) return 7;
+            Sleep(i%2?70:25);
         }
         return 0;
     }

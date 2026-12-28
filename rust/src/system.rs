@@ -282,6 +282,22 @@ pub fn cursor_frame() -> Option<[f64; 4]> {
     #[cfg(windows)]
     windows::beside::cursor_frame()
 }
+/// The cursor of the text box in use goes behind its last letter.
+pub fn cursor_to_end() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        unsafe extern "C" {
+            fn zoop_cursor_end() -> i32;
+        }
+        unsafe { zoop_cursor_end() == 1 }
+    }
+    #[cfg(windows)]
+    windows::beside::cursor_to_end()
+}
+/// The cursor is in this box already, and not just in the page or window around it.
+pub fn cursor_on(own: [f64; 4], cursor: [f64; 4]) -> bool {
+    cursor[2] <= own[2] + 4. && cursor[3] <= own[3] + 4. && cursor_in(own, cursor)
+}
 /// The cursor is in this box, or in a part of it, or in what it is a part of. Without a size for
 /// either there is nothing to compare.
 pub fn cursor_in(own: [f64; 4], cursor: [f64; 4]) -> bool {
@@ -298,6 +314,7 @@ fn the_cursor_is_in_a_box_when_their_places_meet() {
     assert!(cursor_in(title, title) && cursor_in(title, [0., 0., 1500., 900.]));
     assert!(cursor_in(title, [210., 110., 300., 20.]) && cursor_in(title, [5., 5., 0., 0.]));
     assert!(!cursor_in(title, [200., 200., 600., 80.]));
+    assert!(cursor_on(title, title) && !cursor_on(title, [0., 0., 1500., 900.]));
 }
 /// One key to the app that was just proven to have the keyboard, while it types a block.
 fn next_key(pid: u32, front: usize, key: &str) -> bool {

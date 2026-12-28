@@ -122,21 +122,36 @@ pub fn row_of(seen: &V, spot: &Spot) -> String {
         .take(400)
         .collect()
 }
-/// The place of these words now, when it is about where they were and in the same row. The reader
-/// can see a letter otherwise the next time, which is no matter where they are only once.
+/// The row that tells these words from others like them. Nothing when they are there only once.
+pub fn row_to_tell(seen: &V, text: &str, spot: &Spot) -> String {
+    match places_or_parts(seen, text).len() {
+        0 | 1 => String::new(),
+        _ => row_of(seen, spot),
+    }
+}
+fn places_or_parts(seen: &V, text: &str) -> Vec<Spot> {
+    let all = places(seen, text);
+    if all.is_empty() {
+        return parts(seen, text);
+    }
+    all
+}
+/// The place of these words now, when it is about where they were. With a `row` there were several,
+/// and only the one in this very row will do, also when it is the last one left. Without it they
+/// were there once, and have to be there once now. The reader can see a letter of what is around
+/// them otherwise the next time.
 // Only the app clicks. The command line has no use for it.
 #[allow(dead_code)]
 pub fn again(seen: &V, text: &str, row: &str, x: i64, y: i64) -> Option<Spot> {
     const NEAR: i64 = 60;
     let far = |s: &Spot| (s.x - x).abs().max((s.y - y).abs());
-    let mut all = places(seen, text);
-    let only = all.len() == 1;
-    if all.is_empty() {
-        all = parts(seen, text);
-    }
-    let was = split(row);
+    let all = places_or_parts(seen, text);
+    let (once, was) = (all.len() == 1, split(row));
     let near = all.into_iter().filter(|s| far(s) <= NEAR);
-    let same = near.filter(|s| only || split(&row_of(seen, s)) == was);
+    let same = near.filter(|s| match row.is_empty() {
+        true => once,
+        false => split(&row_of(seen, s)) == was,
+    });
     same.min_by_key(far)
 }
 /// What the window itself says is written in it, where its picture could not be read: a letter
@@ -382,7 +397,20 @@ fn words_are_found_where_they_are_now() {
     assert_eq!(lamp(212, 400), None);
     assert_eq!(again(&seen, "120", "Chair | 120", 212, 90), None);
     // Only once there: a letter of its row can be another one now.
-    assert!(again(&seen, "Tent", "Tent | 12O", 110, 70).is_some());
+    let tent = meant(&seen, "Tent").remove(0).0;
+    assert_eq!(row_to_tell(&seen, "Tent", &tent), "");
+    assert!(again(&seen, "Tent", "", tent.x, tent.y).is_some());
+    assert_eq!(again(&seen, "120", "", 212, 90), None);
+    // There were two. The row of the one that was meant is gone, and the other took its place.
+    let lamp = &places(&seen, "120")[1];
+    assert_eq!(row_to_tell(&seen, "120", lamp), "Lamp | 120");
+    let mut left = seen.clone();
+    left["items"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|i| i["text"] != "Lamp" && !(i["text"] == "120" && i["y"].as_i64() > Some(80)));
+    assert_eq!(places(&left, "120").len(), 1);
+    assert_eq!(again(&left, "120", "Lamp | 120", 212, 90), None);
 }
 #[test]
 fn a_part_of_something_longer_is_never_meant_by_itself() {
@@ -393,7 +421,7 @@ fn a_part_of_something_longer_is_never_meant_by_itself() {
     let row = row_of(&seen, &one[0].0);
     assert_eq!(row, "New game Options");
     assert_eq!(
-        again(&seen, "Options", &row, 196, 207),
+        again(&seen, "Options", "", 196, 207),
         Some(one[0].0.clone())
     );
 }

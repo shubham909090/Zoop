@@ -648,14 +648,27 @@ impl Engine {
                 cmd.arg(gesture);
             }
         }
+        Ok(self.with_pointer(cmd, "", from, true).await?["exitCode"] == 0)
+    }
+    /// The helper uses the pointer, which is the person's: it goes back to where they left it.
+    /// Stopped on the way, it can still hold what it took. That goes back to its place.
+    pub async fn with_pointer(
+        &self,
+        cmd: Command,
+        input: &str,
+        from: (i64, i64),
+        back: bool,
+    ) -> Result<V> {
         let at = crate::tidy::native::pointer();
-        let own = crate::tidy::Own::new();
-        let done = self.process(cmd, "", true).await;
-        if crate::tidy::at_work() {
+        let _own = crate::tidy::Own::new();
+        let done = self.process(cmd, input, true).await;
+        if done.is_err() {
+            crate::tidy::native::let_go(from.0, from.1);
+        }
+        if back && crate::tidy::at_work() {
             crate::tidy::native::pointer_back(at.0, at.1);
         }
-        drop(own);
-        Ok(done?["exitCode"] == 0)
+        done
     }
     pub fn tick(&self) {
         system::ax_rest(Duration::from_secs(600));
@@ -896,6 +909,49 @@ impl Engine {
         let done = Box::pin(self.process(cmd, input, false)).await;
         drop(own);
         done
+    }
+    /// Where a template for a new document is, once it can be seen. The list of them makes new ones
+    /// while it scrolls, so it is found by its name again.
+    #[cfg(target_os = "macos")]
+    async fn template(&self, home: &Path, selector: &str, reference: &str) -> Result<(i64, i64)> {
+        let ask = ["get", reference, "--property=title", "--timeout-ms=2000"];
+        let name = self.desktop(home, &ask, "").await?["value"].take();
+        ensure!(
+            name.is_string(),
+            "This template has no name. Nothing was clicked."
+        );
+        fn find(n: &V, name: &V) -> Option<(i64, i64)> {
+            let hidden = |n: &V| {
+                let states = n["states"].as_array();
+                states.is_some_and(|a| a.iter().any(|s| s == "offscreen"))
+            };
+            if n["role"] == "button" && n["name"] == *name && !hidden(n) {
+                let [x, y, wide, high] =
+                    ["x", "y", "width", "height"].map(|k| n["bounds"][k].as_f64());
+                return Some(((x? + wide? / 2.) as i64, (y? + high? / 2.) as i64));
+            }
+            let mut inside = n["children"].as_array().into_iter().flatten();
+            inside.find_map(|c| find(c, name))
+        }
+        for again in [true, false] {
+            let look = [
+                "snapshot",
+                selector,
+                "--include-bounds",
+                "--timeout-ms=4000",
+            ];
+            let all = self.desktop(home, &look, "").await?;
+            if let Some(at) = find(&all["tree"], &name) {
+                return Ok(at);
+            }
+            if again {
+                let _ = self
+                    .desktop(home, &["scroll-to", reference, "--timeout-ms=3000"], "")
+                    .await;
+                tokio::time::sleep(Duration::from_millis(400)).await;
+            }
+        }
+        bail!("This template cannot be seen now, so nothing was clicked. Scroll to it first.")
     }
     /// Shows a control that is further up or down the page. Chrome gives a place at the edge for
     /// it, which looks like being there already. With the keyboard in it, it is shown for sure.
@@ -1718,6 +1774,8 @@ impl Engine {
         }
         if op == "launch" {
             let _step = self.step();
+            let before = self.arrivals.lock().unwrap().known.clone();
+            let _opening = crate::tidy::OpeningNow::new(r, before);
             return Box::pin(self.launch(r)).await;
         }
         let _permit = self.pool.acquire().await?;
@@ -1736,10 +1794,13 @@ impl Engine {
                         w["profile"] = json!(profile);
                     }
                     let id = string(&w["windowId"]);
-                    if crate::tidy::of_another(string(&r["for"]), id) {
+                    let who = string(&r["for"]);
+                    if crate::tidy::of_another(who, id) || crate::tidy::being_opened(who, w) {
                         w["byAgent"] = json!(true);
                     } else if self.by_itself(id) {
                         w["byUser"] = json!(true);
+                    } else if pid.is_some_and(|p| crate::tidy::app_of_another(who, p)) {
+                        w["ofAgent"] = json!(true);
                     }
                 }
                 return Ok(json!({"ok":true,"windows":wins}));
@@ -2608,16 +2669,24 @@ impl Engine {
                 if !into.is_empty() {
                     self.check()?;
                     let there = ["focus", into, "--headed", "--timeout-ms=2000"];
-                    let mut on = self.desktop(&home, &there, "").await.is_ok();
-                    // An app can say so of every box at once. The cursor is where it is.
-                    if on && let Ok(own) = self.frame(&home, into).await {
+                    let was = tokio::task::spawn_blocking(system::cursor_frame).await?;
+                    let said = self.desktop(&home, &there, "").await.is_ok();
+                    let mut on = said;
+                    // An app can say so of every box at once, and another can refuse to be asked
+                    // while the cursor is there. The cursor is where it is.
+                    if let Ok(own) = self.frame(&home, into).await {
                         for wait in [0, 60, 150, 250] {
                             tokio::time::sleep(Duration::from_millis(wait)).await;
                             let at = tokio::task::spawn_blocking(system::cursor_frame).await?;
-                            on = at.is_none_or(|at| system::cursor_in(own, at));
+                            on = at.map_or(said, |at| system::cursor_in(own, at));
                             if on {
                                 break;
                             }
+                        }
+                        // Text was written into it without the cursor. What comes now goes on
+                        // after that.
+                        if on && !was.is_some_and(|at| system::cursor_on(own, at)) {
+                            tokio::task::spawn_blocking(system::cursor_to_end).await?;
                         }
                     }
                     if !on {
@@ -2893,6 +2962,25 @@ impl Engine {
                 w.menu.clear();
                 Box::pin(self.menu_click(&home, &id, &owner, &wins, &path, ref_timeout)).await?
             }
+            // A template says that it is switched off, and still takes the pointer.
+            #[cfg(target_os = "macos")]
+            "click"
+                if r["double"] == true
+                    && crate::validation::canvas(&owner.1)
+                    && string(&win["title"]) == owner.1 =>
+            {
+                let at = self.template(&home, &selector, reference).await?;
+                if !focused(&wins, win) {
+                    Box::pin(self.to_front(&home, &selector, &id, &owner, &wins)).await?;
+                }
+                self.check()?;
+                w.refs.clear();
+                ensure!(
+                    self.hand(&id, owner.0, at, None, "double").await?,
+                    "This template cannot be seen now, so nothing was clicked. Scroll to it first."
+                );
+                json!({})
+            }
             "click" | "rightClick" => {
                 let done = Box::pin(pointer(vec![
                     match op {
@@ -3011,9 +3099,12 @@ impl Engine {
                 let whole = |(x, y): (f64, f64)| (x.round() as i64, y.round() as i64);
                 let (from, target) = (whole(from), whole(target));
                 let mut done = true;
-                if file.is_some_and(|f| !f.chosen) {
+                // Every file that is chosen goes along. So it is this one alone, first. When it was
+                // one of several, they stay chosen until a second click cannot come any more.
+                if let Some(f) = file {
                     done = self.hand(&id, owner.0, from, None, "").await?;
-                    tokio::time::sleep(Duration::from_millis(150)).await;
+                    let wait = if f.chosen { 700 } else { 150 };
+                    tokio::time::sleep(Duration::from_millis(wait)).await;
                     self.check()?;
                 }
                 ensure!(

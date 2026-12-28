@@ -310,6 +310,11 @@ pub fn words(id: u32, pid: u32) -> Result<V> {
     )
 }
 
+/// The key that makes this sign on the keyboard of this computer.
+fn layout(sign: u16) -> Option<u16> {
+    use ::windows::Win32::UI::Input::KeyboardAndMouse::VkKeyScanW;
+    u16::try_from(unsafe { VkKeyScanW(sign) }).ok() // -1 when no key makes it
+}
 /// One key of many for the window that was just proven to have the keyboard.
 pub fn next_key(front: usize, combo: &str) -> bool {
     use ::windows::Win32::UI::{
@@ -319,7 +324,7 @@ pub fn next_key(front: usize, combo: &str) -> bool {
         },
         WindowsAndMessaging::GetForegroundWindow,
     };
-    let Some((held, code)) = keys_of(combo, |_| None) else {
+    let Some((held, code)) = keys_of(combo, layout) else {
         return false;
     };
     let key = |code: u16, up: bool| {
@@ -391,13 +396,11 @@ pub fn real_key(front: usize, combo: &str) -> Option<bool> {
         Input::KeyboardAndMouse::{
             GetAsyncKeyState, GetLastInputInfo, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS,
             KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, LASTINPUTINFO, MAPVK_VK_TO_VSC,
-            MapVirtualKeyW, SendInput, VIRTUAL_KEY, VkKeyScanW,
+            MapVirtualKeyW, SendInput, VIRTUAL_KEY,
         },
         WindowsAndMessaging::{GUITHREADINFO, GetForegroundWindow, GetGUIThreadInfo},
     };
-    let (held, code) = keys_of(combo, |c| {
-        u16::try_from(unsafe { VkKeyScanW(c) }).ok() // -1 when no key makes it
-    })?;
+    let (held, code) = keys_of(combo, layout)?;
     let send = |code: u16, up: bool| {
         // The arrows and the keys around them are not the ones of the number pad.
         let more = matches!(code, 0x21..=0x28 | 0x2D | 0x2E);
@@ -1126,6 +1129,28 @@ pub mod beside {
     pub fn pointer_back(x: f64, y: f64) {
         let _ = unsafe { SetCursorPos(x as i32, y as i32) };
     }
+    /// A drag that was stopped on the way can have left the button down. What it holds goes back to
+    /// where it came from.
+    pub fn let_go(x: i64, y: i64) {
+        use ::windows::Win32::UI::Input::KeyboardAndMouse::{
+            GetAsyncKeyState, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_LEFTUP, MOUSEINPUT,
+            SendInput, VK_LBUTTON,
+        };
+        if unsafe { GetAsyncKeyState(VK_LBUTTON.0.into()) } >= 0 {
+            return;
+        }
+        let up = INPUT {
+            r#type: INPUT_MOUSE,
+            Anonymous: INPUT_0 {
+                mi: MOUSEINPUT {
+                    dwFlags: MOUSEEVENTF_LEFTUP,
+                    ..Default::default()
+                },
+            },
+        };
+        pointer_back(x as f64, y as f64);
+        unsafe { SendInput(&[up], size_of::<INPUT>() as i32) };
+    }
     pub fn app_age(pid: u32) -> Option<Duration> {
         unsafe {
             let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
@@ -1563,6 +1588,24 @@ pub mod beside {
                 .ok()?;
             Some([r.left, r.top, r.right - r.left, r.bottom - r.top].map(f64::from))
         })
+    }
+    pub fn cursor_to_end() -> bool {
+        with(|ui| unsafe {
+            let text = ui
+                .GetFocusedElement()
+                .ok()?
+                .GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
+                .ok()?;
+            let all = text.DocumentRange().ok()?;
+            all.MoveEndpointByRange(
+                TextPatternRangeEndpoint_Start,
+                &all,
+                TextPatternRangeEndpoint_End,
+            )
+            .ok()?;
+            all.Select().ok()
+        })
+        .is_some()
     }
     /// What is written at a point of the screen.
     pub fn text_at(_: u32, x: i64, y: i64) -> Option<String> {

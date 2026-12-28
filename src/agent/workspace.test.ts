@@ -412,6 +412,15 @@ test('tidy closes only for the agent that asks, leaves what others use, and free
   await as('bob', { op: 'window', windowId: 'w-1', action: 'minimize' });
 });
 
+test('writing down where a window came from does not take it from the agent that uses it', async () => {
+  const { send } = fakeHost();
+  const ws = new AgentWorkspace();
+  const as = (agent: string, request: Record<string, unknown>) => ws.run({ kind: 'engine', request: { agent, ...request } } as never, send);
+  await as('ann', { op: 'tidy', action: 'note', windowId: 'w-7', maybe: true });
+  await as('bob', { op: 'window', windowId: 'w-7', action: 'focus' });
+  await as('ann', { op: 'tidy', action: 'note', windowId: 'w-7', maybe: true });
+});
+
 test('multi-window reads overlap up to three at a time, preserving input order', async () => {
   const ids = ['w1', 'w2', 'w3', 'w4', 'w5'];
   const complete = new Map<string, () => void>();

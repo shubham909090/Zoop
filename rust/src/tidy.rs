@@ -3,6 +3,7 @@
 use crate::engine::{Engine, protected};
 use crate::*;
 use std::{
+    collections::HashSet,
     sync::LazyLock,
     time::{Duration, Instant},
 };
@@ -210,6 +211,58 @@ pub fn of_another(who: &str, id: &str) -> bool {
         What::Window(w) => w == id,
         What::App(first) => first.iter().any(|w| w == id),
         What::Tab(..) => false,
+    })
+}
+/// Another agent opened this app, or something in it, and this one opened nothing there.
+pub fn app_of_another(who: &str, pid: u64) -> bool {
+    let all = JOURNAL.lock().unwrap();
+    let there = |o: &Opened| u64::from(o.pid) == pid;
+    let mine = all.get(who).is_some_and(|m| m.iter().any(there));
+    !mine
+        && all
+            .iter()
+            .any(|(k, o)| k.as_str() != who && o.iter().any(there))
+}
+/// What agents are opening at this moment. Its window is there before it is written down whose it
+/// is, and another agent must not take it for something of its own.
+static OPENING: Mutex<Vec<Opening>> = Mutex::new(vec![]);
+struct Opening {
+    who: String,
+    /// Empty for a page: any browser can get it.
+    app: String,
+    before: HashSet<String>,
+    since: Instant,
+}
+/// As long as an agent opens something.
+pub struct OpeningNow(Instant);
+impl OpeningNow {
+    pub fn new(r: &V, before: HashSet<String>) -> Self {
+        let app = string(&r["app"]);
+        let page = validation::web_address(app);
+        let since = Instant::now();
+        OPENING.lock().unwrap().push(Opening {
+            who: string(&r["for"]).to_owned(),
+            app: if page { String::new() } else { app.to_owned() },
+            before,
+            since,
+        });
+        Self(since)
+    }
+}
+impl Drop for OpeningNow {
+    fn drop(&mut self) {
+        OPENING.lock().unwrap().retain(|o| o.since != self.0);
+    }
+}
+/// A window that came up while another agent opens something in that app.
+pub fn being_opened(who: &str, w: &V) -> bool {
+    let all = OPENING.lock().unwrap();
+    all.iter().any(|o| {
+        let app = match o.app.as_str() {
+            "" => validation::browser(string(&w["app"])),
+            app => validation::is_app(w, app),
+        };
+        o.who != who && app && !o.before.contains(string(&w["windowId"]))
     })
 }
 /// What agents on another computer opened here is nobody's any more when they are gone.
@@ -896,6 +949,7 @@ impl Engine {
                 seen.iter()
                     .any(|(id, pid)| w["windowId"] == id.as_str() && pid_of(w) == *pid)
                     && !of_another(&who, string(&w["windowId"]))
+                    && !app_of_another(&who, pid_of(w).into())
             })
             .map(|w| json!({"windowId":w["windowId"],"app":w["app"],"title":w["title"]}))
             .collect();
@@ -1128,6 +1182,18 @@ impl Engine {
 }
 
 #[test]
+fn what_an_agent_is_opening_is_its_own_from_the_start() {
+    let w = |id: &str, app: &str| json!({"windowId":id,"app":app,"pid":4});
+    let ask = json!({"op":"launch","app":"https://example.com","for":"opens-a-page"});
+    let now = OpeningNow::new(&ask, HashSet::from(["w-1".to_owned()]));
+    assert!(being_opened("ben", &w("w-2", "Google Chrome")));
+    assert!(!being_opened("opens-a-page", &w("w-2", "Google Chrome")));
+    assert!(!being_opened("ben", &w("w-1", "Google Chrome")));
+    assert!(!being_opened("ben", &w("w-2", "Notes")));
+    drop(now);
+    assert!(!being_opened("ben", &w("w-2", "Google Chrome")));
+}
+#[test]
 fn a_store_app_is_the_same_one_before_and_after_it_started() {
     let w = |app: &str, pid: u32| json!({"app":app,"pid":pid,"windowId":"w-1"});
     assert!(same_program(
@@ -1227,6 +1293,7 @@ pub mod native {
         fn zoop_tab_by(pid: u32, wid: u32, id: std::ffi::c_long) -> std::ffi::c_long;
         fn zoop_tab_ids(pid: u32, wid: u32, all: *mut i64, n: usize) -> i32;
         fn zoop_page_frame(pid: u32, wid: u32, frame: *mut f64) -> i32;
+        fn zoop_let_go(x: f64, y: f64);
         fn zoop_text_at(pid: u32, x: f64, y: f64, buffer: *mut c_char, capacity: usize) -> i32;
         fn zoop_page(pid: u32, wid: u32, buf: *mut c_char, n: usize) -> i32;
         fn zoop_default_browser(buf: *mut c_char, n: usize) -> i32;
@@ -1257,6 +1324,9 @@ pub mod native {
     }
     pub fn pointer_back(mut x: f64, mut y: f64) {
         unsafe { zoop_pointer(&mut x, &mut y, 1) }
+    }
+    pub fn let_go(x: i64, y: i64) {
+        unsafe { zoop_let_go(x as f64, y as f64) }
     }
     pub fn app_age(pid: u32) -> Option<Duration> {
         let age = unsafe { zoop_app_age(i32::try_from(pid).ok()?) };

@@ -278,10 +278,12 @@ func click() -> Bool {
         return true
     }
     if mode == "double" {
+        // As fast as a hand: some lists take two clicks at one moment for one.
         for count in 1...2 {
             for event in [down,up] {
                 event.setIntegerValueField(.mouseEventClickState,value:Int64(count))
                 event.post(tap:.cghidEventTap)
+                usleep(event === down ? 25000 : 70000)
             }
         }
         return true

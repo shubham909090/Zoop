@@ -423,6 +423,28 @@ int zoop_focus_frame(double *box) {
         return 1;
     }
 }
+// The cursor of the text box in use goes behind its last letter. 0 when that could not be done.
+int zoop_cursor_end(void) {
+    @autoreleasepool {
+        if (!AXIsProcessTrusted()) return 0;
+        AXUIElementRef sys = AXUIElementCreateSystemWide();
+        AXUIElementSetMessagingTimeout(sys, 0.4);
+        id focused = zoop_attr(sys,kAXFocusedUIElementAttribute);
+        CFRelease(sys);
+        if (!focused || CFGetTypeID((__bridge CFTypeRef)focused)!=AXUIElementGetTypeID()) return 0;
+        AXUIElementRef box = (__bridge AXUIElementRef)focused;
+        id value = zoop_attr(box,kAXValueAttribute), count = zoop_attr(box,kAXNumberOfCharactersAttribute);
+        if (![value isKindOfClass:NSString.class]) return 0;
+        CFRange end = CFRangeMake([count isKindOfClass:NSNumber.class] ? [count longValue] : (long)[value length], 0), now = {-1,0};
+        AXValueRef range = AXValueCreate(kAXValueTypeCFRange,&end);
+        AXError done = AXUIElementSetAttributeValue(box,kAXSelectedTextRangeAttribute,range);
+        CFRelease(range);
+        if (done != kAXErrorSuccess) return 0;
+        usleep(30000);
+        id is = zoop_attr(box,kAXSelectedTextRangeAttribute);
+        return is && AXValueGetValue((__bridge AXValueRef)is,kAXValueTypeCFRange,&now) && now.location == end.location;
+    }
+}
 // The focused element, retained (NULL if none), so typing can stop the moment
 // focus moves elsewhere. Release with zoop_focus_release.
 const void *zoop_focus_mark(void) {
@@ -563,6 +585,15 @@ void zoop_pointer(double *x, double *y, int back) {
     CGPoint at = e ? CGEventGetLocation(e) : CGPointZero;
     if (e) CFRelease(e);
     *x = at.x; *y = at.y;
+}
+// A drag that was stopped on the way can have left the button down. What it holds goes back to
+// where it came from.
+void zoop_let_go(double x, double y) {
+    if (!CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState,kCGMouseButtonLeft)) return;
+    CGEventRef up = CGEventCreateMouseEvent(NULL,kCGEventLeftMouseUp,CGPointMake(x,y),kCGMouseButtonLeft);
+    if (!up) return;
+    CGEventPost(kCGHIDEventTap,up);
+    CFRelease(up);
 }
 // Seconds since this app was started, or -1.
 double zoop_app_age(int pid) {

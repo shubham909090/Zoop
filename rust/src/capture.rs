@@ -509,11 +509,15 @@ pub async fn host(app: &App, r: &V, epoch: u64, engine: &engine::Engine) -> Resu
                 "PairkitePoint"
             },
         ));
+        let from = (
+            pos("x", "width", x - t["x"].as_i64().unwrap()),
+            pos("y", "height", y),
+        );
         cmd.args([
             id.to_string(),
             win["pid"].to_string(),
-            pos("x", "width", x - t["x"].as_i64().unwrap()).to_string(),
-            pos("y", "height", y).to_string(),
+            from.0.to_string(),
+            from.1.to_string(),
         ]);
         if action == "gesture" {
             cmd.arg(string(&r["gesture"]));
@@ -542,14 +546,9 @@ pub async fn host(app: &App, r: &V, epoch: u64, engine: &engine::Engine) -> Resu
         );
         let id = string(&win["windowId"]);
         engine.tabs_before(id).await?;
-        let at = crate::tidy::native::pointer();
-        let own = crate::tidy::Own::new();
-        let result = engine.process(cmd, text, true).await;
-        if r["gesture"] != "hover" && crate::tidy::at_work() {
-            crate::tidy::native::pointer_back(at.0, at.1);
-        }
-        drop(own);
-        let result = result?;
+        let result = engine
+            .with_pointer(cmd, text, from, r["gesture"] != "hover")
+            .await?;
         ensure!(
             result["exitCode"] == 0,
             "Input unconfirmed. Inspect before continuing."

@@ -281,7 +281,8 @@ export class AgentWorkspace {
           const slot=/^Chrome guest ([1-4])$/i.exec(op.app)?.[1];
           if(slot)keys.push('guest-'+slot);
         }
-        if('windowId' in op && op.windowId)keys.push(op.windowId);
+        // Writing down where a window came from is no use of it.
+        if('windowId' in op && op.windowId && op.op!=='tidy')keys.push(op.windowId);
         if(op.op==='window'&&op.action==='quit')keys.push('screen');
         if('ref' in op){
           const sid=REF_SNAPSHOT.exec(op.ref)?.[1];

@@ -33,7 +33,8 @@ const RENAMED: &str = "(being renamed)";
 const FOLDER: &str =
     "For another folder or file: press cmd+shift+g, type its full path, press return.\n";
 /// The window in which Numbers, Pages and Keynote ask what a new document starts from.
-const TEMPLATES: &str = "For a blank document press return. For another template: click its group in the list, press tab, press right once for every template before it, press return.\n";
+const TEMPLATES: &str = "For a blank document press return. For another template click its name, or the item of its group to see more of them.\n";
+const TEMPLATE: &str = "template";
 /// A table of Numbers, Pages or Keynote.
 const SHEET: &str = "To fill cells use type_text with control \"A1\". It takes a whole table at once: a tab between columns, a new line for each row, =SUM(B2:B4) for a formula.\n";
 /// A web page's box for a number. It takes keys, and a direct write empties it.
@@ -50,6 +51,8 @@ const BEHIND: &str = " behind the window the user is working in";
 const DRAWN: &str = "Only in its picture. click and drag take these words too, and places next to them, like \"right of Name\" or \"below Name\":";
 const NOTHING: &str =
     "Nothing readable here yet. It may still be loading: use wait_for, or read it again.";
+const NOT_THERE: &str = "cursor did not go to that text box";
+const NO_CURSOR: &str = "No text field has keyboard focus";
 const NO_TEXT_BOX: &str = "This window has no text box yet, so nothing was typed.";
 
 pub type Reply = Pin<Box<dyn Future<Output = Result<V>> + Send>>;
@@ -214,7 +217,7 @@ struct Control {
     shown: bool,
     /// Not in the list of the window at all: words in its picture, or a place next to them.
     spot: Option<Spot>,
-    /// The whole row of it there.
+    /// The whole row of it there, when its words are there more than once.
     by: String,
     /// The window says it is there, and its picture could not be read there.
     told: bool,
@@ -355,6 +358,8 @@ pub struct Simple {
     looked: (String, String, usize),
     /// The window that was too long to be read in one go.
     long: Option<String>,
+    /// The window read last, when it has no list at all and only its picture says what is in it.
+    bare: Option<String>,
     /// When a step failed last.
     failed: Option<std::time::Instant>,
     /// The app of the window used last.
@@ -381,6 +386,9 @@ pub struct Simple {
 struct Boxed {
     window: String,
     called: (String, String),
+    /// What it goes by when it has no name.
+    row: String,
+    /// Its place among all text boxes of the window.
     at: Option<usize>,
     of: usize,
 }
@@ -911,6 +919,7 @@ impl Simple {
             looked: Default::default(),
             full: Default::default(),
             long: None,
+            bare: None,
             failed: None,
             app: String::new(),
             controls: vec![],
@@ -1022,7 +1031,7 @@ impl Simple {
         );
         Ok(())
     }
-    async fn windows(&mut self) -> Result<Vec<V>> {
+    async fn windows(&self) -> Result<Vec<V>> {
         let v = self.engine(json!({"op":"windows"})).await?;
         Ok(v["windows"].as_array().cloned().unwrap_or_default())
     }
@@ -1185,6 +1194,7 @@ impl Simple {
         Some(out)
     }
     async fn look(&mut self, id: &str, find: &str, page: usize) -> Result<String> {
+        self.bare = None;
         // Known to be too long, and nothing was done to it since.
         let first = find.is_empty() && page <= 1;
         let asked = std::mem::take(&mut self.pictures.asked);
@@ -1392,6 +1402,7 @@ impl Simple {
             return None;
         }
         self.pictures.often.insert(id.to_owned());
+        self.bare = Some(id.to_owned());
         self.on(id);
         self.controls.retain(|c| c.window != id);
         self.typing = Typing::default();
@@ -1563,6 +1574,9 @@ impl Simple {
         };
         let mut chosen = None;
         if canvas {
+            if title == self.app {
+                templates(&mut all);
+            }
             for c in &mut all {
                 // The heading over some templates. It is no control, and has the name of one.
                 if c["role"] == "list" && is(c, "disabled") {
@@ -2311,7 +2325,7 @@ impl Simple {
         self.long = None;
         tokio::time::sleep(Duration::from_millis(settle)).await;
         let shown = async {
-            let wins = self.windows().await?;
+            let mut wins = self.windows().await?;
             let id = self.window.clone().unwrap_or_default();
             let open = wins.iter().any(|w| w["windowId"] == id);
             let fresh = |w: &&V| {
@@ -2320,24 +2334,35 @@ impl Simple {
                     && w["byAgent"] != true
                     && !self.known.contains_key(string(&w["windowId"]))
             };
+            // The next window can come a moment after this one went, and a new document later.
+            let begun = self.full.0 == id && self.full.1.contains(TEMPLATES);
+            for _ in 0..if begun { 8 } else { 1 } {
+                if open || app.is_empty() || wins.iter().any(|w| fresh(&w) && w["app"] == app) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(400)).await;
+                wins = self.windows().await?;
+            }
             // The user may open things too: follow only a window of the app being used.
             let new = wins
                 .iter()
                 .find(|w| fresh(w) && !app.is_empty() && w["app"] == app);
-            let other = match wins.iter().find(fresh) {
+            // One in an app that another agent works in is of that one.
+            let beside = wins.iter().find(|w| fresh(w) && w["ofAgent"] != true);
+            let other = match beside {
                 Some(w) if new.is_none() => format!(" Another window opened: {}.", window_line(w)),
                 _ => String::new(),
             };
             let back = open.then(|| id.clone());
             // What a step brought up is closed again at the end, like what was opened by name.
-            if let Some(w) = new.or_else(|| wins.iter().find(fresh)) {
+            if let Some(w) = new.or(beside) {
                 let mut note = json!({"op":"tidy","action":"note","windowId":w["windowId"]});
                 if new.is_none() && !names_it(done, string(&w["title"])) {
                     note["maybe"] = json!(true);
                 }
                 let _ = self.engine(note).await;
             }
-            let (note, next) = match new {
+            let (note, mut next) = match new {
                 Some(w) => (" A new window opened.", string(&w["windowId"]).to_owned()),
                 None if open => (other.as_str(), id),
                 None => {
@@ -2352,16 +2377,46 @@ impl Simple {
             self.remember(&wins);
             let before = std::mem::take(&mut self.seen);
             let (full, told) = (std::mem::take(&mut self.full), self.told(&next));
-            let now = match self.read(&next, "", 1).await {
-                Ok(now) => now,
-                // Finder's box for a new name is a window too, with nothing to read in it.
-                Err(_) if new.is_some() && back.is_some() => {
-                    let old = back.unwrap_or_default();
-                    let now = self.read(&old, "", 1).await?;
-                    return Ok(format!("{done}\n{now}"));
+            let mut now = self.read(&next, "", 1).await;
+            // Finder's box for a new name is a window too, with nothing to read in it. So is the
+            // one of a panel that asks for a folder: what is typed goes there from the panel.
+            let bare = now.is_err() || self.bare.as_ref() == Some(&next);
+            if let Some(old) = back.filter(|_| new.is_some() && bare) {
+                let before = self.read(&old, "", 1).await;
+                if now.is_err() || self.typing.panel {
+                    return Ok(format!("{done}\n{}", before?));
                 }
-                Err(e) => return Err(e),
-            };
+                now = self.read(&next, "", 1).await;
+            }
+            // An app can put a window there for a moment only, before its real one.
+            for _ in 0..4 {
+                if now.is_ok() || new.is_none() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                let wins = self.windows().await?;
+                let of_it = |w: &&V| w["app"] == app && w["accessible"] != false;
+                let mut there = wins.iter().filter(of_it);
+                if there.any(|w| w["windowId"] == next.as_str()) {
+                    now = self.read(&next, "", 1).await;
+                    continue;
+                }
+                let real = |w: &&V| {
+                    of_it(w)
+                        && w["byUser"] != true
+                        && w["byAgent"] != true
+                        && !self.known.contains_key(string(&w["windowId"]))
+                };
+                let Some(w) = wins.iter().find(real) else {
+                    continue;
+                };
+                next = string(&w["windowId"]).to_owned();
+                let note = json!({"op":"tidy","action":"note","windowId":next});
+                let _ = self.engine(note).await;
+                self.remember(&wins);
+                now = self.read(&next, "", 1).await;
+            }
+            let now = now?;
             let news = self.news(&full, &next, &now);
             if news.is_some() {
                 self.tell(&next, &told);
@@ -2566,7 +2621,12 @@ impl Simple {
             }
         }
         // "Search" is often a text box and the button next to it: typing means the box.
-        let fit: Vec<&Control> = all.iter().filter(|c| kind.fits(&c.role)).copied().collect();
+        let fits = |c: &&Control| kind.fits(&c.role);
+        let mut fit: Vec<&Control> = all.iter().copied().filter(fits).collect();
+        // So can a box in a layout that has the very name.
+        if fit.is_empty() && kind == Kind::Field {
+            fit = pick(&said).into_iter().filter(fits).collect();
+        }
         let best = if fit.is_empty() { all } else { fit };
         best.into_iter().cloned().collect()
     }
@@ -2636,7 +2696,8 @@ impl Simple {
                 }
                 let c = self.control(args, Kind::Any).await?;
                 let button = arg(args, &["button"]).to_lowercase();
-                let (right, double) = (button == "right", button.contains("double"));
+                let right = button == "right";
+                let double = button.contains("double") || c.role == TEMPLATE && !right;
                 let mut ask = json!({"op":"click","ref":c.reference});
                 if let Some(spot) = &c.spot {
                     ask = point(&c, spot);
@@ -2738,6 +2799,10 @@ impl Simple {
                     &arg(args, &["key", "keys", "shortcut", "text"]),
                     MAC,
                     terminal,
+                );
+                ensure!(
+                    !validation::quit_shortcut(&key),
+                    "Nothing was pressed: {key} would quit the whole app, with what the user has open in it. clean_up closes what you opened. cmd+w closes only the window in front."
                 );
                 ensure!(
                     validation::valid_key(&key),
@@ -3010,8 +3075,23 @@ impl Simple {
                 exact
             }
         };
+        let theirs = |w: &&V| w["byAgent"] != true;
+        let own = open.iter().copied().find(theirs);
+        let page =
+            " For a page call open_website with its address: it opens in a window of its own.";
+        if own.is_none()
+            && let Some(w) = open.first()
+            && validation::browser(string(&w["app"]))
+        {
+            return Ok(format!(
+                "{} is open, and another agent works in its windows.{page}",
+                string(&w["app"])
+            ));
+        }
         // Already open: use it where it is, without bringing it in front of the user.
-        if let Some(w) = open.iter().find(|w| w["focused"] == true).or(open.first()) {
+        let front = open.iter().copied().filter(theirs);
+        let front = front.clone().find(|w| w["focused"] == true).or(own);
+        if let Some(w) = front.or(open.first().copied()) {
             let id = string(&w["windowId"]).to_owned();
             if w["minimized"] == true {
                 self.engine(json!({"op":"window","action":"restore","windowId":id}))
@@ -3040,8 +3120,12 @@ impl Simple {
             } else {
                 String::new()
             };
+            let page = match validation::browser(string(&w["app"])) {
+                true => page,
+                false => "",
+            };
             return Ok(format!(
-                "{} is open.{more}\n{}",
+                "{} is open.{page}{more}\n{}",
                 string(&w["app"]),
                 self.read(&id, "", 1).await?
             ));
@@ -3200,6 +3284,8 @@ impl Simple {
         let next = wins.iter().find(|n| {
             n["app"] == w["app"]
                 && n["accessible"] != false
+                && n["byUser"] != true
+                && n["byAgent"] != true
                 && !self.known.contains_key(string(&n["windowId"]))
         });
         let w = next.filter(|_| !there).unwrap_or(w);
@@ -3353,17 +3439,10 @@ impl Simple {
             lines || !text.contains(['\n', '\t']),
             "Nothing was typed: this box takes one line, without tabs. Fill one box at a time."
         );
-        let at = c.inner.as_ref().unwrap_or(&c.reference);
         let was = self.place_of(c);
         let key = |k: &str| json!({"op":"press","windowId":c.window,"key":k});
         let all = key(if MAC { "cmd+a" } else { "ctrl+a" });
-        let mut first = all.clone();
-        first["into"] = json!(at);
-        if self.engine(first).await.is_err() {
-            self.engine(json!({"op":"click","ref":at})).await?;
-            tokio::time::sleep(Duration::from_millis(250)).await;
-            self.engine(all.clone()).await?;
-        }
+        self.enter_box(c, all.clone()).await?;
         if text.is_empty() {
             self.engine(key("backspace")).await?;
         }
@@ -3375,31 +3454,79 @@ impl Simple {
             let Err(e) = self.engine(press.clone()).await else {
                 continue;
             };
-            // On a slide or a drawing a click only picks the box. A double click goes into it.
-            if i > 0 || !e.to_string().contains("No text field has keyboard focus") {
+            if i > 0 || !e.to_string().contains(NO_CURSOR) {
                 return Err(e);
             }
-            // What was picked before can take a moment to go, and all boxes are new then.
-            for again in [true, false] {
-                self.read(&c.window, "", 1).await?;
-                let Some(now) = self.same_box(&was) else {
-                    return Err(e);
-                };
-                let at = now.inner.as_ref().unwrap_or(&now.reference).clone();
-                let into = json!({"op":"click","ref":at,"double":true});
-                match self.engine(into).await {
-                    Err(e) if again && stale(&e) => {}
-                    done => {
-                        done?;
-                        break;
-                    }
-                }
-            }
-            tokio::time::sleep(Duration::from_millis(300)).await;
-            self.engine(all.clone()).await?;
+            let mut again = all.clone();
+            again["into"] = json!(self.open_box(&was).await?);
+            self.engine(again).await?;
             self.engine(press).await?;
         }
         Ok(())
+    }
+    /// Presses this with the cursor in a text box. Some take the cursor only from a click, and
+    /// some from a double click. When it goes to another box, nothing is pressed.
+    async fn enter_box(&mut self, c: &Control, mut press: V) -> Result<()> {
+        let was = self.place_of(c);
+        let at = c.inner.as_ref().unwrap_or(&c.reference).clone();
+        press["into"] = json!(at);
+        let elsewhere = |e: &anyhow::Error| {
+            let e = e.to_string();
+            [NOT_THERE, NO_CURSOR, "safety unverified"]
+                .iter()
+                .any(|s| e.contains(s))
+        };
+        for click in [true, false] {
+            match self.engine(press.clone()).await {
+                Err(e) if !elsewhere(&e) => return Err(e),
+                Err(_) if click => {
+                    self.engine(json!({"op":"click","ref":at})).await?;
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                }
+                Err(_) => {}
+                Ok(_) => return Ok(()),
+            }
+        }
+        press["into"] = json!(self.open_box(&was).await?);
+        self.engine(press).await?;
+        Ok(())
+    }
+    /// On a slide or a drawing a click only picks the box. A double click goes into it.
+    async fn open_box(&mut self, was: &Boxed) -> Result<String> {
+        // What was picked before can take a moment to go, and all boxes are new then.
+        let mut again = true;
+        loop {
+            let shown = self.read(&was.window, "", 1).await?;
+            let Some(own) = self.same_box(was) else {
+                bail!("{CHANGED} Look at it as it is now, then try again:\n{shown}");
+            };
+            // A click on a search box can open another one for the text.
+            let mut on = self.boxes(&was.window);
+            on.retain(|b| b.state.contains(" focused"));
+            if let [other] = on.as_slice()
+                && other.reference != own.reference
+            {
+                bail!(
+                    "Nothing was typed: a click there puts the cursor into another text box, {}. Use that one if it is what you need.\n{shown}",
+                    other.called()
+                );
+            }
+            let at = own.inner.as_ref().unwrap_or(&own.reference).clone();
+            match self
+                .engine(json!({"op":"click","ref":at,"double":true}))
+                .await
+            {
+                Err(e) if again && stale(&e) => again = false,
+                Err(e) => return Err(e),
+                Ok(_) => break,
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        self.read(&was.window, "", 1).await?;
+        let own = self
+            .same_box(was)
+            .with_context(|| format!("{CHANGED} Look at it with read_window, then try again."))?;
+        Ok(own.inner.as_ref().unwrap_or(&own.reference).clone())
     }
     /// Types a table into a sheet, or several lines into a box, where nothing takes them whole.
     async fn type_block(
@@ -3414,27 +3541,11 @@ impl Simple {
         self.boxed = None;
         self.on(window);
         if let Some(c) = into {
-            let at = c.inner.as_ref().unwrap_or(&c.reference).clone();
-            press["into"] = json!(at);
             // Replaces what is in the box, as everywhere.
             if !sheet {
                 press["over"] = json!(true);
             }
-            let done = self.engine(press.clone()).await;
-            match done {
-                // Some boxes take the cursor only from a click.
-                Err(e) if e.to_string().contains("cursor did not go to that text box") => {
-                    self.engine(json!({"op":"click","ref":at})).await?;
-                    tokio::time::sleep(Duration::from_millis(250)).await;
-                    if let Some(press) = press.as_object_mut() {
-                        press.remove("into");
-                    }
-                    self.engine(press).await?;
-                }
-                done => {
-                    done?;
-                }
-            }
+            self.enter_box(c, press).await?;
         } else {
             self.engine(press).await?;
         }
@@ -3449,13 +3560,21 @@ impl Simple {
         Boxed {
             window: c.window.clone(),
             called: (c.label.clone(), c.cell.clone()),
+            row: c.row.clone(),
             at: all.iter().position(|b| b.reference == c.reference),
             of: all.len(),
         }
     }
     fn boxes(&self, window: &str) -> Vec<&Control> {
         let mine = |c: &&Control| c.window == window && is_field(&c.role);
-        self.controls.iter().filter(mine).collect()
+        let mut all: Vec<_> = self.controls.iter().filter(mine).collect();
+        // In the order of the window, also when only a part of it was looked at.
+        all.sort_by_key(|c| {
+            let n = c.reference.trim_start_matches(|c: char| c != ':');
+            let n: String = n.chars().filter(char::is_ascii_digit).collect();
+            n.parse::<u64>().unwrap_or(0)
+        });
+        all
     }
     /// The box typed into last, as it is now. Only when it is surely the same one.
     fn box_again(&self, window: &str) -> Option<String> {
@@ -3467,8 +3586,16 @@ impl Simple {
         let all = self.boxes(&was.window);
         let same = |c: &&&Control| (&c.label, &c.cell) == (&was.called.0, &was.called.1);
         let named: Vec<_> = all.iter().filter(same).collect();
-        let c = match named.as_slice() {
-            [one] => **one,
+        // What is around a box grows while it is the one in use.
+        let row = |c: &&&&Control| {
+            !was.row.is_empty()
+                && !c.row.is_empty()
+                && (c.row.starts_with(&was.row) || was.row.starts_with(&c.row))
+        };
+        let rows: Vec<_> = named.iter().filter(row).collect();
+        let c = match (named.as_slice(), rows.as_slice()) {
+            ([one], _) => **one,
+            (_, [one]) => ***one,
             _ if all.len() == was.of => all.get(was.at?).filter(same)?,
             _ => return None,
         };
@@ -3920,12 +4047,56 @@ fn in_picture(seen: &V, window: &str, name: &str) -> Result<Option<Control>> {
             label: text.to_owned(),
             name: text.to_owned(),
             shown: true,
-            by: words::row_of(seen, &spot),
+            by: words::row_to_tell(seen, text, &spot),
             spot: Some(spot),
             place,
             ..Control::default()
         }
     }))
+}
+/// The templates a new document can start from. Each says that it is switched off, and has its look
+/// in its name: "Basic White, Black text on white backgrounds". A double click takes it.
+fn templates(all: &mut [V]) {
+    let off = |c: &V| {
+        let states = c["states"].as_array();
+        states.is_some_and(|a| a.iter().any(|s| s == "disabled"))
+    };
+    let (mut group, mut end) = (0, 0);
+    let mut had: HashMap<String, String> = HashMap::new();
+    for (i, c) in all.iter_mut().enumerate() {
+        let last = i + c["inside"].as_u64().unwrap_or(0) as usize;
+        if c["role"] == "list" && off(c) {
+            group = group.max(last);
+        }
+        // The groups are a list of their own.
+        if c["role"] == "row" && !string(&c["name"]).is_empty() {
+            c["role"] = json!("treeitem");
+        } else if c["role"] == "cell" {
+            c["role"] = json!("group");
+            c["ref"] = V::Null;
+            c["cell"] = V::Null;
+        }
+        if c["role"] != "button" || i > group || !off(c) {
+            continue;
+        }
+        let whole = string(&c["name"]).to_owned();
+        let name = whole.split(", ").next().unwrap_or_default().to_owned();
+        let twin = had.get(&name).cloned();
+        // The same one is in "Recents" too, or in a frame of its own.
+        if i <= end || twin.as_ref() == Some(&whole) {
+            c["ref"] = V::Null;
+            c["name"] = V::Null;
+            c["role"] = json!("group");
+            continue;
+        }
+        end = last;
+        c["role"] = json!(TEMPLATE);
+        c["states"] = V::Null;
+        if twin.is_none() {
+            c["name"] = json!(name);
+            had.insert(name, whole);
+        }
+    }
 }
 /// Where words in a picture were, as the engine wants it.
 fn point(c: &Control, at: &Spot) -> V {
@@ -4871,11 +5042,13 @@ mod tests {
             (&last()["text"], &last()["y"]),
             (&json!("120"), &json!(147))
         );
+        // There are two of it, so its row goes along.
+        assert_eq!(last()["row"], "Lamp | 120");
         s.call("drag", &json!({"from":"Tent","to":"Lamp","place":"after"}))
             .await;
         assert_eq!(
             last()["to"],
-            json!({"text":"Lamp","row":"Lamp | 120","x":26,"y":147,"place":"after"})
+            json!({"text":"Lamp","row":"","x":26,"y":147,"place":"after"})
         );
         // It says when only the picture changed.
         wins.lock().unwrap()[0]["picture"][2]["text"] = json!("Boat");
@@ -4933,6 +5106,7 @@ mod tests {
             {"role":"textfield","ref":"@a:1","row":"Title, Presentation Title, Textbox"},
             {"role":"textfield","ref":"@a:2","row":"Body, Presentation Subtitle, Textbox"},
             {"role":"textfield","ref":"@a:4","row":"Textbox","value":"Author and Date"},
+            {"role":"layoutitem","ref":"@a:5","name":"Body, Presentation Subtitle, Textbox"},
             {"role":"checkbox","ref":"@a:3","row":"Milk"}]));
         s.call("read_window", &json!({})).await;
         let ask = json!({"control":"Presentation Title","text":"Garden club"});
@@ -4941,12 +5115,108 @@ mod tests {
         let ask = json!({"control":"Author and Date","text":"May"});
         s.call("type_text", &ask).await;
         assert_eq!(log.lock().unwrap().last().unwrap()["ref"], "@a:4");
+        // A layout around it can have the name as a whole.
+        let ask = json!({"control":"Body, Presentation Subtitle, Textbox","text":"June"});
+        s.call("type_text", &ask).await;
+        assert_eq!(log.lock().unwrap().last().unwrap()["ref"], "@a:2");
         // All have this part, and a checkbox is not its text.
         for name in ["Textbox", "Milk"] {
             let before = log.lock().unwrap().len();
             let (_, _, failed) = s.call("click", &json!({"control":name})).await;
             assert!(failed && log.lock().unwrap().len() == before);
         }
+    }
+    #[tokio::test]
+    async fn a_box_stays_the_same_one_when_the_list_is_another() {
+        let (mut s, view, ..) = scene(json!([
+            {"role":"textfield","ref":"@a:e1","row":"Title, Textbox"},
+            {"role":"textfield","ref":"@a:e2","row":"Body, Textbox"}]));
+        s.call("read_window", &json!({})).await;
+        let body = s.boxes("w-1")[1].clone();
+        let was = s.place_of(&body);
+        // One more came up, and the one in use has its handles next to it.
+        *view.lock().unwrap() = json!([
+            {"role":"textfield","ref":"@b:e1","row":"Title, Textbox"},
+            {"role":"textfield","ref":"@b:e2","row":"Note, Textbox"},
+            {"role":"textfield","ref":"@b:e3","row":"Body, Textbox · Upper-left handle"}])
+        .as_array()
+        .unwrap()
+        .clone();
+        s.call("read_window", &json!({})).await;
+        assert_eq!(s.same_box(&was).unwrap().reference, "@b:e3");
+        // Listed in any order, the second one is the second one.
+        *view.lock().unwrap() = json!([
+            {"role":"textfield","ref":"@c:e9"},{"role":"textfield","ref":"@c:e12"}])
+        .as_array()
+        .unwrap()
+        .clone();
+        s.call("read_window", &json!({})).await;
+        let second = s.boxes("w-1")[1].clone();
+        assert_eq!(second.reference, "@c:e12");
+        let was = s.place_of(&second);
+        s.controls.reverse();
+        assert_eq!(s.same_box(&was).unwrap().reference, "@c:e12");
+    }
+    #[tokio::test]
+    async fn quitting_an_app_is_not_a_key() {
+        let (mut s, _, _, log) = scene(json!([{"role":"button","name":"Go","ref":"@a:1"}]));
+        if MAC {
+            s.call("read_window", &json!({})).await;
+            let (text, _, failed) = s.call("press_key", &json!({"key":"cmd+q"})).await;
+            assert!(failed && text.contains("clean_up"), "{text}");
+            assert!(log.lock().unwrap().is_empty());
+        }
+    }
+    #[tokio::test]
+    async fn templates_go_by_their_short_name() {
+        let off = |role: &str, name: &str, inside: u64, n: u64| json!({"role":role,"name":name,"inside":inside,"ref":format!("@a:e{n}"),"states":["disabled","collapsed"]});
+        let (mut s, _, wins, log) = scene(json!([
+            off("list", "", 3, 1),
+            off("button", "White, Black text", 1, 2),
+            off("button", "White, Black text", 0, 3),
+            off("list", "Basic", 3, 4),
+            off("button", "White, Black text", 0, 5),
+            off("button", "Slate, White text", 0, 6),
+            {"role":"button","name":"Create","ref":"@a:e7"},
+            {"role":"button","name":"Minimize","ref":"@a:e8","states":["disabled"]}]));
+        // The window has the name of the app.
+        wins.lock().unwrap()[0]["app"] = json!("T");
+        s.app = "T".into();
+        let (text, ..) = s.call("read_window", &json!({})).await;
+        assert!(!text.contains("template"), "{text}");
+        let mut all = vec![];
+        {
+            let view = s.engine(json!({"op":"snapshot","windowId":"w-1"})).await;
+            all.extend(view.unwrap()["controls"].as_array().unwrap().clone());
+        }
+        templates(&mut all);
+        let is: Vec<_> = all.iter().filter(|c| c["role"] == TEMPLATE).collect();
+        assert_eq!(is.len(), 2);
+        assert_eq!(
+            (&is[0]["name"], &is[1]["name"]),
+            (&json!("White"), &json!("Slate"))
+        );
+        assert_eq!(
+            (&all[6]["role"], &all[7]["role"]),
+            (&json!("button"), &json!("button"))
+        );
+        // One click on it opens it.
+        let c = Control {
+            role: TEMPLATE.into(),
+            name: "slate".into(),
+            label: "Slate".into(),
+            window: "w-1".into(),
+            reference: "@a:e6".into(),
+            shown: true,
+            ..Control::default()
+        };
+        s.controls = vec![c];
+        s.call("click", &json!({"control":"Slate"})).await;
+        let last = log.lock().unwrap().last().unwrap().clone();
+        assert_eq!(
+            (&last["ref"], &last["double"]),
+            (&json!("@a:e6"), &json!(true))
+        );
     }
     #[tokio::test(start_paused = true)]
     async fn a_named_box_is_no_sheet() {
@@ -5006,6 +5276,87 @@ mod tests {
             s.expect(&win(own, app)).await.unwrap();
             assert_eq!(s.window.as_deref(), Some(there));
         }
+    }
+    #[tokio::test]
+    async fn a_window_of_someone_else_never_takes_the_place_of_the_first_one() {
+        let win = |id: &str| json!({"windowId":id,"app":"Keynote","title":"Plan"});
+        for whose in ["byUser", "byAgent"] {
+            let mut other = win("w-9");
+            other[whose] = json!(true);
+            let wins = Arc::new(Mutex::new(json!([other])));
+            let mut s = stage(Default::default(), wins, Default::default());
+            s.expect(&win("w-8")).await.unwrap();
+            assert_eq!(s.window.as_deref(), Some("w-8"));
+        }
+    }
+    #[tokio::test]
+    async fn what_other_agents_open_is_left_to_them() {
+        let (mut s, _, wins, log) = scene(json!([{"role":"button","name":"Go","ref":"@a:1"}]));
+        s.call("read_window", &json!({})).await;
+        let win = |id: &str, app: &str, whose: &str| {
+            let mut w = json!({"windowId":id,"app":app,"title":"N"});
+            w[whose] = json!(true);
+            w
+        };
+        let more = [
+            win("w-7", "Google Chrome", "byAgent"),
+            win("w-8", "Keynote", "ofAgent"),
+        ];
+        wins.lock().unwrap().as_array_mut().unwrap().extend(more);
+        let (text, ..) = s.call("click", &json!({"control":"Go"})).await;
+        assert!(!text.contains("Another window"), "{text}");
+        let noted = |r: &V| r["op"] == "tidy";
+        assert!(!log.lock().unwrap().iter().any(noted));
+        // A browser has a window for everyone.
+        let (text, _, failed) = s.call("open_app", &json!({"name":"Chrome"})).await;
+        assert!(!failed && text.contains("open_website"), "{text}");
+        assert_eq!(s.window.as_deref(), Some("w-1"));
+    }
+    #[tokio::test(start_paused = true)]
+    async fn a_window_with_no_list_does_not_take_the_place_of_a_panel() {
+        let (view, log) = (Shared::default(), Shared::default());
+        let panel = json!([{"role":"sheet","name":"save","inside":1},{"role":"textfield","name":"Save As","ref":"@a:1"}]);
+        *view.lock().unwrap() = panel.as_array().unwrap().clone();
+        let win = |id: &str| json!({"windowId":id,"app":"Notes","title":"T","focused":true});
+        let wins = Arc::new(Mutex::new(json!([win("w-1")])));
+        let (all, of) = (wins.clone(), view.clone());
+        let sent: Shared<Vec<V>> = log;
+        let mut s = Simple::new(
+            Box::new(move |r| {
+                let r = r["command"]["request"].clone();
+                let answer = match string(&r["op"]) {
+                    "" => Ok(json!({"grants":{"view":true,"interact":true}})),
+                    "windows" => Ok(json!({"ok":true,"windows":*all.lock().unwrap()})),
+                    "look" => Ok(
+                        json!({"ok":true,"items":[{"text":"Go to the folder:","words":[],"x":9,"y":9,"w":90,"h":14}]}),
+                    ),
+                    "snapshot" if r["windowId"] == "w-9" => Err(anyhow::anyhow!("no list")),
+                    "snapshot" => Ok(
+                        json!({"ok":true,"app":"Notes","title":"T","controls":*of.lock().unwrap()}),
+                    ),
+                    _ => {
+                        if r["op"] == "press" {
+                            all.lock().unwrap().as_array_mut().unwrap().push(win("w-9"));
+                        }
+                        sent.lock().unwrap().push(r);
+                        Ok(json!({"ok":true}))
+                    }
+                };
+                Box::pin(async move { answer })
+            }),
+            "test".into(),
+        );
+        s.call("read_window", &json!({})).await;
+        let (text, _, failed) = s.call("press_key", &json!({"key":"cmd+shift+g"})).await;
+        assert!(!failed && text.contains("Save As"), "{text}");
+        assert_eq!(s.window.as_deref(), Some("w-1"));
+        // Without a panel the new window is what the step was for.
+        view.lock().unwrap().clear();
+        wins.lock().unwrap().as_array_mut().unwrap().truncate(1);
+        s.known.remove("w-9");
+        let (text, ..) = s.call("press_key", &json!({"key":"down"})).await;
+        assert!(text.contains("Go to the folder:"), "{text}");
+        assert_eq!(s.window.as_deref(), Some("w-9"));
     }
     #[tokio::test]
     async fn only_windows_of_the_same_app_are_followed() {
