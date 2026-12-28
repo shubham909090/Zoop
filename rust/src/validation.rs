@@ -34,6 +34,30 @@ fn only_plain_web_addresses() {
         assert!(!web_address(bad), "{bad}");
     }
 }
+/// Words that people put around the name of an app.
+const AROUND: [&str; 10] = [
+    "the",
+    "app",
+    "application",
+    "program",
+    "browser",
+    "desktop",
+    "microsoft",
+    "windows",
+    "google",
+    "apple",
+];
+/// "Google Chrome browser" is Google Chrome, but "Notepad++" is not Notepad, and "Visual Studio
+/// Code" is not Visual Studio.
+fn only_adds(wanted: &str, app: &str) -> bool {
+    let (asked, own): (Vec<_>, Vec<_>) = (
+        wanted.split_whitespace().collect(),
+        app.split_whitespace().collect(),
+    );
+    !own.is_empty()
+        && own.iter().all(|w| asked.contains(w))
+        && asked.iter().all(|w| own.contains(w) || AROUND.contains(w))
+}
 /// The installed app a loose name means: "chrome" is Google Chrome, "vs code" is Visual Studio Code.
 #[cfg_attr(windows, allow(dead_code))] // there the app looks names up, not the command line
 pub fn pick(name: &str, apps: &[String]) -> Result<String> {
@@ -50,11 +74,19 @@ pub fn pick(name: &str, apps: &[String]) -> Result<String> {
         .iter()
         .filter(|a| {
             let a = a.to_lowercase();
-            a.contains(&wanted) || (wanted.len() > 4 && wanted.contains(&a))
+            a.contains(&wanted) || only_adds(&wanted, &a)
         })
         .collect();
+    let bare: Vec<_> = wanted
+        .split_whitespace()
+        .filter(|w| !AROUND.contains(w))
+        .collect();
+    let bare = bare.join(" ");
     match near.as_slice() {
         [one] => Ok((*one).clone()),
+        [] if !bare.is_empty() && bare != wanted => {
+            pick(&bare, apps).with_context(|| format!("Looked for \"{name}\""))
+        }
         [] => bail!(
             "No app named \"{name}\" is installed. Installed apps: {}",
             apps.join(", ")
@@ -262,4 +294,32 @@ pub fn flow_steps(r: &V) -> Result<&Vec<V>> {
         }
     }
     Ok(a)
+}
+/// Its window is a web page with the browser's own buttons around it.
+pub fn browser(app: &str) -> bool {
+    matches!(
+        app.to_lowercase().trim_end_matches(".exe"),
+        "google chrome"
+            | "chrome"
+            | "microsoft edge"
+            | "msedge"
+            | "chromium"
+            | "safari"
+            | "brave"
+            | "brave browser"
+            | "firefox"
+            | "opera"
+            | "vivaldi"
+            | "arc"
+    )
+}
+#[test]
+fn only_the_app_that_was_asked_for() {
+    let apps = ["Notepad", "Visual Studio", "Google Chrome"].map(String::from);
+    assert_eq!(pick("the Chrome browser", &apps).unwrap(), apps[2]);
+    assert_eq!(pick("the Google Chrome app", &apps).unwrap(), apps[2]);
+    assert_eq!(pick("Windows Notepad", &apps).unwrap(), apps[0]);
+    for other in ["Notepad++", "Visual Studio Code", "the app"] {
+        assert!(pick(other, &apps).is_err(), "{other}");
+    }
 }

@@ -1,6 +1,6 @@
 #[path = "flow.rs"]
 mod flow;
-use crate::*;
+use crate::{validation::browser, *};
 use regex::Regex;
 use std::collections::{HashSet, VecDeque};
 use std::process::Stdio;
@@ -53,6 +53,7 @@ async fn in_its_row(
     reference: &str,
     id: &str,
     act: crate::windows::Act,
+    cancel: watch::Receiver<bool>,
 ) -> Result<V> {
     let e = refused(&done);
     if e["code"] != "AMBIGUOUS_TARGET" || e["disposition"]["delivery"] != "not_delivered" {
@@ -61,8 +62,10 @@ async fn in_its_row(
     let (Some(twin), Some(wid)) = (twins.get(reference).cloned(), window_number(id)) else {
         return done;
     };
+    let go = move || system::safe() && !*cancel.borrow();
     let acted =
-        tokio::task::spawn_blocking(move || crate::windows::act_on_twin(wid, &twin, &act)).await?;
+        tokio::task::spawn_blocking(move || crate::windows::act_on_twin(wid, &twin, &act, &go))
+            .await?;
     match acted {
         Ok(sent) => Ok(json!({
             "steps": [{"mechanism":"semantic_api","outcome":"succeeded","label":"Row"}],
@@ -81,12 +84,14 @@ async fn in_its_row(
 /// The dropdown of a web page gets its list a moment after it opens. The desktop looks too early,
 /// and calls everything off screen while the list is open. So this chooses, and closes the list.
 #[cfg(windows)]
-async fn choose(id: &str, option: &str) -> Result<V> {
+async fn choose(id: &str, option: &str, cancel: watch::Receiver<bool>) -> Result<V> {
     let (wid, wanted) = (
         window_number(id).context("Invalid window")?,
         option.to_owned(),
     );
-    let chosen = tokio::task::spawn_blocking(move || crate::windows::choose(wid, &wanted)).await?;
+    let go = move || system::safe() && !*cancel.borrow();
+    let chosen =
+        tokio::task::spawn_blocking(move || crate::windows::choose(wid, &wanted, &go)).await?;
     let no = |code: &str, message: String| {
         Err(InputRefusal(json!({
             "code": code,
@@ -1615,14 +1620,22 @@ impl Engine {
                     if web || refused(&done)["details"]["container_expanded"] == true {
                         let open = Box::pin(pointer(vec!["expand", reference, ref_timeout])).await;
                         if open.is_ok() {
-                            done = choose(&id, string(&r["option"])).await;
+                            done = choose(&id, string(&r["option"]), self.cancel.subscribe()).await;
                         } else if web {
                             done = Box::pin(pointer(args)).await;
                         }
                     }
                     if let "check" | "uncheck" = act {
                         let act = crate::windows::Act::Set(act == "check");
-                        done = in_its_row(done, &w.twins, reference, &id, act).await;
+                        done = in_its_row(
+                            done,
+                            &w.twins,
+                            reference,
+                            &id,
+                            act,
+                            self.cancel.subscribe(),
+                        )
+                        .await;
                     }
                     done
                 };
@@ -1648,7 +1661,15 @@ impl Engine {
                 .await;
                 #[cfg(windows)]
                 let done = if op == "click" {
-                    in_its_row(done, &w.twins, reference, &id, crate::windows::Act::Click).await
+                    in_its_row(
+                        done,
+                        &w.twins,
+                        reference,
+                        &id,
+                        crate::windows::Act::Click,
+                        self.cancel.subscribe(),
+                    )
+                    .await
                 } else {
                     done
                 };
@@ -1662,7 +1683,7 @@ impl Engine {
                 #[cfg(windows)]
                 let done = {
                     let act = crate::windows::Act::Write(text.into());
-                    in_its_row(done, &w.twins, reference, &id, act).await
+                    in_its_row(done, &w.twins, reference, &id, act, self.cancel.subscribe()).await
                 };
                 done.map_err(|e| match e.downcast::<InputRefusal>() {
                     // Some fields accept keys but not a direct write: say what works instead.
@@ -2097,19 +2118,6 @@ const SETTINGS_PANES: &[&str] = &[
     "printers & scanners",
     "airdrop & handoff",
 ];
-fn browser(app: &str) -> bool {
-    matches!(
-        app.to_lowercase().trim_end_matches(".exe"),
-        "google chrome"
-            | "chrome"
-            | "microsoft edge"
-            | "msedge"
-            | "chromium"
-            | "safari"
-            | "brave"
-            | "firefox"
-    )
-}
 use crate::validation::{valid_id, valid_key, validate_batch};
 fn unique<'a>(wins: &'a [V], id: &str) -> Result<&'a V> {
     let mut m = wins.iter().filter(|v| v["windowId"] == id);

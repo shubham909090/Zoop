@@ -290,7 +290,12 @@ pub enum Act {
 /// refuses those. Here the button is found again by what its row says, and nothing is done unless
 /// exactly that row is still there. An error means that nothing was done; false that the app gave
 /// no answer to it.
-pub fn act_on_twin(wid: usize, twin: &crate::rows::Twin, act: &Act) -> Result<bool> {
+pub fn act_on_twin(
+    wid: usize,
+    twin: &crate::rows::Twin,
+    act: &Act,
+    go: &dyn Fn() -> bool,
+) -> Result<bool> {
     use ::windows::Win32::{
         Foundation::HWND,
         System::{
@@ -331,17 +336,17 @@ pub fn act_on_twin(wid: usize, twin: &crate::rows::Twin, act: &Act) -> Result<bo
         words.AddProperty(UIA_ValueValuePropertyId)?;
         let (all, walker) = (ui.CreateTrueCondition()?, ui.ControlViewWalker()?);
         // The smallest part of the window around it with all these words, and without its twins.
-        let in_row = |one: &IUIAutomationElement| -> Result<bool> {
+        let in_row = |one: &IUIAutomationElement| -> Result<Option<IUIAutomationElement>> {
             let mut part = one.clone();
             for _ in 0..12 {
                 part = walker.GetParentElement(&part)?;
                 if part.FindAll(TreeScope_Subtree, &same)?.Length()? != 1 {
-                    return Ok(false);
+                    return Ok(None);
                 }
                 let inside = part.FindAllBuildCache(TreeScope_Subtree, &all, &words)?;
                 let n = inside.Length()?;
                 if n > 400 {
-                    return Ok(false);
+                    return Ok(None);
                 }
                 let mut said = vec![];
                 for i in 0..n {
@@ -353,10 +358,10 @@ pub fn act_on_twin(wid: usize, twin: &crate::rows::Twin, act: &Act) -> Result<bo
                     }
                 }
                 if twin.row.iter().all(|t| said.contains(t)) {
-                    return Ok(true);
+                    return Ok(Some(part));
                 }
             }
-            Ok(false)
+            Ok(None)
         };
         let twins = root.FindAll(TreeScope_Descendants, &same)?;
         // Where it was, then ever further away from there.
@@ -364,15 +369,28 @@ pub fn act_on_twin(wid: usize, twin: &crate::rows::Twin, act: &Act) -> Result<bo
         let mut order: Vec<i32> = (0..n).collect();
         order.sort_by_key(|i| (i - at).abs());
         let until = std::time::Instant::now() + std::time::Duration::from_secs(4);
-        let mut found = None;
+        let mut found: Option<IUIAutomationElement> = None;
         for i in order {
             anyhow::ensure!(
                 std::time::Instant::now() < until,
                 "The row was not found in time"
             );
+            anyhow::ensure!(go(), "Control was taken back");
             let one = twins.GetElement(i)?;
-            if in_row(&one).unwrap_or(false) {
-                found = Some(one);
+            let Some(part) = in_row(&one).unwrap_or(None) else {
+                continue;
+            };
+            anyhow::ensure!(found.is_none(), "Two rows say the same now. Inspect again.");
+            found = Some(one);
+            // Something that is said in this row and nowhere else: there is no second one.
+            let only_here = twin.row.iter().any(|t| {
+                let here = is(UIA_NamePropertyId, VARIANT::from(BSTR::from(t))).and_then(|c| {
+                    let all = root.FindAll(TreeScope_Descendants, &c)?.Length()?;
+                    Ok(all > 0 && all == part.FindAll(TreeScope_Subtree, &c)?.Length()?)
+                });
+                here.unwrap_or(false)
+            });
+            if only_here {
                 break;
             }
         }
@@ -383,6 +401,7 @@ pub fn act_on_twin(wid: usize, twin: &crate::rows::Twin, act: &Act) -> Result<bo
         {
             let _ = p.ScrollIntoView();
         }
+        anyhow::ensure!(go(), "Control was taken back");
         let sent = match act {
             Act::Click => {
                 let old = one
@@ -430,7 +449,7 @@ pub enum Choice {
 }
 /// Chooses in the one dropdown of the window that is open, and closes it. An error means that
 /// nothing was chosen.
-pub fn choose(wid: usize, option: &str) -> Result<Choice> {
+pub fn choose(wid: usize, option: &str, go: &dyn Fn() -> bool) -> Result<Choice> {
     use ::windows::Win32::{
         Foundation::HWND,
         System::{
@@ -458,20 +477,23 @@ pub fn choose(wid: usize, option: &str) -> Result<Choice> {
         let item = is(UIA_ControlTypePropertyId, UIA_ListItemControlTypeId.0)?;
         let until = Instant::now() + Duration::from_millis(2500);
         let mut before = 0;
-        let (list, items) = loop {
+        let list = loop {
             let lists = root.FindAll(TreeScope_Descendants, &open)?;
             anyhow::ensure!(lists.Length()? < 2, "more than one list is open");
             if lists.Length()? == 1 {
-                let list = lists.GetElement(0)?;
-                let items = list.FindAll(TreeScope_Descendants, &item)?;
-                let n = items.Length()?;
-                // Complete once it has stopped growing.
-                if n > 0 && n == before || Instant::now() > until {
-                    break (list, items);
-                }
-                before = n;
+                break lists.GetElement(0)?;
             }
             anyhow::ensure!(Instant::now() < until, "its list did not open");
+            pause();
+        };
+        let items = loop {
+            let items = list.FindAll(TreeScope_Descendants, &item)?;
+            let n = items.Length()?;
+            // Complete once it has stopped growing.
+            if n > 0 && n == before || Instant::now() > until {
+                break items;
+            }
+            before = n;
             pause();
         };
         let pick = || -> Result<Option<String>> {
@@ -493,10 +515,12 @@ pub fn choose(wid: usize, option: &str) -> Result<Choice> {
                 return Ok(None);
             };
             anyhow::ensure!(one.CurrentIsEnabled()?.as_bool(), "this option is disabled");
-            one.GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(
+            let choice = one.GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(
                 UIA_SelectionItemPatternId,
-            )?
-            .Select()?;
+            )?;
+            anyhow::ensure!(go(), "control was taken back");
+            // An error may come after the choice was made: what the dropdown shows decides.
+            let _ = choice.Select();
             Ok(Some(name.clone()))
         };
         let picked = pick();
@@ -515,7 +539,10 @@ pub fn choose(wid: usize, option: &str) -> Result<Choice> {
         };
         for _ in 0..6 {
             pause();
-            let shows = list.GetCurrentPropertyValue(UIA_ValueValuePropertyId)?;
+            // The page may have put another dropdown there, or be another page now.
+            let Ok(shows) = list.GetCurrentPropertyValue(UIA_ValueValuePropertyId) else {
+                break;
+            };
             if BSTR::try_from(&shows).is_ok_and(|v| v.to_string().trim() == name.trim()) {
                 return Ok(Choice::Made { seen: true });
             }

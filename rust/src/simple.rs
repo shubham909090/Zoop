@@ -219,7 +219,7 @@ impl Control {
                 }
             }
         }
-        if !self.also.is_empty() {
+        if !self.also.is_empty() && !number_name(&loose(&self.also)) {
             ways.push(loose(&self.also));
         }
         if !self.cell.is_empty() && !name.is_empty() {
@@ -347,6 +347,8 @@ struct Line {
     control: Option<Control>,
     heading: bool,
     text: String,
+    /// One of the browser's own, around the page.
+    aside: bool,
 }
 fn ticks(role: &str) -> bool {
     ["checkbox", "switch", "radio", "toggle"]
@@ -815,6 +817,27 @@ impl Simple {
         // Whether the second is a part of the first: Windows gives a control piece by piece.
         let within =
             |i: usize, j: usize| i < j && j - i <= all[i]["inside"].as_u64().unwrap_or(0) as usize;
+        // A browser has five times as many buttons of its own as a small page. All but the tabs,
+        // the address and its questions go on one line. Two pages side by side stay as they are.
+        let of_page = |i: usize| i == page_at || within(page_at, i);
+        let parted = is_page
+            && crate::validation::browser(string(&v["app"]))
+            && all[page_at]["inside"].as_u64() > Some(0)
+            && (0..all.len())
+                .all(|i| of_page(i) || !matches!(string(&all[i]["role"]), "webarea" | "document"));
+        let asks = |i: usize| {
+            matches!(
+                string(&all[i]["role"]),
+                "dialog" | "alertdialog" | "alert" | "sheet"
+            ) || all[i]["name"] == "Infobar Container"
+        };
+        let aside = |i: usize| {
+            parted
+                && !of_page(i)
+                && !(i < page_at && top(&i))
+                && all[i]["role"] != "tab"
+                && (within(i, page_at) || !(0..i).any(|o| asks(o) && within(o, i)))
+        };
         // A file in a list has its date and size in text boxes that take no text.
         let detail = |o: usize, i: usize| {
             let (c, on) = (&all[i], &all[o]);
@@ -847,7 +870,7 @@ impl Simple {
             };
             typing.focused |= has("focused");
             // The address bar is not where the text of a page goes.
-            if i < page_at {
+            if i < page_at || aside(i) {
                 continue;
             }
             let part = |o: usize| {
@@ -864,6 +887,7 @@ impl Simple {
         let mut spoken: Option<(usize, String)> = None;
         for i in address.chain(page_at..all.len()).chain(bar) {
             let c = &all[i];
+            let aside = aside(i);
             let role = string(&c["role"]);
             let name = [&c["name"], &c["description"]]
                 .iter()
@@ -950,7 +974,9 @@ impl Simple {
                         control: None,
                         heading: false,
                         text,
+                        aside: before,
                     }) = lines.last_mut()
+                    && *before == aside
                     && text.chars().count() + words.chars().count() < 240
                 {
                     text.push_str(" · ");
@@ -960,6 +986,7 @@ impl Simple {
                         control: None,
                         heading,
                         text: words.clone(),
+                        aside,
                     });
                 }
                 continue;
@@ -1020,6 +1047,21 @@ impl Simple {
                 continue;
             }
             if field {
+                // Its label, just before it, says the same.
+                if let Some(Line {
+                    control: None,
+                    heading: false,
+                    text,
+                    ..
+                }) = lines.last_mut()
+                    && let Some(rest) = text.trim_end_matches([':', ' ']).strip_suffix(&*name)
+                    && (rest.is_empty() || rest.ends_with(" · "))
+                {
+                    *text = rest.trim_end_matches(" · ").to_owned();
+                    if text.is_empty() {
+                        lines.pop();
+                    }
+                }
                 outer = Some((i, lines.len()));
             }
             last = i;
@@ -1068,6 +1110,7 @@ impl Simple {
                 }),
                 heading: false,
                 text: line,
+                aside,
             });
         }
         // A name settles a control when nothing else has it.
@@ -1111,12 +1154,35 @@ impl Simple {
                 text: c.state.clone(),
                 control: Some(c),
                 heading: false,
+                aside: false,
             });
         }
         let cells = blank.first().map_or(String::new(), |c| {
             format!(". Empty cells work by name too, like {}", c.cell)
         });
         self.controls.extend(blank);
+        let (mut own, mut more) = (String::new(), 0);
+        if find.is_empty() {
+            let (away, kept): (Vec<_>, Vec<_>) = lines.into_iter().partition(|l| l.aside);
+            lines = kept;
+            for mut c in away.into_iter().filter_map(|l| l.control) {
+                let told = format!("\"{}\"", c.label);
+                let useful = !c.name.is_empty() && !numbered(&c) && !c.state.contains(" disabled");
+                if one_line(&c.role) && useful && !own.contains(&told) {
+                    if own.chars().count() < 300 {
+                        own += if own.is_empty() { "" } else { ", " };
+                        own += &told;
+                        c.shown = true;
+                    } else {
+                        more += 1;
+                    }
+                }
+                self.controls.push(c);
+            }
+            if more > 0 {
+                own += &format!(" and {more} more, which find shows");
+            }
+        }
         // Only the lines with the word, each with its neighbours.
         if !find.is_empty() {
             let lower = find.trim().to_lowercase();
@@ -1210,6 +1276,9 @@ impl Simple {
         } else {
             String::new()
         };
+        if page == 1 && !own.is_empty() {
+            out += &format!("The browser's own buttons work by name too: {own}.\n");
+        }
         let out = format!("{head}{cells}{part}\n{out}");
         out.trim_end().to_owned()
     }
@@ -1751,6 +1820,7 @@ impl Simple {
         self.remember(&wins);
         // One browser window, with another site in it: a sign-in page, or a browser's welcome.
         if let [one] = maybe.as_slice()
+            && validation::browser(string(&one["app"]))
             && wins.iter().filter(|w| w["app"] == one["app"]).count() == 1
         {
             self.expect(one).await?;
@@ -1818,7 +1888,7 @@ impl Simple {
             return Ok(None);
         }
         let empty = |c: &&Control| {
-            c.window == window && is_field(&c.role) && c.state.starts_with(" (empty)")
+            c.shown && c.window == window && is_field(&c.role) && c.state.starts_with(" (empty)")
         };
         Ok(self.controls.iter().find(empty).cloned())
     }
@@ -2309,7 +2379,8 @@ mod tests {
                             .filter(|c| string(&c["name"]).to_lowercase().contains(&q))
                             .cloned()
                             .collect();
-                        json!({"ok":true,"complete":q.is_empty(),"found":true,"app":"Notes","title":"T","controls":all})
+                        let app = wins.lock().unwrap()[0]["app"].clone();
+                        json!({"ok":true,"complete":q.is_empty(),"found":true,"app":app,"title":"T","controls":all})
                     }
                     "visual" => {
                         log.lock().unwrap().push(r);
@@ -2358,6 +2429,43 @@ mod tests {
             let find = std::env::var("FIND").unwrap_or_default();
             println!("\n===== {file}\n{}", s.show(&v, "w-1", &find, 1));
         }
+    }
+    #[tokio::test]
+    async fn a_browser_shows_its_page_and_only_names_its_own_buttons() {
+        let (mut s, view, wins, log) = scene(json!([
+            {"role":"button","name":"Back","ref":"@a:1"},
+            {"role":"button","name":"Forward","ref":"@a:2","states":["disabled"]},
+            {"role":"textfield","name":"Address","value":"shop.example","ref":"@a:3"},
+            {"role":"group","name":"Infobar Container","inside":2},
+            {"role":"statictext","name":"Restore pages?"},
+            {"role":"button","name":"Restore pages","ref":"@a:4"},
+            {"role":"webarea","name":"Shop","ref":"@a:5","inside":4},
+            {"role":"heading","name":"Your order"},
+            {"role":"statictext","name":"Name:"},
+            {"role":"textfield","name":"Name","ref":"@a:6"},
+            {"role":"button","name":"Buy","ref":"@a:7"},
+            {"role":"textfield","name":"Side note","ref":"@a:8"},
+            {"role":"tab","name":"Shop tab","ref":"@a:9","states":["selected"]}]));
+        wins.lock().unwrap()[0]["app"] = json!("msedge.exe");
+        let (text, ..) = s.call("read_window", &json!({})).await;
+        assert_eq!(
+            text.split_once('\n').unwrap().1,
+            "text box \"Address\" = \"shop.example\"\nwebarea \"Shop\"\nheading: Your order\n\
+             text box \"Name\" (empty)\nbutton \"Buy\"\ntab \"Shop tab\" selected\n\
+             text: Restore pages?\nbutton \"Restore pages\"\n\
+             The browser's own buttons work by name too: \"Back\"."
+        );
+        // "Back" works without another look.
+        s.call("click", &json!({"control":"Back"})).await;
+        let did = log.lock().unwrap().clone();
+        assert_eq!(did[0]["ref"], "@a:1", "{did:?}");
+        let (text, ..) = s.call("read_window", &json!({"find":"side note"})).await;
+        assert!(text.contains("text box \"Side note\""), "{text}");
+        // Another app with a page in it is more than the page.
+        wins.lock().unwrap()[0]["app"] = json!("Mail");
+        view.lock().unwrap().truncate(12);
+        let (text, ..) = s.call("read_window", &json!({})).await;
+        assert!(text.contains("\nbutton \"Back\"\n"), "{text}");
     }
     #[tokio::test]
     async fn text_never_goes_to_a_box_picked_from_a_search() {
