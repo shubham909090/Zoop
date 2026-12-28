@@ -617,6 +617,15 @@ impl Simple {
         self.window = Some(id.to_owned());
         self.app = self.known.get(id).cloned().unwrap_or_default();
     }
+    /// Something else was asked for. Until its window is known, nothing goes to the one before.
+    fn leave(&mut self) {
+        self.window = None;
+        self.app.clear();
+        self.controls.clear();
+        self.cursor = None;
+        self.typing = Typing::default();
+        self.seen = Default::default();
+    }
     /// The window in front, for a first look without a name.
     async fn front(&mut self) -> Result<String> {
         let wins = self.windows().await?;
@@ -1088,7 +1097,8 @@ impl Simple {
             }
             // It was there, but on another page or outside the search: show it first.
             let called = one.called();
-            let find = [&one.label, &one.cell][usize::from(one.label.is_empty())].clone();
+            // Cells may share their label, never their address.
+            let find = [&one.cell, &one.label][usize::from(one.cell.is_empty())].clone();
             let now = self.read(&window, &find, 1).await?;
             bail!("{} {called}, use it as shown here:\n{now}", UNSEEN);
         }
@@ -1468,6 +1478,7 @@ impl Simple {
             ));
         }
         let app = installed(name)?;
+        self.leave();
         let v = self.engine(json!({"op":"launch","app":app})).await?;
         self.opened(&app, &v).await
     }
@@ -1484,6 +1495,7 @@ impl Simple {
         );
         let before = self.windows().await?;
         self.remember(&before);
+        self.leave();
         let v = self.engine(json!({"op":"launch","app":url})).await?;
         let host = host_of(&url);
         let mut maybe: Vec<V> = v["windows"].as_array().cloned().unwrap_or_default();
@@ -2329,6 +2341,15 @@ mod tests {
         let call = json!({"control":"B180","text":"Paris"});
         assert!(s.call("type_text", &call).await.0.contains("cell B180"));
         assert!(!s.call("type_text", &call).await.2);
+        // Also when all of them have the same label.
+        let all: Vec<V> = (1..200u32)
+            .map(|n| json!({"role":"cell","name":"Row header cell","value":format!("v{n}"),"cell":format!("A{n}"),"ref":format!("@a:{n}")}))
+            .collect();
+        let (mut s, ..) = scene(json!(all));
+        s.call("read_window", &json!({})).await;
+        let call = json!({"control":"A180","text":"Paris"});
+        assert!(s.call("type_text", &call).await.2);
+        assert!(!s.call("type_text", &call).await.2);
     }
     #[tokio::test]
     async fn an_opened_site_is_never_mixed_up_with_another_window() {
@@ -2341,7 +2362,8 @@ mod tests {
             ("mail.example.com/#inbox/b", 1, false),
             ("mail.example.com/#inbox/b", 0, true),
         ] {
-            let (mut s, _, wins, _) = scene(bar(address));
+            let (mut s, _, wins, log) = scene(bar(address));
+            s.call("read_window", &json!({"window":"w-1"})).await;
             let mut open = vec![json!({"windowId":"w-1","app":"Chrome","title":"new"})];
             if others > 0 {
                 open.push(json!({"windowId":"w-2","app":"Chrome","title":"T","accessible":false}));
@@ -2365,6 +2387,12 @@ mod tests {
                 !chosen,
                 "{text}"
             );
+            // Not sure which window it is: nothing may go to the one from before.
+            if !chosen {
+                let sent = log.lock().unwrap().len();
+                assert!(s.call("click", &json!({"control":"Delete"})).await.2);
+                assert_eq!(log.lock().unwrap().len(), sent);
+            }
         }
     }
     #[tokio::test]
