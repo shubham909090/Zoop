@@ -136,7 +136,7 @@ impl Tabs {
     /// True when one of them is the user's. `alone`: they did nothing since the last look. In a
     /// window of theirs only what came up then is surely not theirs.
     fn look(&mut self, now: Vec<i64>, step: bool, alone: bool) -> bool {
-        if self.browser && now.is_empty() {
+        if now.is_empty() && !self.seen.is_empty() {
             self.step |= step;
             return self.theirs || self.seen.iter().any(|t| !self.own.contains(t));
         }
@@ -900,6 +900,22 @@ impl Engine {
             }
             return Ok(Some((*one).clone()));
         }
+        let new_tab = async || {
+            let all = pids.to_vec();
+            blocking(move || {
+                let tabs: Vec<_> = all
+                    .into_iter()
+                    .filter_map(|p| native::tab_opened(p).map(|(wid, n)| (p, wid, n)))
+                    .collect();
+                <[_; 1]>::try_from(tabs).ok().map(|[tab]| tab)
+            })
+            .await
+        };
+        if new.is_empty()
+            && let Some(tab) = new_tab().await?
+        {
+            return Ok(self.tab_came(&own, show, tab, wins).await);
+        }
         // A browser that was not open brings back the windows of the last time as well. Or it used
         // the empty tab it had, and only a title changed. Then the address tells.
         let changed = |w: &&V| {
@@ -940,33 +956,31 @@ impl Engine {
                             Some(None) => {}
                         }
                     }
+                } else if let Some(tab) = new_tab().await? {
+                    // It was slow to show its new tab.
+                    return Ok(self.tab_came(&own, show, tab, wins).await);
                 }
                 return Ok(Some(one.clone()));
             }
         }
-        if !new.is_empty() {
-            return Ok(None);
-        }
-        let all = pids.to_vec();
-        let tabs = blocking(move || {
-            all.into_iter()
-                .filter_map(|p| native::tab_opened(p).map(|(wid, n)| (p, wid, n)))
-                .collect::<Vec<_>>()
-        })
-        .await?;
-        let [(pid, wid, n)] = tabs.as_slice() else {
-            return Ok(None);
-        };
+        Ok(None)
+    }
+    /// The new tab of a page that was opened in a window that was there. The window now.
+    async fn tab_came(
+        &self,
+        own: &str,
+        show: bool,
+        (pid, wid, n): (u32, usize, i64),
+        wins: &[V],
+    ) -> Option<V> {
         let id = format!("w-{wid}");
-        let Some(w) = wins.iter().find(|w| w["windowId"] == id.as_str()) else {
-            return Ok(None);
-        };
+        let w = wins.iter().find(|w| w["windowId"] == id.as_str())?;
         if show {
-            native::tab_forget(*n);
+            native::tab_forget(n);
         } else {
-            self.page_in(&own, string(&w["app"]), *pid, id, *n).await;
+            self.page_in(own, string(&w["app"]), pid, id, n).await;
         }
-        Ok(Some(w.clone()))
+        Some(w.clone())
     }
     /// Its address once it is loaded. Slow sites get some seconds.
     pub async fn page_ready(&self, w: &V) -> Result<(String, bool)> {

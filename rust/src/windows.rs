@@ -1015,7 +1015,7 @@ pub mod beside {
         e: &IUIAutomationElement,
         depth: usize,
         left: &mut usize,
-        see: &mut dyn FnMut(&IUIAutomationElement, UIA_CONTROLTYPE_ID) -> bool,
+        see: &mut dyn FnMut(&IUIAutomationElement, UIA_CONTROLTYPE_ID, usize) -> bool,
     ) {
         let mut next = unsafe { walker.GetFirstChildElement(e) };
         while let Ok(kid) = next {
@@ -1024,20 +1024,20 @@ pub mod beside {
             }
             *left -= 1;
             let kind = unsafe { kid.CurrentControlType() }.unwrap_or_default();
-            if see(&kid, kind) {
+            if see(&kid, kind, depth) {
                 walk(walker, &kid, depth + 1, left, see);
             }
             next = unsafe { walker.GetNextSiblingElement(&kid) };
         }
     }
     fn tabs(ui: &IUIAutomation, wid: usize) -> Vec<Tab> {
-        let mut found = vec![];
+        let mut found: Vec<(usize, Tab)> = vec![];
         unsafe {
             let (Ok(root), Ok(walker)) = (ui.ElementFromHandle(hwnd(wid)), ui.ControlViewWalker())
             else {
-                return found;
+                return vec![];
             };
-            walk(&walker, &root, 0, &mut 800, &mut |e, kind| {
+            walk(&walker, &root, 0, &mut 800, &mut |e, kind, depth| {
                 if kind == UIA_TabItemControlTypeId {
                     let on = e
                         .GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(
@@ -1046,18 +1046,22 @@ pub mod beside {
                         .and_then(|p| p.CurrentIsSelected())
                         .is_ok_and(|b| b.as_bool());
                     if let Some(id) = id_of(e) {
-                        found.push(Tab {
-                            id,
-                            on,
-                            element: e.clone(),
-                        });
+                        let element = e.clone();
+                        found.push((depth, Tab { id, on, element }));
                     }
                     return false;
                 }
                 kind != UIA_DocumentControlTypeId
             });
         }
-        found
+        // What the Explorer shows has tabs too ("Recent", "Favorites"), further inside.
+        let mut class = [0u16; 32];
+        let n = unsafe { GetClassNameW(hwnd(wid), &mut class) }.max(0) as usize;
+        if String::from_utf16_lossy(&class[..n]) == "CabinetWClass" {
+            let outside = found.iter().map(|(depth, _)| *depth).min();
+            found.retain(|(depth, _)| Some(*depth) == outside);
+        }
+        found.into_iter().map(|(_, tab)| tab).collect()
     }
     fn windows_of(pid: u32) -> Vec<usize> {
         unsafe extern "system" fn each(w: HWND, all: LPARAM) -> ::windows::core::BOOL {
@@ -1258,7 +1262,7 @@ pub mod beside {
                 &root,
                 0,
                 &mut 800,
-                &mut |e, kind| {
+                &mut |e, kind, _| {
                     let page = kind == UIA_DocumentControlTypeId;
                     if text.is_none() && page {
                         text = e
@@ -1284,7 +1288,7 @@ pub mod beside {
                 &root,
                 0,
                 &mut 800,
-                &mut |e, kind| {
+                &mut |e, kind, _| {
                     if at.is_none() && kind == UIA_DocumentControlTypeId {
                         at = e
                             .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
