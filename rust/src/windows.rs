@@ -1553,6 +1553,17 @@ pub mod beside {
             Some([r.left, r.top, r.right - r.left, r.bottom - r.top].map(f64::from))
         })
     }
+    /// Where what has the cursor is on the screen.
+    pub fn cursor_frame() -> Option<[f64; 4]> {
+        with(|ui| unsafe {
+            let r = ui
+                .GetFocusedElement()
+                .ok()?
+                .CurrentBoundingRectangle()
+                .ok()?;
+            Some([r.left, r.top, r.right - r.left, r.bottom - r.top].map(f64::from))
+        })
+    }
     /// What is written at a point of the screen.
     pub fn text_at(_: u32, x: i64, y: i64) -> Option<String> {
         let at = POINT {

@@ -406,6 +406,23 @@ int zoop_focus_kind(void) {
     }
 }
 
+// Where what has the cursor is on the screen.
+int zoop_focus_frame(double *box) {
+    @autoreleasepool {
+        if (!AXIsProcessTrusted()) return 0;
+        AXUIElementRef sys = AXUIElementCreateSystemWide();
+        AXUIElementSetMessagingTimeout(sys, 0.4);
+        id focused = zoop_attr(sys,kAXFocusedUIElementAttribute);
+        CFRelease(sys);
+        if (!focused || CFGetTypeID((__bridge CFTypeRef)focused)!=AXUIElementGetTypeID()) return 0;
+        CGPoint at; CGSize size;
+        id p = zoop_attr((__bridge AXUIElementRef)focused,kAXPositionAttribute), s = zoop_attr((__bridge AXUIElementRef)focused,kAXSizeAttribute);
+        if (!p || !s || !AXValueGetValue((__bridge AXValueRef)p,kAXValueTypeCGPoint,&at) ||
+            !AXValueGetValue((__bridge AXValueRef)s,kAXValueTypeCGSize,&size)) return 0;
+        box[0] = at.x; box[1] = at.y; box[2] = size.width; box[3] = size.height;
+        return 1;
+    }
+}
 // The focused element, retained (NULL if none), so typing can stop the moment
 // focus moves elsewhere. Release with zoop_focus_release.
 const void *zoop_focus_mark(void) {

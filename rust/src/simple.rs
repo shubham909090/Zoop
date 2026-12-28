@@ -291,6 +291,15 @@ impl Control {
             let parts = self.row.split([',', '·']).map(loose);
             let parts = parts.filter(|p| p.chars().count() > 2 && !number_name(p));
             ways.extend(parts.chain([row]).filter(|p| !p.is_empty()));
+            // Or by the text it starts with: "Author and Date".
+            let has = self
+                .state
+                .strip_prefix(" = \"")
+                .and_then(|s| s.rsplit_once('"'));
+            let has = has.map(|(text, _)| loose(text)).unwrap_or_default();
+            if (3..60).contains(&has.chars().count()) && !number_name(&has) {
+                ways.push(has);
+            }
         }
         ways
     }
@@ -1581,7 +1590,8 @@ impl Simple {
                 }
             }
             let cells = || all.iter().filter(|c| c["cell"].is_string());
-            if cells().next().is_some() {
+            // The files of a panel and the templates are laid out as a table too.
+            if cells().next().is_some() && !filing && title != self.app {
                 out += SHEET;
             }
             let mut on = cells().filter(|c| is(c, "selected"));
@@ -3185,6 +3195,14 @@ impl Simple {
     /// The window that was asked for. Others that came up with it are not to be followed.
     async fn expect(&mut self, w: &V) -> Result<()> {
         let wins = self.windows().await?;
+        // An app can start with a window that makes way for its real one.
+        let there = wins.iter().any(|n| n["windowId"] == w["windowId"]);
+        let next = wins.iter().find(|n| {
+            n["app"] == w["app"]
+                && n["accessible"] != false
+                && !self.known.contains_key(string(&n["windowId"]))
+        });
+        let w = next.filter(|_| !there).unwrap_or(w);
         self.remember(&wins);
         let id = string(&w["windowId"]).to_owned();
         self.known.insert(id.clone(), string(&w["app"]).to_owned());
@@ -3336,6 +3354,7 @@ impl Simple {
             "Nothing was typed: this box takes one line, without tabs. Fill one box at a time."
         );
         let at = c.inner.as_ref().unwrap_or(&c.reference);
+        let was = self.place_of(c);
         let key = |k: &str| json!({"op":"press","windowId":c.window,"key":k});
         let all = key(if MAC { "cmd+a" } else { "ctrl+a" });
         let mut first = all.clone();
@@ -3343,17 +3362,42 @@ impl Simple {
         if self.engine(first).await.is_err() {
             self.engine(json!({"op":"click","ref":at})).await?;
             tokio::time::sleep(Duration::from_millis(250)).await;
-            self.engine(all).await?;
+            self.engine(all.clone()).await?;
         }
         if text.is_empty() {
             self.engine(key("backspace")).await?;
         }
-        for press in keystrokes(text) {
-            self.engine(match press {
+        for (i, press) in keystrokes(text).into_iter().enumerate() {
+            let press = match press {
                 Stroke::Key(k) => key(k),
                 Stroke::Text(t) => json!({"op":"press","windowId":c.window,"text":t}),
-            })
-            .await?;
+            };
+            let Err(e) = self.engine(press.clone()).await else {
+                continue;
+            };
+            // On a slide or a drawing a click only picks the box. A double click goes into it.
+            if i > 0 || !e.to_string().contains("No text field has keyboard focus") {
+                return Err(e);
+            }
+            // What was picked before can take a moment to go, and all boxes are new then.
+            for again in [true, false] {
+                self.read(&c.window, "", 1).await?;
+                let Some(now) = self.same_box(&was) else {
+                    return Err(e);
+                };
+                let at = now.inner.as_ref().unwrap_or(&now.reference).clone();
+                let into = json!({"op":"click","ref":at,"double":true});
+                match self.engine(into).await {
+                    Err(e) if again && stale(&e) => {}
+                    done => {
+                        done?;
+                        break;
+                    }
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            self.engine(all.clone()).await?;
+            self.engine(press).await?;
         }
         Ok(())
     }
@@ -4888,12 +4932,16 @@ mod tests {
         let (mut s, _, _, log) = scene(json!([
             {"role":"textfield","ref":"@a:1","row":"Title, Presentation Title, Textbox"},
             {"role":"textfield","ref":"@a:2","row":"Body, Presentation Subtitle, Textbox"},
+            {"role":"textfield","ref":"@a:4","row":"Textbox","value":"Author and Date"},
             {"role":"checkbox","ref":"@a:3","row":"Milk"}]));
         s.call("read_window", &json!({})).await;
         let ask = json!({"control":"Presentation Title","text":"Garden club"});
         s.call("type_text", &ask).await;
         assert_eq!(log.lock().unwrap().last().unwrap()["ref"], "@a:1");
-        // Both have this part, and a checkbox is not its text.
+        let ask = json!({"control":"Author and Date","text":"May"});
+        s.call("type_text", &ask).await;
+        assert_eq!(log.lock().unwrap().last().unwrap()["ref"], "@a:4");
+        // All have this part, and a checkbox is not its text.
         for name in ["Textbox", "Milk"] {
             let before = log.lock().unwrap().len();
             let (_, _, failed) = s.call("click", &json!({"control":name})).await;
@@ -4942,6 +4990,22 @@ mod tests {
         s.call("screenshot", &json!({})).await;
         s.call("click_at", &json!({"x":5,"y":5})).await;
         assert_eq!(s.window.as_deref(), Some("w-2"));
+    }
+    #[tokio::test]
+    async fn the_window_that_takes_the_place_of_the_first_one_is_used() {
+        let win = |id: &str, app: &str| json!({"windowId":id,"app":app,"title":"Open"});
+        let wins = json!([win("w-1", "Notes"), win("w-9", "Keynote")]);
+        let mut s = stage(
+            Default::default(),
+            Arc::new(Mutex::new(wins)),
+            Default::default(),
+        );
+        for (own, there) in [("w-8", "w-9"), ("w-1", "w-1")] {
+            s.known.clear();
+            let app = if own == "w-1" { "Notes" } else { "Keynote" };
+            s.expect(&win(own, app)).await.unwrap();
+            assert_eq!(s.window.as_deref(), Some(there));
+        }
     }
     #[tokio::test]
     async fn only_windows_of_the_same_app_are_followed() {

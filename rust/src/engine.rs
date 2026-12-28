@@ -611,6 +611,16 @@ impl Engine {
         );
         Ok(json!({"ok":true,"windowId":id}))
     }
+    /// Where a control is on the screen: left, top, width and height.
+    async fn frame(&self, home: &std::path::Path, reference: &str) -> Result<[f64; 4]> {
+        let ask = ["get", reference, "--property=bounds", "--timeout-ms=2000"];
+        let at = self.desktop(home, &ask, "").await?["value"].take();
+        let all = ["x", "y", "width", "height"].map(|k| at[k].as_f64());
+        let [Some(x), Some(y), Some(wide), Some(high)] = all else {
+            bail!("The place of a control could not be found. Nothing was done.");
+        };
+        Ok([x, y, wide, high])
+    }
     /// The pointer clicks at a place of a window, or takes what is there to another place, and
     /// goes back to where the person left it. Says whether the window was there to take it.
     async fn hand(
@@ -2598,7 +2608,19 @@ impl Engine {
                 if !into.is_empty() {
                     self.check()?;
                     let there = ["focus", into, "--headed", "--timeout-ms=2000"];
-                    if self.desktop(&home, &there, "").await.is_err() {
+                    let mut on = self.desktop(&home, &there, "").await.is_ok();
+                    // An app can say so of every box at once. The cursor is where it is.
+                    if on && let Ok(own) = self.frame(&home, into).await {
+                        for wait in [0, 60, 150, 250] {
+                            tokio::time::sleep(Duration::from_millis(wait)).await;
+                            let at = tokio::task::spawn_blocking(system::cursor_frame).await?;
+                            on = at.is_none_or(|at| system::cursor_in(own, at));
+                            if on {
+                                break;
+                            }
+                        }
+                    }
+                    if !on {
                         bail!("The cursor did not go to that text box. No key sent.");
                     }
                 }
@@ -2966,15 +2988,6 @@ impl Engine {
                     Box::pin(self.to_front(&home, &selector, &id, &owner, &wins)).await?;
                 }
                 let place = string(&r["place"]);
-                let frame = async |of: &str| -> Result<[f64; 4]> {
-                    let ask = ["get", of, "--property=bounds", "--timeout-ms=2000"];
-                    let at = self.desktop(&home, &ask, "").await?["value"].take();
-                    let all = ["x", "y", "width", "height"].map(|k| at[k].as_f64());
-                    let [Some(x), Some(y), Some(wide), Some(high)] = all else {
-                        bail!("The place of one of them could not be found. Nothing was moved.");
-                    };
-                    Ok([x, y, wide, high])
-                };
                 // The name of a file in a list can be as wide as its column. Only its letters are
                 // the file.
                 let file = w.files.get(reference).copied();
@@ -2986,8 +2999,8 @@ impl Engine {
                     true => letters(at),
                     false => (at[0] + at[2] / 2., at[1] + at[3] / 2.),
                 };
-                let from = spot(reference, frame(reference).await?);
-                let end = frame(to).await?;
+                let from = spot(reference, self.frame(&home, reference).await?);
+                let end = self.frame(&home, to).await?;
                 let target = match place {
                     "" => spot(to, end),
                     "before" => (end[0] + end[2] / 2., end[1] + end[3] * 0.15),

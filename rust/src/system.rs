@@ -269,6 +269,36 @@ pub fn cursor() -> Place {
         _ => Place::Other,
     }
 }
+/// Where what has the cursor is on the screen: left, top, width and height.
+pub fn cursor_frame() -> Option<[f64; 4]> {
+    #[cfg(target_os = "macos")]
+    {
+        unsafe extern "C" {
+            fn zoop_focus_frame(frame: *mut f64) -> i32;
+        }
+        let mut frame = [0.; 4];
+        (unsafe { zoop_focus_frame(frame.as_mut_ptr()) } == 1).then_some(frame)
+    }
+    #[cfg(windows)]
+    windows::beside::cursor_frame()
+}
+/// The cursor is in this box, or in a part of it, or in what it is a part of. Without a size for
+/// either there is nothing to compare.
+pub fn cursor_in(own: [f64; 4], cursor: [f64; 4]) -> bool {
+    let holds = |[x, y, w, h]: [f64; 4], [px, py, pw, ph]: [f64; 4]| {
+        let (mx, my) = (px + pw / 2., py + ph / 2.);
+        (x - 2.0..=x + w + 2.).contains(&mx) && (y - 2.0..=y + h + 2.).contains(&my)
+    };
+    let flat = |r: [f64; 4]| r[2] < 1. || r[3] < 1.;
+    flat(own) || flat(cursor) || holds(own, cursor) || holds(cursor, own)
+}
+#[test]
+fn the_cursor_is_in_a_box_when_their_places_meet() {
+    let title = [200., 100., 600., 80.];
+    assert!(cursor_in(title, title) && cursor_in(title, [0., 0., 1500., 900.]));
+    assert!(cursor_in(title, [210., 110., 300., 20.]) && cursor_in(title, [5., 5., 0., 0.]));
+    assert!(!cursor_in(title, [200., 200., 600., 80.]));
+}
 /// One key to the app that was just proven to have the keyboard, while it types a block.
 fn next_key(pid: u32, front: usize, key: &str) -> bool {
     #[cfg(target_os = "macos")]
