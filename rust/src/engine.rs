@@ -209,7 +209,7 @@ fn input_result(d: &V, id: &str, reference: &str) -> V {
     } else {
         "unknown"
     };
-    let mut result = json!({"ok":true,"ref":reference,"windowId":id,"delivery":d["disposition"]["delivery"],"effect":d["effect"],"inputPath":path});
+    let mut result = json!({"ok":true,"ref":reference,"windowId":id,"delivery":d["disposition"]["delivery"],"effect":d["effect"],"inputPath":path,"filled":d["filled"],"filledTo":d["to"]});
     if d["foregroundRequested"] == true {
         result["foregroundRequested"] = json!(true);
     }
@@ -352,6 +352,8 @@ struct Window {
     /// Files in a list on a Mac, by ref: only the pointer selects one without opening it.
     /// True for an icon out of view.
     files: HashMap<String, bool>,
+    /// The cells of a spreadsheet, by ref.
+    cells: HashMap<String, rows::Cell>,
     /// What is in a panel on a Mac window, by ref.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     sheet: HashMap<String, rows::InSheet>,
@@ -658,27 +660,14 @@ impl Engine {
         tokio::time::sleep(Duration::from_millis(300)).await;
         done
     }
-    /// Fills cells of a spreadsheet: `[[ref, text], ...]`. The keyboard stays where it is.
-    async fn fill(&self, home: &Path, refs: &HashSet<String>, app: &str, cells: &V) -> Result<V> {
-        let cells = cells.as_array().context("Invalid cells")?;
-        ensure!(
-            (1..=300).contains(&cells.len())
-                && cells.iter().all(|c| {
-                    c[1].as_str()
-                        .is_some_and(|t| t.len() <= 4096 && !t.contains(['\0', '\n', '\t']))
-                }),
-            "Invalid cells"
-        );
-        ensure!(
-            cells.iter().all(|c| refs.contains(string(&c[0]))),
-            "Take a fresh snapshot (STALE_REF)"
-        );
-        for (n, c) in cells.iter().enumerate() {
+    /// Fills cells of a spreadsheet. The keyboard stays where it is.
+    async fn fill(&self, home: &Path, app: &str, cells: &[(&str, rows::Cell, &str)]) -> Result<V> {
+        for (n, (cell, at, text)) in cells.iter().enumerate() {
             self.check()?;
             // It waits for the cell to say this very text. A heading never does, and the app writes
             // dates and numbers its own way. A write takes 150 ms.
-            let args = ["set-value", string(&c[0]), "--stdin", "--timeout-ms=800"];
-            let Err(e) = self.desktop(home, &args, string(&c[1])).await else {
+            let args = ["set-value", cell, "--stdin", "--timeout-ms=800"];
+            let Err(e) = self.desktop(home, &args, text).await else {
                 continue;
             };
             if e.to_string().contains("moved the edit out of the cell") {
@@ -688,12 +677,18 @@ impl Engine {
                 tokio::time::sleep(Duration::from_millis(150)).await;
                 continue;
             }
+            if cells.len() == 1 {
+                return Err(e);
+            }
             bail!(
-                "{n} of {} cells were filled, the next one was not: {e}",
-                cells.len()
+                "Only the {n} cells before {} were filled, then: {e}",
+                rows::cell_name(*at)
             );
         }
-        Ok(json!({"disposition":{"delivery":"delivered_unverified"}}))
+        let last = cells.last().map_or(String::new(), |c| rows::cell_name(c.1));
+        Ok(
+            json!({"disposition":{"delivery":"delivered_unverified"},"filled":cells.len(),"to":last}),
+        )
     }
     /// Turns a box on or off by naming the state it should have. Once only: what a page shows can
     /// be older than what was done to it, and a second try would undo the first. None: it is no
@@ -1794,6 +1789,11 @@ impl Engine {
                     {
                         w.sheet = rows::in_sheets(&d["tree"]);
                     }
+                    w.cells = if canvas {
+                        rows::cells(&d["tree"])
+                    } else {
+                        Default::default()
+                    };
                     w.twins.clear();
                     let mut scopes = self.scopes.lock().unwrap();
                     ensure!(
@@ -2451,8 +2451,13 @@ impl Engine {
                 };
                 done?
             }
-            "setValue" if r["cells"].is_array() => {
-                Box::pin(self.fill(&home, &w.refs, &owner.1, &r["cells"])).await?
+            "setValue"
+                if crate::validation::canvas(&owner.1) && w.cells.contains_key(reference) =>
+            {
+                let text = r["text"].as_str().context("Invalid text")?;
+                ensure!(text.len() <= 131072 && !text.contains('\0'), "Invalid text");
+                let cells = rows::block(&w.cells, reference, text)?;
+                Box::pin(self.fill(&home, &owner.1, &cells)).await?
             }
             "setValue" => {
                 let text = r["text"].as_str().context("Invalid text")?;

@@ -127,6 +127,81 @@ pub fn cut(tree: &V) -> Option<(u64, u64)> {
     let mut found = None;
     look(tree, &mut found).then_some(found).flatten()
 }
+/// A cell of a spreadsheet: which table it is in, its column and its row.
+pub type Cell = (usize, u32, u32);
+/// Every cell of a spreadsheet, by ref.
+pub fn cells(tree: &V) -> HashMap<String, Cell> {
+    fn look(n: &V, table: &mut (usize, usize), out: &mut HashMap<String, Cell>) {
+        let outer = table.0;
+        if role(n) == "table" {
+            table.1 += 1;
+            table.0 = table.1;
+        }
+        let id = &n["native_id"];
+        if let (Some(r), "grid_cell") = (n["ref_id"].as_str(), string(&id["kind"]))
+            && let Some((column, row)) = address(string(&id["value"]))
+        {
+            out.insert(r.into(), (table.0, column, row));
+        }
+        for c in n["children"].as_array().into_iter().flatten() {
+            look(c, table, out);
+        }
+        table.0 = outer;
+    }
+    let mut out = HashMap::new();
+    look(tree, &mut (0, 0), &mut out);
+    out
+}
+/// B12 is column 2, row 12.
+fn address(cell: &str) -> Option<(u32, u32)> {
+    let at = cell.find(|c: char| c.is_ascii_digit())?;
+    let (letters, row) = cell.split_at(at);
+    let column = letters.bytes().try_fold(0u32, |n, b| {
+        (b.is_ascii_uppercase() && n < 2000).then(|| n * 26 + u32::from(b - b'A') + 1)
+    })?;
+    Some((column, row.parse().ok()?)).filter(|a| a.0 > 0)
+}
+pub fn cell_name((_, mut column, row): Cell) -> String {
+    let mut letters = vec![];
+    while column > 0 {
+        column -= 1;
+        letters.insert(0, char::from(b'A' + (column % 26) as u8));
+        column /= 26;
+    }
+    format!("{}{row}", String::from_iter(letters))
+}
+/// What goes into which cell, from the first one on: a tab goes to the next column, a new line to
+/// the next row. Nothing between two tabs leaves a cell as it is.
+pub fn block<'a>(
+    cells: &'a HashMap<String, Cell>,
+    first: &'a str,
+    text: &'a str,
+) -> Result<Vec<(&'a str, Cell, &'a str)>> {
+    let (table, left, top) = *cells.get(first).context("No such cell")?;
+    if !text.contains(['\t', '\n']) {
+        return Ok(vec![(first, (table, left, top), text)]);
+    }
+    let by_place: HashMap<Cell, &str> = cells.iter().map(|(r, at)| (*at, r.as_str())).collect();
+    let mut out = vec![];
+    for (line, row) in text.trim_end().lines().zip(top..) {
+        for (text, column) in line.split('\t').map(str::trim).zip(left..) {
+            let at = (table, column, row);
+            if !text.is_empty() {
+                let cell = by_place.get(&at).with_context(|| {
+                    let name = cell_name(at);
+                    format!("This table has no cell {name}, so nothing was typed. Add rows or columns first, or start somewhere else.")
+                })?;
+                out.push((*cell, at, text));
+            }
+        }
+    }
+    ensure!(!out.is_empty(), "Give the text for the cells.");
+    ensure!(
+        out.len() <= 300,
+        "That is more than 300 cells, so nothing was typed. Fill them in parts."
+    );
+    Ok(out)
+}
 /// How deep the list of files is in the Save or Open panel in front of a window.
 pub fn crowd(tree: &V) -> Option<u64> {
     fn list(n: &V, depth: u64) -> Option<u64> {
@@ -380,6 +455,50 @@ mod tests {
     }
     fn t(s: &str) -> V {
         n("statictext", s)
+    }
+    #[test]
+    fn a_table_goes_into_the_cells_from_one_on() {
+        let table = |n: u32| {
+            let cell = |at: &str| json!({"role":"cell","ref_id":format!("@{n}{at}"),"native_id":{"kind":"grid_cell","value":at}});
+            json!({"role":"table","children":[
+                {"role":"row","children":[cell("A1"), cell("B1")]},{"role":"row","children":[cell("A2"), cell("B2")]}]})
+        };
+        let all = cells(&json!({"role":"window","children":[table(1), table(2)]}));
+        assert_eq!(all.len(), 8);
+        let put = |first, text| {
+            let done = block(&all, first, text)?;
+            Ok::<_, anyhow::Error>(
+                done.iter()
+                    .map(|(r, _, t)| format!("{r}={t}"))
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            )
+        };
+        assert_eq!(
+            put("@2A1", "Item\tPrice\r\n\t=SUM(B1)\n").unwrap(),
+            "@2A1=Item @2B1=Price @2B2==SUM(B1)"
+        );
+        assert_eq!(put("@1B2", " 5").unwrap(), "@1B2= 5");
+        assert!(
+            put("@1B1", "a\tb")
+                .unwrap_err()
+                .to_string()
+                .contains("no cell C1")
+        );
+        for (cell, column, row) in [
+            ("A1", 1, 1),
+            ("Z9", 26, 9),
+            ("AA10", 27, 10),
+            ("BC3", 55, 3),
+        ] {
+            assert_eq!(address(cell), Some((column, row)));
+            assert_eq!(cell_name((0, column, row)), cell);
+        }
+        assert!(
+            ["", "A", "7", "a1", "A1:B2"]
+                .iter()
+                .all(|c| address(c).is_none())
+        );
     }
     #[test]
     fn files_are_clicked_with_the_pointer_and_a_sidebar_is_not() {

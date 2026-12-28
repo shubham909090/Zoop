@@ -35,7 +35,9 @@ A read prints lines like `@s1:e5 textfield "Address" = "trello.com" focused`: re
 - Files and folders open with `zoop local double-click REF`. A row far down a list: `zoop local scroll REF to "Invoice 90"`, with the ref of the list.
 - The person wants to look at it: `zoop local launch --show "Notes"`. Without `--show` it opens behind their window.
 - `USER_BUSY` means the person is typing. Nothing was done. Do another step first, or try again.
-- Search boxes, dates and spreadsheet cells need `press w-1 return` after `set-value`.
+- Search boxes, dates and Excel cells need `press w-1 return` after `set-value`.
+- Numbers: one `set-value` fills a whole table from that cell on, a tab for the next column and a new line for the next row: `set-value REF $'Item\tPrice\nTent\t120\nTotal\t=SUM(B2:B2)'`.
+- Save and Open panels: any folder with `press w-1 cmd+shift+g`, `type w-1 "/full/path"`, `press w-1 return`.
 - Mac menu bar: `snapshot w-1 --menu --query Export`, then click that ref. Popovers: `--popover`.
 - Wait for something slow: `zoop local wait-for w-1 "Done" 120`. Don't read in a loop.
 - Long web page: always search it, `snapshot w-1 --query "word" --deep`.

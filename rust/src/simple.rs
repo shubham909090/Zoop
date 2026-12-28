@@ -194,8 +194,6 @@ struct Control {
     label: String,
     name: String,
     cell: String,
-    /// Which table that cell is in.
-    table: usize,
     /// Words that only this one's row has, to tell it from others with its name.
     row: String,
     /// Only for a control its name does not settle.
@@ -280,24 +278,6 @@ impl Control {
             None => format!("\"{}\"{}", short(&self.label, 60), self.in_row()),
         }
     }
-}
-/// B12 is column 2, row 12.
-fn address(cell: &str) -> Option<(u32, u32)> {
-    let at = cell.find(|c: char| c.is_ascii_digit())?;
-    let (letters, row) = cell.split_at(at);
-    let column = letters.bytes().try_fold(0u32, |n, b| {
-        (b.is_ascii_uppercase() && n < 2000).then(|| n * 26 + u32::from(b - b'A') + 1)
-    })?;
-    Some((column, row.parse().ok()?)).filter(|a| a.0 > 0)
-}
-fn cell_name((mut column, row): (u32, u32)) -> String {
-    let mut letters = vec![];
-    while column > 0 {
-        column -= 1;
-        letters.insert(0, char::from(b'A' + (column % 26) as u8));
-        column /= 26;
-    }
-    format!("{}{row}", String::from_iter(letters))
 }
 /// Where typed text would go in the window shown last.
 #[derive(Clone, Default)]
@@ -1594,7 +1574,6 @@ impl Simple {
                         role: role.to_owned(),
                         window: id.to_owned(),
                         cell,
-                        table: table(i).unwrap_or(0),
                         row: short(string(&c["row"]), 60),
                         state: " (empty)".into(),
                         shown: true,
@@ -1788,11 +1767,6 @@ impl Simple {
                     window: id.to_owned(),
                     name: plain(&name),
                     label: name,
-                    table: if cell.is_empty() {
-                        0
-                    } else {
-                        table(i).unwrap_or(0)
-                    },
                     cell,
                     row: short(string(&c["row"]), 60),
                     number: None,
@@ -2885,43 +2859,18 @@ impl Simple {
         );
         Ok(found)
     }
-    /// Fills a spreadsheet from one cell on: a tab goes to the next column, a new line to the next
-    /// row.
+    /// Fills a spreadsheet from one cell on.
     async fn fill(&mut self, first: &Control, text: &str) -> Result<String> {
-        let (left, top) = address(&first.cell).context("Give the cell by its name, e.g. A1.")?;
-        let mut cells = vec![];
-        let mut last = (left, top);
-        for (row, line) in text.trim_end().lines().enumerate() {
-            for (column, text) in line.split('\t').enumerate() {
-                let at = (left + column as u32, top + row as u32);
-                last = (last.0.max(at.0), last.1.max(at.1));
-                // Nothing between two tabs leaves a cell as it is.
-                if text.trim().is_empty() {
-                    continue;
-                }
-                let here = |c: &&Control| {
-                    (&c.window, c.table) == (&first.window, first.table)
-                        && address(&c.cell) == Some(at)
-                };
-                let c = self.controls.iter().find(here).with_context(|| {
-                    format!("This table has no cell {}, so nothing was typed. Add rows or columns first, or start somewhere else.", cell_name(at))
-                })?;
-                cells.push((c.clone(), text.trim().to_owned()));
-            }
-        }
-        ensure!(!cells.is_empty(), "Give the text to type.");
-        let list: Vec<V> = cells.iter().map(|(c, t)| json!([c.reference, t])).collect();
-        let ask = json!({"op":"setValue","ref":cells[0].0.reference,"text":"","cells":list});
-        self.act(first, ask).await?;
+        let ask = json!({"op":"setValue","ref":first.reference,"text":text});
+        let done = self.act(first, ask).await?;
         self.boxed = None;
-        Ok(match cells.as_slice() {
-            [(one, _)] => format!("Typed into {}.", one.cell),
-            _ => format!(
-                "Filled {} cells, {} to {}.",
-                cells.len(),
+        Ok(match done["filled"].as_u64() {
+            Some(n) if n > 1 => format!(
+                "Filled {n} cells, {} to {}.",
                 first.cell,
-                cell_name(last)
+                string(&done["filledTo"])
             ),
+            _ => format!("Typed into {}.", first.cell),
         })
     }
     /// Types into a dropdown and leaves it, which is when its app takes the text. In a panel return
@@ -3860,23 +3809,6 @@ mod tests {
         assert!(!failed, "{text}");
         assert_eq!(log.lock().unwrap().last().unwrap()["ref"], "@a:3");
     }
-    #[test]
-    fn cells_have_addresses() {
-        for (cell, at) in [
-            ("A1", (1, 1)),
-            ("Z9", (26, 9)),
-            ("AA10", (27, 10)),
-            ("BC3", (55, 3)),
-        ] {
-            assert_eq!(address(cell), Some(at));
-            assert_eq!(cell_name(at), cell);
-        }
-        assert!(
-            ["", "A", "7", "a1", "A1:B2"]
-                .iter()
-                .all(|c| address(c).is_none())
-        );
-    }
     #[cfg(target_os = "macos")]
     #[tokio::test(start_paused = true)]
     async fn a_whole_table_is_filled_in_one_step() {
@@ -3902,31 +3834,20 @@ mod tests {
             failed && text.contains("A1 in row \"Table 1\" or \"Old\" in row \"Table 2\""),
             "{text}"
         );
-        let call = json!({"control":"A1 in row \"Table 2\"","text":"Item\tPrice\nTent\t120\n\t=SUM(B2:B2)\n"});
-        let (text, _, failed) = s.call("type_text", &call).await;
-        assert!(
-            !failed && text.contains("Filled 5 cells, A1 to B3"),
-            "{text}"
-        );
+        let call = json!({"control":"A1 in row \"Table 2\"","text":"Item\tPrice\nTent\t120"});
+        assert!(!s.call("type_text", &call).await.2);
         let sent = log
             .lock()
             .unwrap()
             .iter()
-            .find(|r| r["cells"].is_array())
+            .find(|r| r["op"] == "setValue")
             .cloned();
         assert_eq!(
-            sent.unwrap()["cells"],
-            json!([
-                ["@a:2A1", "Item"],
-                ["@a:2B1", "Price"],
-                ["@a:2A2", "Tent"],
-                ["@a:2B2", "120"],
-                ["@a:2B3", "=SUM(B2:B2)"]
-            ])
+            sent,
+            Some(
+                json!({"agent":"test","op":"setValue","ref":"@a:2A1","text":"Item\tPrice\nTent\t120"})
+            )
         );
-        let call = json!({"control":"Old","text":"a\tb\tc"});
-        let (text, _, failed) = s.call("type_text", &call).await;
-        assert!(failed && text.contains("no cell C1"), "{text}");
     }
     #[tokio::test]
     async fn a_cell_on_page_two_is_shown_when_asked_for() {
