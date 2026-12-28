@@ -2,7 +2,7 @@
 
 **Your model can already think. Zoop gives it hands.** It opens, reads, clicks and types in the real apps on your Mac or Windows PC. The model needs no vision and no computer-use training: if it can call a tool, it can use Zoop, from a small open model in LM Studio to Claude Code and Codex.
 
-> **An 8B open model on a laptop: 18 of 18 jobs on our simulated desktop.** Six of them it met for the first time. With tools made for big agents, the same model managed 1 of 6. [See the test and run it yourself](docs/small-models.md).
+> **An 8B open model on a laptop: 18 of 18 jobs on our simulated desktop.** Six of those were new jobs we had not tuned for, and it got them on the first try. With tools made for big agents, the same model managed 1 of the first 6. [See the test and run it yourself](docs/small-models.md).
 
 Instead of a screenshot, the model gets a short list, and answers with a name:
 

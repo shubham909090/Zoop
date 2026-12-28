@@ -1,13 +1,13 @@
 # How small models do with Zoop
 
-**Short answer:** an 8B open model did all 18 jobs on our simulated desktop. Six of them were new: written after the tools were finished, and all six worked on the first try. With Zoop's full tool set, made for large agents, the same model did 1 of the first 6. A 3B model manages simple jobs only.
+**Short answer:** an 8B open model did all 18 jobs on our simulated desktop. Six of them were new: written after we had tuned on the other twelve, and all six worked on the first try. With Zoop's full tool set, made for large agents, the same model did 1 of the first 6. A 3B model manages simple jobs only.
 
 | Model (Ollama, text only) | Set 1 | Set 2 | New jobs, first try | Full tool set, set 1 |
 | --- | --- | --- | --- | --- |
 | **Qwen3 8B** (thinking off) | 6 of 6 | 6 of 6 | **6 of 6** | 1 of 6 |
 | Llama 3.2 3B | 5 of 6 | 2 of 6 | 2 of 6 | 0 of 6 |
 
-The new jobs are the fair number. Sets 1 and 2 are where we found and fixed problems: on its first try at set 2, Qwen3 8B did 4 of 6. All 18 were run again on the 0.8.0 client.
+The new jobs are the fair number. Sets 1 and 2 are where we found and fixed problems: on its first try at set 2, Qwen3 8B did 4 of 6. After that we made name matching stricter, and ran all 18 again on the final 0.8.0 client: the same results.
 
 **What to pick:** a tool-calling model of about 8B or larger. It ran on a 16 GB Apple silicon Mac at 10 to 45 seconds a job with six jobs sharing the machine. Turn thinking off if you can: Qwen3 4B with thinking on wrote so much between steps that a job took minutes. With Qwen3 8B, no job needed more than about 2,000 tokens of context.
 
