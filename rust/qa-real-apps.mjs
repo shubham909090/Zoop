@@ -138,7 +138,7 @@ await job('a web form behind another window', async () => {
   const note = join(folder, 'in-front.txt');
   writeFileSync(note, 'In front');
   await call('open_website', { url: `${site}/form` });
-  if (win) execFileSync('cmd', ['/c', 'start', '/max', 'notepad', note]); else execFileSync('open', ['-a', 'TextEdit', note]);
+  if (win) spawn('cmd', ['/c', 'start', '/max', 'notepad', note], { detached: true, stdio: 'ignore' }).unref(); else execFileSync('open', ['-a', 'TextEdit', note]);
   await pause(3000);
   if (win) {
     // Windows lets nobody but the person take the front, except just after a key.
