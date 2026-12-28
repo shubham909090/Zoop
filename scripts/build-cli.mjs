@@ -27,9 +27,11 @@ await build({
   target: 'node22',
   format: 'cjs',
   bundle: true,
+  minify: true,
+  legalComments: 'none',
   outfile: out + '/pairkite.cjs',
   banner: { js: '#!/usr/bin/env node' },
-  define: {'process.env.WS_NO_BUFFER_UTIL':'true','process.env.WS_NO_UTF_8_VALIDATE':'true', PAIRKITE_GUIDE: JSON.stringify(readFileSync('skills/pairkite/SKILL.md', 'utf8')) },
+  define: {'process.env.WS_NO_BUFFER_UTIL':'true','process.env.WS_NO_UTF_8_VALIDATE':'true', PAIRKITE_GUIDE: JSON.stringify(readFileSync('skills/pairkite/SKILL.md', 'utf8')), ZOOP_GUIDE_MORE: JSON.stringify(readFileSync('skills/pairkite/more.md', 'utf8')) },
 });
 chmodSync(out + '/pairkite.cjs', 0o755);
 cpSync('LICENSE', out + '/LICENSE');
@@ -40,8 +42,8 @@ writeFileSync(
     {
       name: '@zoophq/cli',
       version,
-      description: 'AnyDesk for AI agents: let Claude Code, Codex or any MCP client use apps on your Mac or Windows PC, or a friend\'s with their permission',
-      keywords: ['computer-use', 'claude', 'claude-code', 'mcp', 'mcp-server', 'ai-agents', 'agent', 'codex', 'desktop-automation', 'remote-desktop', 'remote-control', 'accessibility', 'macos', 'windows', 'peer-to-peer', 'anydesk', 'teamviewer', 'cli'],
+      description: 'Computer use for any AI model, even small, open and text-only ones: use the apps on a Mac or Windows PC over MCP or the command line',
+      keywords: ['computer-use', 'mcp', 'mcp-server', 'local-llm', 'ollama', 'lm-studio', 'open-source-models', 'small-language-models', 'qwen', 'llama', 'gemma', 'claude', 'claude-code', 'codex', 'ai-agents', 'agent', 'desktop-automation', 'gui-agent', 'remote-desktop', 'accessibility', 'macos', 'windows', 'cli'],
       homepage: 'https://shubham909090.github.io/Zoop/',
       bugs: 'https://github.com/shubham909090/Zoop/issues',
       mcpName: 'io.github.shubham909090/zoop',
@@ -49,7 +51,9 @@ writeFileSync(
       main: 'pairkite.cjs',
       engines: { node: '>=22' },
       license: 'MIT',
-      optionalDependencies: { '@roamhq/wrtc': '0.10.0', '@number0/iroh': '1.2.0', 'agent-desktop': '1.4.1' },
+      // Only for running without the app (join, peer, here). npm does not install optional peers.
+      peerDependencies: { '@roamhq/wrtc': '0.10.0', '@number0/iroh': '1.2.0', 'agent-desktop': '1.4.1' },
+      peerDependenciesMeta: { '@roamhq/wrtc': { optional: true }, '@number0/iroh': { optional: true }, 'agent-desktop': { optional: true } },
       repository: { type: 'git', url: 'git+https://github.com/shubham909090/Zoop.git' },
       publishConfig: { access: 'public' },
       files: ['pairkite.cjs', 'README.md', 'LICENSE'],

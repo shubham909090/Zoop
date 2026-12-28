@@ -2,7 +2,7 @@
 
 **Decision on 17 December 2026 — hold.** Keep 0.6.3 in service. Lab uses a different app identity, profile and installer. A passing component test covers only the behavior named in its row. Every item in the last column remains open for release.
 
-Source and packaging baseline is 0.6.3. The [standalone Node CLI](../cli/README.md) is a source addition after the 0.6.3 baseline. The native console continues to use desktop IPC. The [source review](../docs/review.md) covers the new checks separately. Keep 0.6.2 as a regression target only. The current client setup and limits are in [CLIENTS](CLIENTS.md). [Distribution gates](DISTRIBUTION.md) apply independently of functional results.
+Source and packaging baseline is 0.6.3. The [standalone Node CLI](../docs/cli.md) is a source addition after the 0.6.3 baseline. The native console continues to use desktop IPC. The [source review](../docs/review.md) covers the new checks separately. Keep 0.6.2 as a regression target only. The current client setup and limits are in [CLIENTS](CLIENTS.md). [Distribution gates](DISTRIBUTION.md) apply independently of functional results.
 
 ## Watch and Mac follow-up
 

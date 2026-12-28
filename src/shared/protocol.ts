@@ -163,7 +163,7 @@ export function describeRequest(r: EngineRequest): string {
     case 'visual': return ({photo:'Screenshot',clip:'Screen recording',gesture:'Screen gesture',point:r.text?'Visual click and type':'Visual click',part:'Video transfer',beginVideo:'Start recording',endVideo:'Stop recording',readVideo:'Recording transfer'})[r.action];
     case 'shell': return r.action==='line' ? commandSummary('Interactive',r.line??'') : 'Interactive terminal · ' + r.action;
     case 'files': return r.action === 'list' ? 'Files · list' : 'Files · ' + r.action + ' ' + (r.path ?? '').split(/[/\\]/).pop();
-    case 'launch': return 'Open ' + r.app;
+    case 'launch': return 'Open ' + r.app.split(/[?#]/)[0];
     case 'flow': return 'Flow · '+r.steps.map(s=>s.op).join(' → ');
     case 'batch': return 'Sequence · ' + r.steps.map(step => step.op).join(' → ');
     case 'window': return r.action==='quit'?'Request quit · '+r.expectedApp:'Window · ' + r.action + ' ' + r.windowId;

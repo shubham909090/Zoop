@@ -4,7 +4,7 @@ Use disposable profiles for these unsigned Lab builds. Keep the original Electro
 
 ## CLI without a desktop install
 
-Use the [standalone Node CLI](../cli/README.md) from this source tree. Run `zoop join` and keep that terminal open, then use `zoop peer session` and `zoop peer mcp`. The owner uses the app to allow the session. For your own apps use `zoop here start`. Use an absolute executable path if the native console and the Node CLI are both installed. Native console binaries do not include Node or start their own peer connections.
+Use the [standalone Node CLI](../docs/cli.md) from this source tree. Run `zoop join` and keep that terminal open, then use `zoop peer session` and `zoop peer mcp`. The owner uses the app to allow the session. For your own apps use `zoop here start`. Use an absolute executable path if the native console and the Node CLI are both installed. Native console binaries do not include Node or start their own peer connections.
 
 ## Install and select a desktop
 

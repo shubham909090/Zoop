@@ -74,7 +74,7 @@ const bundles=await Promise.all([
     platform: 'node',
     format: 'cjs',
     external: ['electron'],
-    define: {'process.env.WS_NO_BUFFER_UTIL':'true','process.env.WS_NO_UTF_8_VALIDATE':'true', WINDOWS_JOB_HASH: JSON.stringify(jobHash), PAIRKITE_GUIDE: JSON.stringify(guide) },
+    define: {'process.env.WS_NO_BUFFER_UTIL':'true','process.env.WS_NO_UTF_8_VALIDATE':'true', WINDOWS_JOB_HASH: JSON.stringify(jobHash), PAIRKITE_GUIDE: JSON.stringify(guide), ZOOP_GUIDE_MORE: JSON.stringify(readFileSync('skills/pairkite/more.md', 'utf8')) },
   }),
   build({ ...common, entryPoints: ['src/preload/preload.ts'], outfile: 'dist/preload.js', platform: 'node', format: 'cjs', external: ['electron'] }),
   build({ ...common, entryPoints: ['src/command/preload.ts'], outfile: 'dist/commandPreload.js', platform: 'node', format: 'cjs', external: ['electron'] }),

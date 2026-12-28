@@ -1,4 +1,6 @@
-// App names are labels, never a path, URL, command or argument list.
+// App names are labels, never a path, command or argument list.
+// The one address allowed is a plain web page: no other scheme, spaces, quotes or sign-in part.
+const WEB_ADDRESS = /^https?:\/\/[A-Za-z0-9.\-[\]:]+(?:[/?#][!#$%&()*+,\-./0-9:;=?@A-Z_a-z~[\]]*)?$/;
 export const controlActions = ['toggle','check','uncheck','expand','collapse','select'] as const;
 type ControlAction = typeof controlActions[number];
 
@@ -38,9 +40,11 @@ export function navigation(r: Record<string, unknown>): Navigation {
       return {op:'window', windowId:field('windowId'), action};
     }
     case 'launch': {
+      // A web address opens in the default browser. Same rule as rust/src/validation.rs.
+      if (typeof r.app === 'string' && r.app.length <= 2000 && WEB_ADDRESS.test(r.app)) return { op: 'launch', app: r.app };
       const app = field('app').trim();
       if (!/^[\p{L}\p{N}][\p{L}\p{N} ._+&()'-]{0,95}$/u.test(app) || /\.\.|\.(exe|com|lnk|bat|cmd|ps1|app)$|^(pairkite|windowharbor)$/i.test(app))
-        throw new Error('Use an installed application name without a path or arguments.');
+        throw new Error('Use an installed application name without a path or arguments, or a full web address starting with https://.');
       return { op: 'launch', app };
     }
     case 'surface': {

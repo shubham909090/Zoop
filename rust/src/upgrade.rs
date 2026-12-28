@@ -126,9 +126,7 @@ fn platform(root: &Path) -> Result<()> {
             .find_map(|l| l.strip_prefix("designated => "))
             .context("Requirement")?
             .to_owned();
-        ensure!(
-            requirement.starts_with(&format!("identifier \"{PRODUCT}\" and anchor apple"))
-        );
+        ensure!(requirement.starts_with(&format!("identifier \"{PRODUCT}\" and anchor apple")));
         ensure!(
             std::process::Command::new("/usr/bin/codesign")
                 .args(["--verify", "--deep", "--strict"])
@@ -298,6 +296,11 @@ fn launch(dir: &Path, tree: &Path, version: &str) -> Result<()> {
     if quiet || std::env::args().skip(1).any(|a| a == "--background") {
         cmd.arg("--background");
     }
+    // Settings saved in other apps must name the installed app, never this versioned copy.
+    let exe = std::env::current_exe()?;
+    if !cli::updated(&exe) {
+        cmd.env(cli::LAUNCHER, exe);
+    }
     let child = cmd.spawn()?;
     health(dir, child, version)
 }
@@ -394,6 +397,71 @@ fn select_from(
     }
     Ok(false)
 }
+/// Each update is a whole copy of the app. Keep the ones still in use and newer than the
+/// installed app; remove the rest, and copies that were set aside as damaged.
+fn sweep(base: &Path, installed: &str) -> Result<()> {
+    let installed = semver::Version::parse(installed)?;
+    let mut keep = vec![];
+    for name in [
+        "active.json",
+        "previous.json",
+        "pending.json",
+        "staged.json",
+    ] {
+        match pointer(base, name) {
+            Some(v) if version(&v)? > installed => keep.push(v),
+            Some(_) => {}
+            // Never decide on a list that could not be read.
+            None => ensure!(!base.join(name).try_exists()?, "Unreadable pointer"),
+        }
+    }
+    for entry in fs::read_dir(base)?.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        let damaged = name
+            .strip_prefix(".damaged-")
+            .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok());
+        let unused = version(name).is_ok()
+            && !keep.iter().any(|v| v == name)
+            && entry.path().join(MANIFEST).is_file();
+        if (damaged || unused) && entry.file_type().is_ok_and(|t| t.is_dir()) {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
+    Ok(())
+}
+#[test]
+fn old_copies_are_removed() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let base = tmp.path();
+    let damaged = format!(".damaged-{}", uuid::Uuid::new_v4());
+    let all = [
+        "1.0.0", "2.0.0", "2.1.0", "2.2.0", "2.3.0", "incoming", "notes", &damaged,
+    ];
+    for d in all {
+        fs::create_dir(base.join(d))?;
+        fs::write(base.join(d).join(MANIFEST), "{}")?;
+    }
+    fs::create_dir(base.join("1.5.0"))?;
+    ipc::save(&base.join("active.json"), &json!("2.2.0"))?;
+    ipc::save(&base.join("previous.json"), &json!("2.1.0"))?;
+    ipc::save(&base.join("staged.json"), &json!("1.0.0"))?;
+    let left = || -> Vec<&str> {
+        all.into_iter()
+            .chain(["1.5.0"])
+            .filter(|d| base.join(d).exists())
+            .collect()
+    };
+    // A pointer that cannot be read stops the cleanup.
+    fs::write(base.join("pending.json"), "?")?;
+    assert!(sweep(base, "2.0.0").is_err());
+    assert_eq!(left().len(), 9);
+    fs::remove_file(base.join("pending.json"))?;
+    sweep(base, "2.0.0")?;
+    // Unknown folders, and ones that are not a release, stay.
+    assert_eq!(left(), ["2.1.0", "2.2.0", "incoming", "notes", "1.5.0"]);
+    Ok(())
+}
 pub fn bootstrap(dir: &Path) -> Result<bool> {
     let base = dir.join("Updates");
     if !base.try_exists()?
@@ -436,6 +504,9 @@ pub fn bootstrap(dir: &Path) -> Result<bool> {
         {
             let _ = fs::remove_dir_all(entry.path());
         }
+    }
+    if !cli::updated(&std::env::current_exe()?) {
+        let _ = sweep(&base, VERSION);
     }
     drop(lock);
     select(&base, |v| {

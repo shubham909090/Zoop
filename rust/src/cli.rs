@@ -1,6 +1,9 @@
 use crate::*;
 use std::io::{BufRead, Read, Write};
+#[path = "simple.rs"]
+mod simple;
 const GUIDE: &str = include_str!("../../skills/pairkite/SKILL.md");
+const GUIDE_MORE: &str = include_str!("../../skills/pairkite/more.md");
 fn protocol() -> V {
     serde_json::from_str(include_str!("../bin/protocol.json")).unwrap()
 }
@@ -275,9 +278,10 @@ fn parse_command(args: &[String]) -> Result<V> {
                 ensure!(v.is_none());
                 json!(true)
             } else {
-                json!(v
-                    .or_else(|| it.next().map(String::as_str))
-                    .context("Missing value")?)
+                json!(
+                    v.or_else(|| it.next().map(String::as_str))
+                        .context("Missing value")?
+                )
             };
         } else {
             a.push(arg.as_str());
@@ -311,7 +315,10 @@ fn parse_command(args: &[String]) -> Result<V> {
         },
         _ => true,
     };
-    ensure!(valid, "Invalid arguments. Use --help.");
+    ensure!(
+        valid,
+        "Those arguments do not fit \"{cmd}\". Run zoop local help to see how it is used."
+    );
     let op = match cmd.as_str() {
         "local" => {
             let action = get(0)?;
@@ -560,7 +567,9 @@ fn parse_command(args: &[String]) -> Result<V> {
             }
             "visual"
         }
-        _ => bail!("Unknown command. Use --help."),
+        _ => bail!(
+            "Unknown command \"{cmd}\". Run zoop local help for this computer, or zoop help for everything."
+        ),
     };
     r["op"] = json!(op);
     Ok(json!({"kind":"engine","request":r}))
@@ -595,6 +604,54 @@ fn skill(target: &str) -> Result<()> {
     println!("{}", path.display());
     Ok(())
 }
+/// `zoop mcp local` for one connection. Calls run one at a time: each answer shows the
+/// window the next call acts on.
+struct Local {
+    vision: bool,
+    desk: tokio::sync::Mutex<simple::Simple>,
+}
+fn worker() -> &'static str {
+    static WORKER: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!("mcp-{}", &uuid::Uuid::new_v4().simple().to_string()[..12])
+    });
+    &WORKER
+}
+async fn local_rpc(l: &Local, m: V) -> V {
+    let id = &m["id"];
+    let params = &m["params"];
+    let result = match string(&m["method"]) {
+        "initialize" => {
+            json!({"protocolVersion":protocol_version(params),"capabilities":{"tools":{"listChanged":false}},"serverInfo":{"name":"zoop-local","title":"Zoop · This computer","version":VERSION},"instructions":simple::INSTRUCTIONS})
+        }
+        "ping" => json!({}),
+        "tools/list" => json!({"tools":simple::tools(l.vision)}),
+        "tools/call" => {
+            let (text, picture, failed) = l
+                .desk
+                .lock()
+                .await
+                .call(string(&params["name"]), &params["arguments"])
+                .await;
+            let mut content = vec![json!({"type":"text","text":text})];
+            if let Some(data) = picture {
+                content.push(json!({"type":"image","mimeType":"image/jpeg","data":data}));
+            }
+            json!({"content":content,"isError":failed})
+        }
+        _ => {
+            return json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"Method not found"}});
+        }
+    };
+    json!({"jsonrpc":"2.0","id":id,"result":result})
+}
+fn protocol_version(params: &V) -> &str {
+    let v = string(&params["protocolVersion"]);
+    if ["2025-06-18", "2025-03-26", "2024-11-05"].contains(&v) {
+        v
+    } else {
+        "2025-11-25"
+    }
+}
 async fn rpc(p: &V, m: V) -> V {
     let id = &m["id"];
     let params = &m["params"];
@@ -602,8 +659,7 @@ async fn rpc(p: &V, m: V) -> V {
         |code: i32, msg: &str| json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":msg}});
     let result = match string(&m["method"]) {
         "initialize" => {
-            let v = string(&params["protocolVersion"]);
-            json!({"protocolVersion":if ["2025-06-18","2025-03-26","2024-11-05"].contains(&v){v}else{"2025-11-25"},"capabilities":{"tools":{"listChanged":false},"resources":{"subscribe":false,"listChanged":false}},"serverInfo":{"name":"zoop","title":"Zoop","version":VERSION},"instructions":p["instructions"]})
+            json!({"protocolVersion":protocol_version(params),"capabilities":{"tools":{"listChanged":false},"resources":{"subscribe":false,"listChanged":false}},"serverInfo":{"name":"zoop","title":"Zoop","version":VERSION},"instructions":p["instructions"]})
         }
         "ping" => json!({}),
         "resources/list" => {
@@ -616,7 +672,7 @@ async fn rpc(p: &V, m: V) -> V {
                 "pairkite://guide" | "windowharbor://guide"
             ) =>
         {
-            json!({"contents":[{"uri":params["uri"],"mimeType":"text/markdown","text":GUIDE}]})
+            json!({"contents":[{"uri":params["uri"],"mimeType":"text/markdown","text":GUIDE_MORE}]})
         }
         "resources/read" => return err(-32002, "Unknown resource"),
         "tools/list" => {
@@ -697,11 +753,8 @@ async fn rpc(p: &V, m: V) -> V {
             let Ok(mut req) = with_worker(req, None) else {
                 return err(-32602, "Invalid agent name");
             };
-            static WORKER: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
-                format!("mcp-{}", &uuid::Uuid::new_v4().simple().to_string()[..12])
-            });
             if req["kind"] == "engine" && req["request"].get("agent").is_none() {
-                req["request"]["agent"] = json!(&*WORKER);
+                req["request"]["agent"] = json!(worker());
             }
             let (mut v, failed) = match ipc::call(req).await {
                 Ok(v) => {
@@ -850,6 +903,14 @@ pub fn error_json(e: &anyhow::Error) -> String {
     };
     serde_json::to_string_pretty(&json!({"ok":false,"error":error})).unwrap_or_default()
 }
+/// Same rule as asksForHelp in src/agent/cli.ts.
+fn asks_for_help(args: &[String]) -> bool {
+    let help = |a: &String| matches!(a.as_str(), "--help" | "-h" | "help");
+    let local = args.first().is_some_and(|a| a == "local");
+    let inner = &args[usize::from(local)..];
+    (local && inner.first().is_none_or(help))
+        || (inner.len() == 2 && inner[1] != "help" && help(&inner[1]))
+}
 pub async fn run(args: &[String]) -> Result<()> {
     // A leading --json keeps snapshot controls as raw objects (for scripts).
     let args = if args.first().is_some_and(|a| a == "--json") {
@@ -862,10 +923,14 @@ pub async fn run(args: &[String]) -> Result<()> {
     if args.first().is_some_and(|v| {
         matches!(
             v.as_str(),
-            "--version" | "guide" | "doctor" | "--help" | "-h" | "help"
+            "--version" | "doctor" | "--help" | "-h" | "help"
         )
     }) {
         ensure!(args.len() == 1, "Unexpected argument");
+    }
+    if asks_for_help(args) {
+        print!("{}", string(&p["localHelp"]));
+        return Ok(());
     }
     match args.first().map(String::as_str).unwrap_or("--help") {
         "--help" | "help" | "-h" => println!(
@@ -873,14 +938,39 @@ pub async fn run(args: &[String]) -> Result<()> {
             string(&p["usage"]).replace("--cli ", "zoop ")
         ),
         "--version" => println!("{VERSION}"),
-        "guide" => print!("{GUIDE}"),
+        "guide" => {
+            let more = args.get(1).is_some_and(|a| a == "more");
+            ensure!(
+                args.len() == 1 + usize::from(more),
+                "Use guide or guide more"
+            );
+            print!("{}", if more { GUIDE_MORE } else { GUIDE });
+        }
         "skill" => {
             ensure!(args.len() <= 3, "Unexpected argument");
             ensure!(args.get(1).is_some_and(|s| s == "install"));
             skill(args.get(2).map_or("agents", String::as_str))?
         }
         "mcp" | "--mcp" => {
-            ensure!(args.len() == 1, "Unexpected argument");
+            let vision = args.iter().skip(1).any(|a| a == "--vision");
+            let rest: Vec<_> = args[1..].iter().filter(|a| *a != "--vision").collect();
+            let here = matches!(rest.as_slice(), [a] if *a == "local");
+            ensure!(
+                (rest.is_empty() && !vision) || here,
+                "Use zoop mcp local [--vision] for this computer, or zoop mcp for another computer."
+            );
+            let local = here.then(|| {
+                std::sync::Arc::new(Local {
+                    vision,
+                    desk: tokio::sync::Mutex::new(simple::Simple::new(
+                        Box::new(|r| Box::pin(local_call(r))),
+                        std::env::var("ZOOP_AGENT")
+                            .ok()
+                            .filter(|a| !a.is_empty())
+                            .unwrap_or_else(|| worker().to_owned()),
+                    )),
+                })
+            });
             // A long claim wait must not prevent another caller on the same
             // stdio connection from releasing its window. Bound queued lines
             // and active calls, and drain responses by JSON-RPC id on EOF.
@@ -909,7 +999,8 @@ pub async fn run(args: &[String]) -> Result<()> {
                         match serde_json::from_str::<V>(&line){
                             Ok(m) if !m["id"].is_null()=>{
                                 let p=protocol.clone();
-                                pending.spawn(async move{rpc(&p,m).await});
+                                let l=local.clone();
+                                pending.spawn(async move{match l{Some(l)=>local_rpc(&l,m).await,None=>rpc(&p,m).await}});
                             }
                             Ok(_)=>{}
                             Err(_)=>println!("{}",json!({"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}})),
@@ -939,17 +1030,9 @@ pub async fn run(args: &[String]) -> Result<()> {
         },
         _ => {
             let req = parse(args)?;
-            #[cfg(any(target_os = "macos", windows))]
-            if req["kind"] == "device"
-                && req["action"] != "stop"
-                && std::env::var_os("PAIRKITE_PROFILE").is_none()
-                && zoop_client::discover().is_err()
-            {
-                start_hidden()?;
-            }
             let waiting = req["request"]["waitSeconds"].is_u64()
                 || req["command"]["request"]["waitSeconds"].is_u64();
-            let mut v = ipc::call(req).await?;
+            let mut v = local_call(req).await?;
             // An older Zoop app ignores waitSeconds and answers one plain read.
             ensure!(
                 !waiting || v["found"].is_boolean() || v["ok"] == false,
@@ -963,10 +1046,107 @@ pub async fn run(args: &[String]) -> Result<()> {
     }
     Ok(())
 }
+/// Local work starts the app in the background when it is closed. Nothing is sent before that.
+async fn local_call(req: V) -> Result<V> {
+    #[cfg(any(target_os = "macos", windows))]
+    if req["kind"] == "device"
+        && req["action"] != "stop"
+        && std::env::var_os("PAIRKITE_PROFILE").is_none()
+        && zoop_client::discover().is_err()
+    {
+        tokio::task::spawn_blocking(start_hidden).await??;
+    }
+    ipc::call(req).await
+}
+pub const LAUNCHER: &str = "ZOOP_LAUNCHER";
+/// Does this file belong to an update rather than the installed app?
+pub fn updated(exe: &std::path::Path) -> bool {
+    exe.components().any(|c| c.as_os_str() == "Updates")
+}
+/// The app as installed. An update runs from a versioned folder that is removed later, so
+/// nothing that is kept (settings in AI apps, commands to copy) may point there.
+pub fn installed_app() -> Result<PathBuf> {
+    let exe = std::env::current_exe()?;
+    Ok(std::env::var_os(LAUNCHER)
+        .map(PathBuf::from)
+        .filter(|p| updated(&exe) && p.is_absolute() && p.is_file())
+        .unwrap_or(exe))
+}
+/// The installed app never changes; updates live in the profile. So the installed client
+/// passes the same call on to the client of the update in use.
+pub fn hand_over() -> Result<()> {
+    let exe = std::env::current_exe()?;
+    if let Some(newer) = newer_client(&exe, &update_home()?) {
+        let mut cmd = std::process::Command::new(newer);
+        cmd.args(std::env::args_os().skip(1));
+        match desktop_beside(&exe) {
+            Some(app) => cmd.env(LAUNCHER, app),
+            None => cmd.env_remove(LAUNCHER),
+        };
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            // Only comes back when it could not start: then this version does the work.
+            let _ = cmd.exec();
+        }
+        #[cfg(windows)]
+        if let Ok(status) = cmd.status() {
+            std::process::exit(status.code().unwrap_or(1));
+        }
+    }
+    Ok(())
+}
+/// The desktop app a client belongs to, going by where it was installed.
+fn desktop_beside(exe: &std::path::Path) -> Option<PathBuf> {
+    if exe.ends_with("Contents/MacOS/zoop-cli") {
+        Some(exe.with_file_name("zoop"))
+    } else if exe.ends_with("cli/zoop.exe") {
+        Some(exe.ancestors().nth(2)?.join("zoop.exe"))
+    } else {
+        (exe.ends_with("Contents/MacOS/zoop") || exe.ends_with("zoop.exe")).then(|| exe.to_owned())
+    }
+}
+fn update_home() -> Result<PathBuf> {
+    let flag = std::env::args()
+        .nth(1)
+        .and_then(|s| s.strip_prefix("--user-data-dir=").map(PathBuf::from));
+    let profile = flag.or_else(|| std::env::var_os("PAIRKITE_PROFILE").map(PathBuf::from));
+    let name = if cfg!(feature = "distribution") {
+        "Zoop"
+    } else {
+        "Zoop Lab"
+    };
+    Ok(match profile {
+        Some(p) => p,
+        None => dirs::config_dir()
+            .context("Profile unavailable")?
+            .join(name),
+    }
+    .join("Updates"))
+}
+fn newer_client(exe: &std::path::Path, updates: &std::path::Path) -> Option<PathBuf> {
+    if updated(exe) {
+        return None;
+    }
+    let active: String =
+        serde_json::from_slice(&fs::read(updates.join("active.json")).ok()?).ok()?;
+    let newer = semver::Version::parse(&active).ok()? > semver::Version::parse(VERSION).ok()?;
+    let inside = if cfg!(feature = "distribution") {
+        return None;
+    } else if exe.ends_with("cli/zoop.exe") {
+        PathBuf::from("cli/zoop.exe")
+    } else if cfg!(windows) {
+        "zoop.exe".into()
+    } else {
+        std::path::Path::new("Zoop.app/Contents/MacOS").join(exe.file_name()?)
+    };
+    let client = updates.join(active).join(inside);
+    (newer && client.is_file()).then_some(client)
+}
 /// Starts the desktop app without a window for local work, then waits for its endpoint.
 #[cfg(any(target_os = "macos", windows))]
 fn start_hidden() -> Result<()> {
-    let exe = std::env::current_exe()?;
+    let exe = installed_app()?;
     #[cfg(target_os = "macos")]
     {
         let app = exe
@@ -985,10 +1165,7 @@ fn start_hidden() -> Result<()> {
     // Installed layout: <install>\zoop.exe and <install>\cli\zoop.exe.
     #[cfg(windows)]
     {
-        let app = exe
-            .parent()
-            .and_then(std::path::Path::parent)
-            .map(|d| d.join("zoop.exe"))
+        let app = desktop_beside(&exe)
             .filter(|p| p.is_file())
             .context("Install Zoop first.")?;
         std::process::Command::new(app)
@@ -1007,6 +1184,51 @@ fn start_hidden() -> Result<()> {
         std::thread::sleep(std::time::Duration::from_millis(300));
     }
     Ok(())
+}
+#[test]
+fn calls_go_to_the_newest_client() {
+    let tmp = tempfile::tempdir().unwrap();
+    let updates = tmp.path().join("Updates");
+    let mac = "Zoop.app/Contents/MacOS";
+    for (dir, file) in [
+        (mac, "zoop-cli"),
+        (mac, "zoop"),
+        ("cli", "zoop.exe"),
+        (".", "zoop.exe"),
+    ] {
+        let dir = updates.join("999.0.0").join(dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(file), "").unwrap();
+    }
+    let active = |v: &str| fs::write(updates.join("active.json"), json!(v).to_string()).unwrap();
+    let newer = |exe: &str| newer_client(std::path::Path::new(exe), &updates);
+    let installed = if cfg!(windows) {
+        ("C:/Programs/Zoop/cli/zoop.exe", "cli/zoop.exe")
+    } else {
+        (
+            "/Applications/Zoop.app/Contents/MacOS/zoop-cli",
+            "Zoop.app/Contents/MacOS/zoop-cli",
+        )
+    };
+    assert_eq!(newer(installed.0), None);
+    active("999.0.0");
+    assert_eq!(
+        newer(installed.0),
+        Some(updates.join("999.0.0").join(installed.1))
+    );
+    // An update never hands over again, and an older or missing one is left alone.
+    assert_eq!(newer(&format!("/x/Updates/1.0.0/{}", installed.1)), None);
+    for v in ["0.1.0", "999.1.0", "../999.0.0"] {
+        active(v);
+        assert_eq!(newer(installed.0), None);
+    }
+    let beside = |p: &str| desktop_beside(std::path::Path::new(p));
+    assert_eq!(
+        beside("/Applications/Zoop.app/Contents/MacOS/zoop-cli"),
+        beside("/Applications/Zoop.app/Contents/MacOS/zoop")
+    );
+    assert_eq!(beside("/z/cli/zoop.exe"), beside("/z/zoop.exe"));
+    assert_eq!(beside("/usr/local/bin/zoop"), None);
 }
 #[test]
 fn verbatim() {

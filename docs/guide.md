@@ -1,6 +1,6 @@
 # Using Zoop
 
-Older installs may appear as Pairkite or WindowHarbor. The owner approves access in [Zoop 0.7.0](../README.md#downloads) or the older Electron app (0.6.x). Helpers can join from either app or the [standalone Node CLI](../cli/README.md). Use a fresh invite when changing apps. Older clients may lack live viewing, audio or worker assignments.
+Older installs may appear as Pairkite or WindowHarbor. The owner approves access in [Zoop 0.7.0](../README.md#downloads) or the older Electron app (0.6.x). Helpers can join from either app or the [standalone Node CLI](cli.md). Use a fresh invite when changing apps. Older clients may lack live viewing, audio or worker assignments.
 
 ## Pair once
 
@@ -145,7 +145,7 @@ The [optional skill](../skills/pairkite/SKILL.md) ships in the app's resources u
 
 ## Agent interface
 
-With the standalone helper, prefix the CLI arguments below with `zoop peer`. The owner still accepts the session in the desktop app. For a CLI session on this computer use `zoop here` and its smaller [local command set](../cli/README.md#test-an-app-here).
+With the standalone helper, prefix the CLI arguments below with `zoop peer`. The owner still accepts the session in the desktop app. For a CLI session on this computer use `zoop here` and its smaller [local command set](cli.md#test-an-app-here).
 
 The executable supports a stdio MCP server with `--mcp` and a JSON CLI with `--cli`. Use the absolute executable path shown by **Agent setup**.
 
@@ -183,7 +183,7 @@ Use **Copy for agent** on the helper computer. You can ask “Compare the total 
 
 Use real window IDs and refs from the current session. App and title filters match parts of names without regard to case. If several windows match, the agent gets candidates to choose from. A multi-window read issues up to three requests at once and returns results in the requested order. Use `role`, `query` and `interactive` to trim large views. A missing item in a partial view may still be present in the app.
 
-Several agent clients can share one approved connection. Use [named workers and window claims](../cli/README.md#give-each-worker-a-window) to see who owns each task. Assign each a separate window ID. The host can run up to three desktop operations at once across distinct windows. Older hosts queue all requests. Zoop processes one operation per window at a time. Actions that send input or change focus also wait for one another across windows. Terminal commands have their own queue. Clients share permissions, so this is not isolation between users.
+Several agent clients can share one approved connection. Use [named workers and window claims](cli.md#give-each-worker-a-window) to see who owns each task. Assign each a separate window ID. The host can run up to three desktop operations at once across distinct windows. Older hosts queue all requests. Zoop processes one operation per window at a time. Actions that send input or change focus also wait for one another across windows. Terminal commands have their own queue. Clients share permissions, so this is not isolation between users.
 
 Each new snapshot replaces that window's previous refs. Verification reads the same window once after the action. Seeing expected text helps check the result, but the text might already have been there. If a dialog opens, list windows again. Never repeat a write on the assumption that a timeout means nothing happened.
 
@@ -271,4 +271,4 @@ For an OS approval or private sign-in, run `zoop handoff` (standalone `zoop peer
 
 ### Background browsers, independent desktops and repairs
 
-See the [CLI walkthrough](../cli/README.md#work-in-parallel) for separate guest sessions, the owner-approved Chrome test site and one-time system repairs. These require updated clients. For cross-window drops use `zoop gesture drop FRAME X Y TO_X TO_Y TARGET_WINDOW_ID` after a fresh photo. Both windows must be visible on one display. Verify the result before another action.
+See the [CLI walkthrough](cli.md#work-in-parallel) for separate guest sessions, the owner-approved Chrome test site and one-time system repairs. These require updated clients. For cross-window drops use `zoop gesture drop FRAME X Y TO_X TO_Y TARGET_WINDOW_ID` after a fresh photo. Both windows must be visible on one display. Verify the result before another action.

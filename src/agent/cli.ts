@@ -8,7 +8,36 @@ import type { LocalRequest } from './tools';
 
 /** `guide` is answered locally (no connection needed); everything else goes to the window. */
 export type DeviceRequest={kind:'device';action:'start'|'stop'}|{kind:'device';action:'permissions';waitMs:number}|{kind:'device';action:'run';command:LocalRequest};
-export type CliCommand = DeviceRequest | LocalRequest | { kind: 'guide' };
+export type CliCommand = DeviceRequest | LocalRequest | { kind: 'guide'; more?: true };
+
+/** `zoop local help`: one screen, enough to do a whole task. Shown wherever --help follows a command. */
+export const LOCAL_HELP = `Zoop · use the apps on this computer
+
+  zoop local windows --group              open windows and their ids (w-1, w-2...)
+  zoop local launch "Notes"               open an app, or a page: launch https://example.com
+  zoop local snapshot w-1                 read a window: one control per line, each with a ref
+        --query TEXT  --role button  --interactive  --limit 40    keep it short
+        --menu  Mac menu bar      --popover  an open picker      --deep  a long page
+  zoop local click REF                    click      (--verify shows the window afterwards)
+  zoop local set-value REF "text"         fill a field          (--verify goes before REF)
+  zoop local type w-1 "text"              type where the cursor is
+  zoop local press w-1 cmd+s              key or shortcut: return, escape, tab, ctrl+c...
+  zoop local control select REF "Option"  dropdowns; also check, uncheck, expand
+  zoop local right-click REF | scroll REF down
+  zoop local wait-for w-1 "Done" 60       wait until text appears
+  zoop local photo                        picture of the screen
+  zoop local permissions                  what macOS still needs
+
+Take REF from the newest read of that window: a new read replaces the old refs.
+How to work well: zoop guide   ·   all commands: zoop help
+A model without a shell: connect it to "zoop mcp local" instead.
+`;
+/** True for `local`, `local help`, `local click --help`, `click --help`... Later words can be text to type. */
+export function asksForHelp(args: string[]): boolean {
+  const help = (a?: string) => a === '--help' || a === '-h' || a === 'help';
+  const inner = args[0] === 'local' ? args.slice(1) : args;
+  return (args[0] === 'local' && (!inner.length || help(inner[0]))) || (inner.length === 2 && inner[1] !== 'help' && help(inner[1]));
+}
 
 export const CLI_USAGE = `Zoop agent CLI
 
@@ -24,7 +53,7 @@ export const CLI_USAGE = `Zoop agent CLI
   --cli gesture hover|right|double <frame> <x> <y> | gesture drag <frame> <x> <y> <toX> <toY>\n  --cli gesture drop <frame> <x> <y> <toX> <toY> <destination-window-id>
   --cli photo [windowId] | clip [seconds] | point <frame> <x> <y> [text]   Share screens required
   --cli shell open | shell <line|read|interrupt|close> <id> [text]
-  --cli launch <installed app name>  open an app, then list windows
+  --cli launch <installed app name>  open an app, then list windows (or a web page: https://...)
   --cli window quit <windowId> "<exact app name>"  Mac only, check confirmed before reporting success
   --cli window <action> <windowId>  focus, minimize or restore one window
   --cli surface <name>              open start-menu, taskbar or notification-center
@@ -38,7 +67,8 @@ export const CLI_USAGE = `Zoop agent CLI
   --cli type <windowId> <text>      type into the focused field (rename boxes, fields set-value can't fill)
   --cli scroll <ref> <direction> [amount]   up/down/left/right, 1–30
   --cli control toggle|check|uncheck|expand|collapse|select REF [OPTION]   native control\n  --cli right-click <ref>           open a control's context menu
-  --cli guide                       how to use Pairkite safely (markdown; offline)
+  --cli guide                       how to use this computer's apps (one page; offline)
+  --cli guide more                  the full guide: another computer, teams, recording, flows
   --cli wait                       wait up to 25 seconds for handback
   --cli admin flush-dns|start-printing|stop-printing|restart-printing|check-disk REASON    ask the owner once
   --cli admin command "EXACT COMMAND" REASON    owner approves this exact admin command once
@@ -81,7 +111,8 @@ export const CLI_USAGE = `Zoop agent CLI
   Options take --name value or --name=value; -- ends options. For set-value they
   must come before the ref, as the text is used verbatim. terminal takes none.
 
-  --mcp                             run as a stdio MCP server instead
+  --mcp                             run as a stdio MCP server instead (another computer)
+  --mcp local [--vision]            MCP server for this computer: few, plain tools for any model
 `;
 
 const VALUE_OPTIONS = new Set(['app', 'title', 'query', 'role', 'expect', 'limit']);
@@ -299,7 +330,8 @@ function parseCommand(args:string[]):CliCommand {
       return {kind:'engine',request:{op:'snapshot',windowId,query:text,waitSeconds:Number(seconds)}};
     }
     case 'guide':
-      return { kind: 'guide' };
+      if (rest.length > 1 || (rest.length && rest[0] !== 'more')) throw Error('Use guide or guide more.');
+      return rest.length ? { kind: 'guide', more: true } : { kind: 'guide' };
     case 'admin': {
       // admin command "<exact command>" REASON…  or  admin REPAIR REASON…
       if(rest[0]===COMMAND){
@@ -346,6 +378,6 @@ function parseCommand(args:string[]):CliCommand {
       need(1);
       return { kind: 'engine', request: { op: 'terminal', command: rest.join(' ') } };
     default:
-      throw new Error(CLI_USAGE);
+      throw new Error(command ? `Unknown command "${command}". Run zoop local help for this computer, or zoop help for everything.` : CLI_USAGE);
   }
 }

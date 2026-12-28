@@ -7,6 +7,7 @@ import { Internet } from '../main/internet';
 import type { InviteKey } from '../main/auth';
 import type { NetworkConfig } from '../main/networkConfig';
 import { DEFAULT_ICE_SERVERS } from '../renderer/network';
+import { PARTS_HINT } from './usage';
 import { dial } from '../renderer/dial';
 import { Link } from '../renderer/link';
 import { sdpFingerprint } from '../shared/protocol';
@@ -16,7 +17,7 @@ export function connect(key: InviteKey, network: NetworkConfig, warn: (reason: s
   try {
     rtc = require('@roamhq/wrtc');
   } catch {
-    throw Error('WebRTC missing. Reinstall the Node CLI with optional dependencies on a supported platform.');
+    throw Error(PARTS_HINT);
   }
   const server = network.peerServer;
   const secure = server?.secure !== false;

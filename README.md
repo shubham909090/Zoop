@@ -43,7 +43,7 @@ Open **Agent setup → Copy for agent** and paste the instructions into your cod
 
 > The checkout page breaks on this laptop. Compare the browser error with the dev server log. Tell me what failed before changing any files.
 
-Zoop can [read several windows together](docs/guide.md#work-across-apps), target controls by name, and send a short sequence in one trip. Agents can [reserve different windows](cli/README.md#give-each-worker-a-window) and use separate shells. All apps on a desktop share its keyboard and pointer, so Zoop queues actions that change focus or send input.
+Zoop can [read several windows together](docs/guide.md#work-across-apps), target controls by name, and send a short sequence in one trip. Agents can [reserve different windows](docs/cli.md#give-each-worker-a-window) and use separate shells. All apps on a desktop share its keyboard and pointer, so Zoop queues actions that change focus or send input.
 
 - **Share screens** lets the helper see all displays. **Watch live** is view-only and saves nothing. Choose **Listen** for sound when the owner has enabled computer audio or the microphone. Photos and short clips are separate actions.
 - **Allow recording** lets the helper [record while working](docs/guide.md#record-while-you-work). Take control pauses access and recording. Give back resumes what remains approved.
@@ -64,7 +64,7 @@ Zoop 0.7.0 is the new native app (Rust and Tauri, a fraction of the old size) an
 
 ## For developers
 
-The [Node CLI](cli/README.md) works with the desktop app, and on its own for joining another computer (`zoop join`) or testing this one (`zoop here`). The owner always approves access in a desktop app.
+The [Node CLI](docs/cli.md) works with the desktop app, and on its own for joining another computer (`zoop join`) or testing this one (`zoop here`). The owner always approves access in a desktop app.
 
 ```sh
 npm i -g @zoophq/cli
@@ -91,7 +91,7 @@ Run `zoop here start`, choose `view` or `control`, then run `zoop here windows -
 
 Install the optional guide with `zoop skill install codex` or `zoop skill install claude`. For MCP, choose **one** target per registration. For example, `codex mcp add zoop-peer -- zoop peer mcp` points at the session started with `zoop join`.
 
-[All CLI modes, MCP and Node examples](cli/README.md) · [Fast workflows](docs/fast-workflows.md) · [Permissions](SECURITY.md)
+[All CLI modes, MCP and Node examples](docs/cli.md) · [Fast workflows](docs/fast-workflows.md) · [Permissions](SECURITY.md)
 
 
 ## Before you share

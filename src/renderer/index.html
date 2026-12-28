@@ -229,12 +229,19 @@
         </div>
         <p class="small none-found" id="setup-none" data-setup-persistent hidden>Claude Code and Codex aren't on this computer. Copy for agent works with any agent.</p>
         <details class="manual" id="setup-manual" data-setup-persistent>
-          <summary>Other MCP apps</summary>
+          <summary>LM Studio, Cline, Goose and other AI apps</summary>
           <div class="agents" id="setup-manual-list">
+            <article class="agent" id="setup-local-card" hidden>
+              <div class="agent-head">
+                <span class="agent-mark">{ }</span>
+                <div class="agent-name"><strong>Use apps on this computer</strong><span class="agent-status">Works with any model that can use tools. Paste into the app's MCP settings.</span></div>
+              </div>
+              <div class="snippet"><code class="block" id="setup-local-json"></code><button class="secondary small-btn" data-copy="setup-local-json">Copy</button></div>
+            </article>
             <article class="agent">
               <div class="agent-head">
                 <span class="agent-mark">{ }</span>
-                <div class="agent-name"><strong>Any stdio MCP app</strong><span class="agent-status">Add this entry to its MCP settings</span></div>
+                <div class="agent-name"><strong>Help on another computer</strong><span class="agent-status">For larger models. Paste into the app's MCP settings.</span></div>
               </div>
               <div class="snippet"><code class="block" id="setup-json"></code><button class="secondary small-btn" data-copy="setup-json">Copy</button></div>
             </article>

@@ -162,7 +162,18 @@ pub fn home() -> Result<V> {
     let prompt = format!(
         "Use this Zoop profile. Read the guide, then report only connection and permissions. Wait for my task.\n{raw} --cli guide\n{raw} --cli session"
     );
+    // For any other AI app: the small console client, set to use this computer.
+    let exe = cli::installed_app()?;
+    let client = exe
+        .parent()
+        .context("No app folder")?
+        .join(if cfg!(windows) {
+            "cli/zoop.exe"
+        } else {
+            "zoop-cli"
+        });
     Ok(json!({
+        "localSnippet":serde_json::to_string_pretty(&json!({"mcpServers":{"zoop":{"command":client,"args":["mcp","local"]}}}))?,
         "clients":[status("claude",&cmd)?,status("codex",&cmd)?],
         "agentPrompt":prompt, "t3Prompt":prompt, "rawCommand":format!("{raw} --mcp"),
         "jsonSnippet":serde_json::to_string_pretty(&json!({"mcpServers":{"zoop":cmd}}))?

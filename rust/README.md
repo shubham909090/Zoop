@@ -10,7 +10,7 @@ Under **Share screens**, optionally enable **Computer sound** (all apps and noti
 
 ## Clients
 
-For a developer who wants no desktop install, the [Node client](../cli/README.md) supports independent sessions and local app testing. It shares the protocol with the desktop apps. The [native console and SDK](CLIENTS.md) use a running desktop. This build includes worker assignments and separate terminals.
+For a developer who wants no desktop install, the [Node client](../docs/cli.md) supports independent sessions and local app testing. It shares the protocol with the desktop apps. The [native console and SDK](CLIENTS.md) use a running desktop. This build includes worker assignments and separate terminals.
 
 ## Architecture
 

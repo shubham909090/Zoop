@@ -5,7 +5,7 @@
 
 import { randomBytes } from 'node:crypto';
 import { compactResult, rawJson } from './compact';
-import { GUIDE_MIME, GUIDE_URI, guideMarkdown, LEGACY_GUIDE_URI } from './guide';
+import { GUIDE_MIME, GUIDE_URI, guideMore, LEGACY_GUIDE_URI } from './guide';
 import { type LocalRequest, SERVER_INSTRUCTIONS, TOOLS } from './tools';
 
 const GUIDE_RESOURCE = {
@@ -18,7 +18,7 @@ const GUIDE_RESOURCE = {
 };
 
 type Call = (request: LocalRequest) => Promise<unknown>;
-type JsonRpc = {
+export type JsonRpc = {
   jsonrpc?: string;
   id?: string | number | null;
   method?: string;
@@ -133,7 +133,7 @@ export function createMcpHandler(call: Call, version: string, mode: Mode = 'desk
         if (uri !== GUIDE_URI && uri !== LEGACY_GUIDE_URI)
           return fail(-32002, `Resource not found: ${String(uri)}`);
         // Echo the URI asked for, so a client still using the pre-rename one matches its own request.
-        return reply({ contents: [{ uri, mimeType: GUIDE_MIME, text: guideMarkdown() }] });
+        return reply({ contents: [{ uri, mimeType: GUIDE_MIME, text: guideMore() }] });
       }
       case 'tools/call': {
         const tool = tools.find((t) => t.name === params?.name);
@@ -202,6 +202,15 @@ export function serveStdio(
     version,
     mode,
   );
+  return pump(handle, input, output);
+}
+
+/** Newline-delimited JSON-RPC over stdio. Resolves when input ends and every reply is out. */
+export function pump(
+  handle: (message: JsonRpc) => Promise<object | undefined>,
+  input: NodeJS.ReadableStream,
+  output: NodeJS.WritableStream,
+): Promise<void> {
   let buffer = '';
   const write = (value: object) => output.write(`${JSON.stringify(value)}\n`);
   return new Promise((resolve, reject) => {

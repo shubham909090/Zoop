@@ -25,7 +25,7 @@ import path from 'node:path';
 import { lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { type CliCommand, type DeviceRequest, parseCliArgs } from '../agent/cli';
-import { GUIDE_URI, guideMarkdown } from '../agent/guide';
+import { GUIDE_URI, guideMarkdown, guideMore } from '../agent/guide';
 import { serveStdio } from '../agent/mcpServer';
 import { openStdin } from '../agent/stdin';
 import type { LocalRequest } from '../agent/tools';
@@ -152,7 +152,7 @@ function runAgentEntry(mode: 'mcp' | 'cli'): void {
   }
   // Bundled into the app: answered without the window, the IPC endpoint or a network.
   if (request.kind === 'guide') {
-    process.stdout.write(guideMarkdown(), () => app.exit(0));
+    process.stdout.write(request.more ? guideMore() : guideMarkdown(), () => app.exit(0));
     return;
   }
   call(request).then(

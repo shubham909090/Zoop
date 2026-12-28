@@ -1836,7 +1836,7 @@ async fn dispatch(window: tauri::WebviewWindow, ch: &str, a: &V) -> Result<V> {
 }
 fn command() -> Result<V> {
     Ok(
-        json!({"command":std::env::current_exe()?,"args":[format!("--user-data-dir={}",profile()?.display()),"--mcp"]}),
+        json!({"command":cli::installed_app()?,"args":[format!("--user-data-dir={}",profile()?.display()),"--mcp"]}),
     )
 }
 const APP_NAME: &str = "Zoop";
@@ -2003,6 +2003,7 @@ fn start() -> Result<()> {
         if a.first().is_some_and(|s| s == "verify-package") {
             return update::verify(&a[1..]);
         }
+        cli::hand_over()?;
         return rt.block_on(cli::run(a));
     }
     ensure!(

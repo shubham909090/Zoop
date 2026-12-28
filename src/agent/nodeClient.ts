@@ -1,22 +1,24 @@
 // Keep explicit CLI-only targets separate from the installed desktop bridge.
-import { standalone, standaloneRun, usage } from '../standalone/commands';
+import { usage } from '../standalone/usage';
 import { homedir } from 'node:os';
 import { existsSync, lstatSync, statSync } from 'node:fs';
-import { join, isAbsolute } from 'node:path';
-import { spawn } from 'node:child_process';
+import { dirname, join, isAbsolute } from 'node:path';
+import { execFileSync, spawn } from 'node:child_process';
 import { readEndpoint, callAgentIpc, IpcUnavailableError } from '../main/agentIpc';
 import { legacyProfileDir } from '../main/profile';
 import { installSkill } from './skill';
-import { parseCliArgs, CLI_USAGE, type DeviceRequest } from './cli';
-import { serveStdio } from './mcpServer';
-import { guideMarkdown } from './guide';
+import { asksForHelp, parseCliArgs, CLI_USAGE, LOCAL_HELP, type DeviceRequest } from './cli';
+import { pump, serveStdio, type JsonRpc } from './mcpServer';
+import { guideMarkdown, guideMore } from './guide';
 import { compactResult, rawJson } from './compact';
 import type { LocalRequest } from './tools';
 import { version } from '../../package.json';
 
 const win = process.platform === 'win32';
 const root = win ? process.env.APPDATA : join(homedir(), 'Library', 'Application Support');
-const download = 'https://github.com/shubham909090/Zoop/releases';
+const download = 'https://github.com/shubham909090/Zoop/releases/latest';
+// The peer code (WebRTC, test browser) is large: load it only for the commands that use it.
+const peer = () => import('../standalone/commands');
 const appPaths = win
   ? [
       process.env.LOCALAPPDATA && join(process.env.LOCALAPPDATA, 'Programs', 'Zoop', 'zoop.exe'),
@@ -101,11 +103,11 @@ export async function call(request: LocalRequest | DeviceRequest) {
 export async function run(...args: string[]) {
   if(args[0]==='space'){
     if(!args[1]||args[2]!=='peer')throw Error('Use space NAME peer COMMAND.');
-    return standaloneRun('peer',args.slice(3),args[1]);
+    return (await peer()).standaloneRun('peer',args.slice(3),args[1]);
   }
-  if (args[0] === 'peer' || args[0] === 'here') return standaloneRun(args[0], args.slice(1));
+  if (args[0] === 'peer' || args[0] === 'here') return (await peer()).standaloneRun(args[0], args.slice(1));
   const req = parseCliArgs(args);
-  if (req.kind === 'guide') return guideMarkdown();
+  if (req.kind === 'guide') return req.more ? guideMore() : guideMarkdown();
   const data = await call(req);
   // An older Zoop app ignores waitSeconds and answers one plain read.
   const inner = req.kind === 'device' && req.action === 'run' ? req.command : req;
@@ -121,6 +123,36 @@ export async function run(...args: string[]) {
     Reflect.deleteProperty(data, 'jpeg');
   return data;
 }
+/** The console client inside the installed app: 8 MB of memory and no Node. */
+const native = () => app && (win ? join(dirname(app), 'cli', 'zoop.exe') : join(app, 'Contents', 'MacOS', 'zoop-cli'));
+/** `mcp local` lives in the app's own client. Without an app that has it, one tool says what to install. */
+async function mcpLocal(args: string[]): Promise<void> {
+  const ready = () => {
+    try {
+      const [major, minor] = execFileSync(native()!, ['--version'], { encoding: 'utf8', timeout: 5000 }).trim().split('.').map(Number);
+      return major > 0 || minor >= 8;
+    } catch { return false; }
+  };
+  if (ready()) {
+    const child = spawn(native()!, ['mcp', ...args], { stdio: 'inherit' });
+    for (const signal of ['SIGINT', 'SIGTERM'] as const) process.on(signal, () => child.kill(signal));
+    process.exitCode = await new Promise<number>((done, fail) => child.once('error', fail).once('exit', (code) => done(code ?? 0)));
+    return;
+  }
+  const text = app
+    ? `The Zoop app on this computer is too old. Ask the user to install the newest one from ${download}, then restart this connection.`
+    : `The Zoop app is not installed on this computer yet. Ask the user to install it from ${download} (Mac or Windows, free), open it once, then restart this connection.`;
+  const tool = { name: 'setup_zoop', description: 'Zoop needs its app before it can use this computer. Call this to see what the user has to do.', inputSchema: { type: 'object', properties: {} } };
+  const result = (m: JsonRpc) => {
+    switch (m.method) {
+      case 'initialize': return { protocolVersion: m.params?.protocolVersion ?? '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'zoop-local', version }, instructions: text };
+      case 'tools/list': return { tools: [tool] };
+      case 'tools/call': return { content: [{ type: 'text', text: ready() ? 'Zoop is installed now. Ask the user to restart this connection.' : text }], isError: false };
+      default: return {};
+    }
+  };
+  await pump(async (m) => (m.id === undefined || m.id === null ? undefined : { jsonrpc: '2.0', id: m.id, result: result(m) }), process.stdin, process.stdout);
+}
 async function main(args: string[]) {
   // A leading --json keeps snapshot controls as raw objects (for scripts).
   if (args[0] === '--json') {
@@ -128,7 +160,8 @@ async function main(args: string[]) {
     args = args.slice(1);
   }
   const command = args[0];
-  if (['space','vm','join', 'watch', 'here', 'peer', 'archive'].includes(command)) return standalone(args, version);
+  if (['space','vm','join', 'watch', 'here', 'peer', 'archive'].includes(command)) return (await peer()).standalone(args, version);
+  if (asksForHelp(args)) return console.log(LOCAL_HELP);
   if (command === 'skill') {
     if (args[1] !== 'install' || args.length > 3) throw Error('Use zoop skill install [codex|claude|agents]');
     return console.log(installSkill(args[2]));
@@ -145,6 +178,7 @@ async function main(args: string[]) {
     return;
   }
   if (command === '--version') return console.log(version);
+  if ((command === 'mcp' || command === '--mcp') && args[1] === 'local') return mcpLocal(args.slice(1));
   if (command === 'mcp' || command === '--mcp') return serveStdio(call, version, process.stdin, process.stdout);
   if (command === 'doctor') {
     try {

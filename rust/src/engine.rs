@@ -515,6 +515,52 @@ impl Engine {
         *current = Some((Instant::now(), rows.clone()));
         Ok(rows)
     }
+    /// Opens a web address in the default browser without raising it, then reports
+    /// the browser window whose title changed (or the new one).
+    async fn open_address(&self, address: &str) -> Result<V> {
+        let browsers = async || -> Result<Vec<V>> {
+            Ok(self
+                .read_list()
+                .await?
+                .into_iter()
+                .filter(|w| browser(string(&w["app"])) && !protected(w))
+                .collect())
+        };
+        let before = browsers().await?;
+        #[cfg(windows)]
+        let mut c = {
+            let root = std::env::var_os("SystemRoot").context("No system folder")?;
+            let mut c = Command::new(PathBuf::from(root).join("System32/rundll32.exe"));
+            c.arg("url.dll,FileProtocolHandler").arg(address);
+            c
+        };
+        #[cfg(unix)]
+        let mut c = {
+            let mut c = Command::new("/usr/bin/open");
+            c.arg("-g").arg(address);
+            c
+        };
+        c.env_clear().envs(environment());
+        self.check()?;
+        let v = self.process(c, "", true).await?;
+        ensure!(v["exitCode"] == 0, "The page did not open.");
+        let started = Instant::now();
+        let mut wins = vec![];
+        while started.elapsed() < Duration::from_secs(8) {
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            wins = browsers().await?;
+            wins.retain(|w| {
+                before
+                    .iter()
+                    .all(|b| b["windowId"] != w["windowId"] || b["title"] != w["title"])
+            });
+            if !wins.is_empty() {
+                break;
+            }
+        }
+        Ok(json!({"ok":true,"app":address,"windows":wins,
+            "next":if wins.is_empty() {"Opened. No browser window changed its title yet: list windows and read the browser."} else {"The page opened in this browser window. Read it; it may still be loading."}}))
+    }
     // The action state machine is large; keep it on the heap so callers stay small.
     async fn one(&self, r: &V) -> Result<V> {
         Box::pin(self.one_inner(r)).await
@@ -531,6 +577,9 @@ impl Engine {
         }
         if op == "launch" {
             let app = string(&r["app"]);
+            if crate::validation::web_address(app) {
+                return Box::pin(self.open_address(app)).await;
+            }
             ensure!(
                 Regex::new(r"^[\pL\pN][\pL\pN ._+&()'-]{0,95}$")?.is_match(app)
                     && !app.contains("..")

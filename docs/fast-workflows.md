@@ -1,6 +1,6 @@
 # Fast workflows in Zoop
 
-Examples below use the desktop app and [Node client](../cli/README.md). With a standalone helper use `zoop peer` instead of `zoop`. For local CLI-only testing use `zoop here` instead of `zoop local` for supported commands. The `zoop` and `pairkite` commands are aliases. Desktop commands without a prefix operate on an approved remote session.
+Examples below use the desktop app and [Node client](cli.md). With a standalone helper use `zoop peer` instead of `zoop`. For local CLI-only testing use `zoop here` instead of `zoop local` for supported commands. The `zoop` and `pairkite` commands are aliases. Desktop commands without a prefix operate on an approved remote session.
 
 ## Local testing
 

@@ -1,6 +1,6 @@
 // Dedicated console entry point. No Tauri initialization, renderer or GUI fallback.
-use anyhow::{bail, ensure, Context, Result};
-use serde_json::{json, Value as V};
+use anyhow::{Context, Result, bail, ensure};
+use serde_json::{Value as V, json};
 use std::{fs, path::PathBuf};
 #[path = "../cli.rs"]
 mod cli;
@@ -18,6 +18,10 @@ mod ipc {
 }
 fn desktop() -> Result<PathBuf> {
     let here = std::env::current_exe()?;
+    let app = cli::installed_app()?;
+    if app != here {
+        return Ok(app);
+    }
     let parent = here.parent().context("Missing desktop")?;
     #[cfg(unix)]
     let paths = {
@@ -78,6 +82,7 @@ fn desktop() -> Result<PathBuf> {
     Ok(app)
 }
 fn start() -> Result<()> {
+    cli::hand_over()?;
     let mut args: Vec<_> = std::env::args().skip(1).collect();
     if args
         .first()

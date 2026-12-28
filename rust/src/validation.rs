@@ -7,6 +7,33 @@ pub static HIDDEN: std::sync::LazyLock<Regex> =
 pub fn valid_admin_command(s: &str) -> bool {
     !s.trim().is_empty() && s.encode_utf16().count() <= 4000 && !HIDDEN.is_match(s)
 }
+/// A plain web address for `launch`. Same rule as src/shared/navigation.ts: no other
+/// scheme, no spaces or quotes, no sign-in part (user:password@host).
+pub fn web_address(s: &str) -> bool {
+    static WEB: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+        Regex::new(
+            r#"^https?://[A-Za-z0-9.\-\[\]:]+(?:[/?#][!#$%&()*+,\-./0-9:;=?@A-Z_a-z~\[\]]*)?$"#,
+        )
+        .unwrap()
+    });
+    s.len() <= 2000 && WEB.is_match(s)
+}
+#[test]
+fn only_plain_web_addresses() {
+    for ok in ["https://example.com", "http://localhost:3000/a?b=c&d=%20#x"] {
+        assert!(web_address(ok), "{ok}");
+    }
+    for bad in [
+        "file:///etc/passwd",
+        "javascript:alert(1)",
+        "https://user:pw@example.com",
+        "https://a.com/ -a Terminal",
+        "https://a.com/\"x",
+        "example.com",
+    ] {
+        assert!(!web_address(bad), "{bad}");
+    }
+}
 pub fn quit_shortcut(key: &str) -> bool {
     key.ends_with("+q") && key.split('+').any(|part| part == "cmd")
 }

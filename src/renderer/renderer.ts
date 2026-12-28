@@ -67,6 +67,7 @@ interface SetupStatus {
   t3Prompt: string;
   agentPrompt: string;
   jsonSnippet: string;
+  localSnippet?: string;
   rawCommand: string;
 }
 type RegisterResult = { outcome: 'added' | 'cancelled' | 'exists' | 'unavailable' | 'failed'; message?: string; status: ClientStatus };
@@ -1391,6 +1392,8 @@ function renderSetup(status: SetupStatus): void {
   $('setup-none').hidden = status.clients.some(isDetected);
   $('setup-t3').textContent = status.t3Prompt;
   $('setup-json').textContent = status.jsonSnippet;
+  $('setup-local-card').hidden = !status.localSnippet;
+  $('setup-local-json').textContent = status.localSnippet ?? '';
   // "Copy for agent": static text from main (this app's path only), never remote names or codes.
   agentPrompt = status.agentPrompt;
   $('setup-agent-prompt').textContent = agentPrompt;

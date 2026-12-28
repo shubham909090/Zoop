@@ -21,24 +21,11 @@ import pins from '../../scripts/agent-desktop-checksums.json';
 import { parseCliArgs } from '../agent/cli';
 import { serveStdio } from '../agent/mcpServer';
 import type { LocalRequest } from '../agent/tools';
-import { guideMarkdown } from '../agent/guide';
+import { guideMarkdown, guideMore } from '../agent/guide';
 import { connect } from './connect';
+import { PARTS_HINT, usage } from './usage';
 import { PeerSession } from './session';
 import { viewer } from './viewer';
-
-export const usage = `Standalone · no desktop install on this computer
-  zoop space NAME join | peer ... | watch | archive ...   independent computer or VM
-  zoop vm list | start UUID  open a local VirtualBox guest for a separate desktop
-  zoop join                 enter a private invite in this terminal
-  zoop peer session         check access from another terminal
-  zoop peer windows --group list apps on the approved computer
-  zoop peer mcp             agent bridge for that session only
-  zoop watch                open a private link to view the shared screen
-  zoop here start [SITE]    allow local testing and optional background browsers
-  zoop here windows         inspect your own computer from another terminal
-  zoop archive list | show ID [offset] | share ID | delete-video ID FILENAME | clear ID
-
-Desktop · use the running app for unprefixed commands`;
 
 type Target = 'peer' | 'here';
 function folder(target: Target,space?:string) {
@@ -164,7 +151,7 @@ async function local(raw?:string) {
     try {
       binDir = join(dirname(require.resolve('agent-desktop/package.json')), 'bin');
     } catch {
-      throw Error('Install agent-desktop@1.4.1 alongside the CLI to use this computer.');
+      throw Error(PARTS_HINT);
     }
     const files = locateNativeBinary({ platform: process.platform, arch: process.arch, binDir });
     for (const file of [files.binary, ...Object.values(files.env)]) {
@@ -298,7 +285,7 @@ function endpoint(target: Target,space?:string) {
 }
 export async function standaloneRun(target: 'peer' | 'here', args: string[],space?:string) {
   const req = parseCliArgs(args);
-  if (req.kind === 'guide') return guideMarkdown();
+  if (req.kind === 'guide') return req.more ? guideMore() : guideMarkdown();
   if (req.kind === 'device') throw Error('Choose one target per command.');
   const result = await callAgentIpc(endpoint(target,space), req);
   if (

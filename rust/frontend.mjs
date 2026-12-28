@@ -44,13 +44,13 @@ const {
     resolveDir: process.cwd(),
   },
 });
-const { TOOLS, SERVER_INSTRUCTIONS, CLI_USAGE } = await import(
+const { TOOLS, SERVER_INSTRUCTIONS, CLI_USAGE, LOCAL_HELP } = await import(
   'data:text/javascript;base64,' + Buffer.from(bundle.contents).toString('base64')
 );
 const tools = TOOLS.map((t) => ({ ...t, template: t.toRequest({}) }));
 writeFileSync(
   'rust/bin/protocol.json',
-  JSON.stringify({ tools, instructions: SERVER_INSTRUCTIONS, usage: CLI_USAGE }),
+  JSON.stringify({ tools, instructions: SERVER_INSTRUCTIONS, usage: CLI_USAGE, localHelp: LOCAL_HELP }),
 );
 const pins = JSON.parse(readFileSync('scripts/agent-desktop-checksums.json'));
 for (const [file, hash] of Object.entries(pins.sha256)) {

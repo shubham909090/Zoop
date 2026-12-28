@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
 import { CLI_USAGE, parseCliArgs } from './cli';
-import { GUIDE_URI, guideMarkdown, LEGACY_GUIDE_URI } from './guide';
+import { GUIDE_URI, guideMarkdown, guideMore, LEGACY_GUIDE_URI } from './guide';
 import { createMcpHandler, serveStdio } from './mcpServer';
 import { openStdin } from './stdin';
 import { type LocalRequest, SERVER_INSTRUCTIONS, TOOLS } from './tools';
@@ -157,6 +157,7 @@ test('cli argument parsing', () => {
   assert.throws(() => parseCliArgs(['snapshot']));
   assert.throws(() => parseCliArgs(['bogus']));
   assert.deepEqual(parseCliArgs(['guide']), { kind: 'guide' });
+  assert.deepEqual(parseCliArgs(['guide', 'more']), { kind: 'guide', more: true });
   assert.match(CLI_USAGE, /--cli guide/);
 });
 
@@ -171,9 +172,13 @@ test('the guide is a portable Agent Skill', () => {
   const description = /^description: (.+)$/m.exec(front[1])?.[1] ?? '';
   assert.equal(name, 'pairkite');
   assert.ok(description.length > 0 && description.length <= 1024);
-  for (const tool of TOOLS) assert.ok(text.includes(tool.name), `guide mentions ${tool.name}`);
+  // Every agent loads this page: keep it small enough for a small model.
+  assert.ok(text.length < 5000, `${text.length} characters`);
+  assert.match(text, /zoop guide more/);
+  const full = guideMore();
+  for (const tool of TOOLS) assert.ok(full.includes(tool.name), `guide mentions ${tool.name}`);
   for (const phrase of [GUIDE_URI, LEGACY_GUIDE_URI, '--cli guide', 'Join', 'Allow', 'untrusted', 'COMMAND_DENIED', 'invite code']) {
-    assert.ok(text.includes(phrase), `guide mentions ${phrase}`);
+    assert.ok(full.includes(phrase), `guide mentions ${phrase}`);
   }
 });
 
@@ -203,11 +208,11 @@ test('guide resource is listed and read without calling the window', async () =>
   assert.equal(list.result.resources[0].mimeType, 'text/markdown');
 
   const read = (await handle({ jsonrpc: '2.0', id: 3, method: 'resources/read', params: { uri: GUIDE_URI } })) as any;
-  assert.deepEqual(read.result.contents, [{ uri: GUIDE_URI, mimeType: 'text/markdown', text: guideMarkdown() }]);
+  assert.deepEqual(read.result.contents, [{ uri: GUIDE_URI, mimeType: 'text/markdown', text: guideMore() }]);
 
   // Existing clients may still ask for the pre-rename URI: same guide, echoed URI, never listed.
   const legacy = (await handle({ jsonrpc: '2.0', id: 6, method: 'resources/read', params: { uri: 'windowharbor://guide' } })) as any;
-  assert.deepEqual(legacy.result.contents, [{ uri: LEGACY_GUIDE_URI, mimeType: 'text/markdown', text: guideMarkdown() }]);
+  assert.deepEqual(legacy.result.contents, [{ uri: LEGACY_GUIDE_URI, mimeType: 'text/markdown', text: guideMore() }]);
   assert.ok(!list.result.resources.some((r: { uri: string }) => r.uri === LEGACY_GUIDE_URI));
 
   const templates = (await handle({ jsonrpc: '2.0', id: 4, method: 'resources/templates/list' })) as any;
