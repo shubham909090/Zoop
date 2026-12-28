@@ -1,6 +1,7 @@
 name: Real apps
-# Installs the released app on GitHub's throwaway Windows computers and does small jobs in real apps
-# (Edge, Notepad, Calculator, Settings, File Explorer) through `mcp local`, without a model.
+# Installs the released app on GitHub's throwaway Windows and Mac computers and does small jobs in
+# real apps (browser, Notepad or TextEdit, Calculator, Settings, files) through `mcp local`, without
+# a model.
 on:
   workflow_dispatch:
     inputs:
@@ -81,6 +82,51 @@ jobs:
         if: always()
         with:
           name: screen-${{ matrix.os }}
+          path: |
+            screen.png
+            raw
+  mac:
+    if: github.ref == 'refs/heads/main'
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - name: Install
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p Zoop-arm64.zip -D setup
+          ditto -x -k setup/Zoop-arm64.zip /Applications
+          codesign --verify --deep --strict /Applications/Zoop.app
+          sw_vers; csrutil status
+          # The permission its owner gives once in System Settings. Possible only because this
+          # throwaway computer runs without system protection.
+          db='/Library/Application Support/com.apple.TCC/TCC.db'
+          sudo sqlite3 "$db" "INSERT OR REPLACE INTO access (service, client, client_type, auth_value, auth_reason, auth_version, indirect_object_identifier) VALUES ('kTCCServiceAccessibility', 'com.pairkite.zoop.lab', 0, 2, 4, 1, 'UNUSED');"
+          sudo pkill -x tccd || true
+          p="$HOME/Library/Application Support/Zoop Lab"
+          mkdir -p "$p" && chmod 700 "$p"
+          printf '{"sounds":true,"remember":true,"localTrust":true}' > "$p/preferences.json"
+          open -g -a /Applications/Zoop.app --args --background
+          sleep 6
+          /Applications/Zoop.app/Contents/MacOS/zoop-cli local start
+      - name: Real apps
+        env:
+          RAW: raw
+        run: node rust/qa-real-apps.mjs /Applications/Zoop.app/Contents/MacOS/zoop-cli --disposable
+      - name: What the screen looks like
+        if: always()
+        run: |
+          screencapture -x screen.png || true
+          ps -axo pid,rss,time,command | grep 'Zoop.app' | grep -v grep || true
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: screen-mac
           path: |
             screen.png
             raw
