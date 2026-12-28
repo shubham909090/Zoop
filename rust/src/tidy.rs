@@ -61,8 +61,9 @@ pub fn at_work() -> bool {
 /// The window the person had in front when a step had to take its place.
 pub struct Loan {
     window: String,
-    /// The app that took the front.
+    /// The app that took the front, with this window.
     by: u32,
+    with: String,
     pointer: (f64, f64),
     since: Instant,
 }
@@ -106,7 +107,10 @@ struct Tabs {
     links: Vec<i64>,
     /// A step of an agent since that look.
     step: bool,
+    /// When the last step was over. A page behind other windows opens what was clicked late.
+    late: Option<Instant>,
 }
+const LATE: Duration = Duration::from_secs(5);
 static TABS: LazyLock<Mutex<HashMap<String, Tabs>>> = LazyLock::new(Default::default);
 impl Tabs {
     fn new(pid: u32, app: &str) -> Self {
@@ -119,12 +123,15 @@ impl Tabs {
             own: vec![],
             links: vec![],
             step: true,
+            late: None,
         }
     }
     /// True when one of them is the user's. `alone`: they did nothing since the last look. In a
     /// window of theirs only what came up then is surely not theirs.
     fn look(&mut self, now: Vec<i64>, step: bool, alone: bool) -> bool {
-        if self.step && (alone || !self.theirs) {
+        let late = alone && self.late.is_some_and(|l| l.elapsed() < LATE);
+        self.late = (self.step && !step).then(Instant::now);
+        if late || self.step && (alone || !self.theirs) {
             let new = now.iter().filter(|t| !self.seen.contains(t)).copied();
             let new: Vec<_> = new.collect();
             if !self.seen.is_empty() && alone {
@@ -241,6 +248,11 @@ fn pid_of(w: &V) -> u32 {
         .and_then(|p| u32::try_from(p).ok())
         .unwrap_or(0)
 }
+/// A Windows Store app gets its window from another program, which has it while the app starts.
+fn same_program(w: &V, pid: u32, app: &str) -> bool {
+    let frame = |app: &str| app.eq_ignore_ascii_case("ApplicationFrameHost.exe");
+    pid_of(w) == pid || frame(app) || frame(string(&w["app"]))
+}
 fn number(id: &str) -> usize {
     id.strip_prefix("w-")
         .and_then(|n| n.parse().ok())
@@ -288,11 +300,15 @@ impl Engine {
             let mut loan = self.loan.lock().unwrap();
             match loan.as_mut() {
                 // Still the same action, now in another app.
-                Some(l) if l.by == pid_of(theirs) => l.by = pid_of(target),
+                Some(l) if l.by == pid_of(theirs) || l.with == string(&theirs["windowId"]) => {
+                    l.by = pid_of(target);
+                    l.with = id.to_owned();
+                }
                 _ => {
                     *loan = Some(Loan {
                         window: string(&theirs["windowId"]).to_owned(),
                         by: pid_of(target),
+                        with: id.to_owned(),
                         pointer: native::pointer(),
                         since: Instant::now(),
                     });
@@ -316,6 +332,7 @@ impl Engine {
             *self.loan.lock().unwrap() = Some(Loan {
                 window: string(&theirs["windowId"]).to_owned(),
                 by: pid_of(opened),
+                with: string(&opened["windowId"]).to_owned(),
                 pointer: native::pointer(),
                 since: Instant::now(),
             });
@@ -352,10 +369,12 @@ impl Engine {
         };
         let front = wins.iter().find(|w| w["focused"] == true);
         // They took it back themselves, or it went on to something else.
-        if front.is_some_and(|w| pid_of(w) != by || w["windowId"] == loan.window.as_str())
-            || !wins
-                .iter()
-                .any(|w| w["windowId"] == loan.window.as_str() && !protected(w))
+        if front.is_some_and(|w| {
+            pid_of(w) != by && w["windowId"] != loan.with.as_str()
+                || w["windowId"] == loan.window.as_str()
+        }) || !wins
+            .iter()
+            .any(|w| w["windowId"] == loan.window.as_str() && !protected(w))
         {
             return;
         }
@@ -374,7 +393,8 @@ impl Engine {
             return Ok(());
         };
         let person = person().is_some_and(|p| p < t.at.elapsed());
-        if t.step || person && (t.browser || !t.seen.is_empty()) {
+        let late = t.browser && t.late.is_some();
+        if t.step || late || person && (t.browser || !t.seen.is_empty()) {
             self.look_at_tabs(id, true).await?;
         } else if let Some(t) = TABS.lock().unwrap().get_mut(id) {
             t.step = true;
@@ -391,8 +411,16 @@ impl Engine {
             let new = tabs.iter().filter(|(_, t)| t.step);
             new.map(|(id, _)| id.clone()).collect()
         };
-        for id in all {
-            let _ = self.look_at_tabs(&id, false).await;
+        for id in &all {
+            let _ = self.look_at_tabs(id, false).await;
+        }
+        // Once more for what comes late, when no other step looks before that.
+        tokio::time::sleep(LATE - Duration::from_secs(1)).await;
+        for id in &all {
+            let due = |t: &Tabs| t.browser && !t.step && t.late.is_some();
+            if TABS.lock().unwrap().get(id).is_some_and(due) {
+                let _ = self.look_at_tabs(id, false).await;
+            }
         }
     }
     pub fn tabs_wait(&self) -> bool {
@@ -427,7 +455,7 @@ impl Engine {
                 if t.seen.is_empty() {
                     t.look(now, false, true);
                 } else {
-                    (t.seen, t.at) = (now, Instant::now());
+                    (t.seen, t.at, t.late) = (now, Instant::now(), None);
                 }
             }
         }
@@ -544,7 +572,7 @@ impl Engine {
         let title = |wins: &[V], o: &Opened| match &o.what {
             What::Window(id) | What::Tab(id, _) => wins
                 .iter()
-                .find(|w| w["windowId"] == id.as_str() && pid_of(w) == o.pid)
+                .find(|w| w["windowId"] == id.as_str() && same_program(w, o.pid, &o.app))
                 .map(|w| {
                     match &o.what {
                         What::Tab(_, n) => native::tab_title(number(id), *n),
@@ -952,6 +980,22 @@ impl Engine {
 }
 
 #[test]
+fn a_store_app_is_the_same_one_before_and_after_it_started() {
+    let w = |app: &str, pid: u32| json!({"app":app,"pid":pid,"windowId":"w-1"});
+    assert!(same_program(
+        &w("CalculatorApp.exe", 7),
+        3,
+        "ApplicationFrameHost.exe"
+    ));
+    assert!(same_program(
+        &w("ApplicationFrameHost.exe", 3),
+        7,
+        "CalculatorApp.exe"
+    ));
+    assert!(!same_program(&w("notepad.exe", 7), 3, "CalculatorApp.exe"));
+}
+
+#[test]
 fn tabs_of_the_user_and_of_the_agent() {
     let mut t = Tabs::new(1, "Notepad.exe");
     assert!(!t.look(vec![1], true, false)); // It came up with one.
@@ -969,6 +1013,9 @@ fn tabs_of_the_user_and_of_the_agent() {
     assert!(t.look(vec![1, 2, 3, 4], true, true)); // By a link, while nobody was there.
     assert!(t.look(vec![1, 2, 3, 4, 5], false, false)); // The user did something then.
     assert_eq!(t.links, [4]);
+    assert!(t.look(vec![1, 2, 3, 4, 5, 6], false, true)); // The page was slow to open it.
+    assert!(t.look(vec![1, 2, 3, 4, 5, 6, 7], false, true)); // Nothing was clicked before this.
+    assert_eq!(t.links, [4, 6]);
 }
 
 #[cfg(target_os = "macos")]

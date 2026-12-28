@@ -633,6 +633,41 @@ impl Engine {
         drop(own);
         done
     }
+    /// Turns a box on or off by naming the state it should have, so that a second try can undo
+    /// nothing: a page that was behind for a while lets the first one go by. None: it is no box.
+    async fn set_box(&self, home: &Path, reference: &str) -> Result<Option<V>> {
+        self.check()?;
+        let wait = "--timeout-ms=2000";
+        let ask = ["is", reference, "--property", "checked", wait];
+        let Ok(now) = self.desktop(home, &ask, "").await else {
+            return Ok(None);
+        };
+        let Some(on) = now["result"]
+            .as_bool()
+            .filter(|_| now["applicable"] == true)
+        else {
+            return Ok(None);
+        };
+        let set = [if on { "uncheck" } else { "check" }, reference, wait];
+        for last in [false, false, true] {
+            match self.desktop(home, &set, "").await {
+                Ok(done) => return Ok(Some(done)),
+                Err(e) => {
+                    let refusal = e.downcast_ref::<InputRefusal>().map(|e| e.0.clone());
+                    let refusal = refusal.unwrap_or_default();
+                    if refusal["disposition"]["delivery"] == "not_delivered" {
+                        return Ok(None);
+                    }
+                    if last || refusal["details"]["kind"] != "post_action_verification" {
+                        return Err(e);
+                    }
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            self.check()?;
+        }
+        Ok(None)
+    }
     /// Puts a window in front, whatever was there.
     pub async fn raise(&self, selector: &str) -> Result<()> {
         let home = self.list_home.get().context("No window list yet")?.path();
@@ -1879,15 +1914,9 @@ impl Engine {
                 e.map(|e| e.0.clone()).unwrap_or_default()
             };
             // A page behind other windows can refuse a press, and still let its box be ticked.
-            let box_too = cfg!(windows) && args[0] == "click" && untaken(&refusal(&error));
-            if box_too {
-                self.check()?;
-                let tick = ["toggle", reference, "--timeout-ms=2000"];
-                match self.desktop(&home, &tick, "").await {
-                    Err(e) if refusal(&e)["disposition"]["delivery"] == "not_delivered" => {}
-                    // Done, or nobody knows: a press on top could undo it.
-                    done => return done,
-                }
+            let covered = cfg!(windows) && args[0] == "click" && untaken(&refusal(&error));
+            if covered && let Some(done) = Box::pin(self.set_box(&home, reference)).await? {
+                return Ok(done);
             }
             {
                 let guard = self.fallback.lock().unwrap();
@@ -1910,7 +1939,7 @@ impl Engine {
             args.push("--headed");
             let mut done = self.desktop(&home, &args, "").await;
             // It has only just come to the front.
-            if box_too && done.as_ref().is_err_and(|e| untaken(&refusal(e))) {
+            if covered && done.as_ref().is_err_and(|e| untaken(&refusal(e))) {
                 tokio::time::sleep(Duration::from_millis(500)).await;
                 self.check()?;
                 done = self.desktop(&home, &args, "").await;

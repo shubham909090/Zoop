@@ -177,6 +177,15 @@ await job('a web form behind another window', async () => {
   if (win) { await pause(1500); need(/in-front/.test(front()), `the window of the person did not come back: ${front()}`); }
 });
 
+await job('a button on a page behind another window', async () => {
+  await call('open_website', { url: `${site}/slow` });
+  works('in-front');
+  await pause(4000);
+  await call('click', { control: 'Make report' });
+  const r = await call('wait_for', { text: 'Report ready', seconds: 8 });
+  need(/42 pages/.test(r.text), 'the first press on a covered page was lost');
+});
+
 if (win) await job('the person keeps the front', async () => {
   works('in-front');
   let r = await call('open_app', { name: 'Calculator' });
