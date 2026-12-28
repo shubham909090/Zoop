@@ -1664,7 +1664,7 @@ impl Simple {
                 && role == "menuitem"
                 && kind_of(string(&all[i - 1]["role"])) == "dropdown"
                 && all[i - 1]["inside"].as_u64() == Some(1)
-                && all[i]["value"] == all[i - 1]["value"]
+                && [&all[i]["value"], &all[i]["name"]].contains(&&all[i - 1]["value"])
             {
                 skip.insert(i);
             }
@@ -4153,7 +4153,7 @@ mod tests {
     }
     #[tokio::test]
     async fn an_open_dropdown_of_a_page_has_each_option_once() {
-        let (mut s, _, wins, log) = scene(json!([
+        let (mut s, view, wins, log) = scene(json!([
             {"role":"textfield","name":"Address","value":"shop.example","ref":"@a:1"},
             {"role":"webarea","name":"Shop","ref":"@a:2","inside":4},
             {"role":"combobox","name":"City","value":"Choose…","ref":"@a:3","inside":3,"states":["expanded"]},
@@ -4171,6 +4171,15 @@ mod tests {
         s.call("click", &json!({"control":"Berlin"})).await;
         let did = log.lock().unwrap().clone();
         assert_eq!(did[0]["ref"], "@a:5", "{did:?}");
+        // Closed, what it shows is on its own line.
+        view.lock().unwrap().splice(3..10, []);
+        view.lock().unwrap()[2] =
+            json!({"role":"combobox","name":"City","value":"Berlin","ref":"@a:3","inside":1});
+        view.lock()
+            .unwrap()
+            .push(json!({"role":"menuitem","value":"Berlin","ref":"@a:5","states":["selected"]}));
+        let (text, ..) = s.call("read_window", &json!({})).await;
+        assert!(text.ends_with("dropdown \"City\" = \"Berlin\""), "{text}");
     }
     #[tokio::test]
     async fn text_never_goes_to_a_box_picked_from_a_search() {

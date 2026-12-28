@@ -163,6 +163,7 @@ The executable supports a stdio MCP server with `--mcp` and a JSON CLI with `--c
 | `remote_scroll` | `scroll <ref> down 4` | Scroll an element |
 | `remote_press` | `press <windowId> ctrl+f` | App shortcut |
 | `remote_right_click` | `right-click <ref>` | Open a context menu |
+| `remote_batch` with `drag` | `drag <ref> <ref> [before\|after]` | Drag one thing onto, before or after another |
 | `remote_terminal` | `terminal <command>` | stdout, stderr, exit code, timeout and truncation flags |
 | `remote_visual` | `photo`, `point <frame> <x> <y> [text]`, `clip 5`, `record start`, `record status`, `record stop` | Share screens covers all displays. Visible input also needs Use your apps. Long recordings require Allow recording. |
 | `remote_window` | `window restore <id>`, `window focus <id>`, `window minimize <id>`, `window quit <id> "Exact Mac App"` | Requires Use your apps. Quit on Mac asks the app to exit normally and may leave a save dialog. |
