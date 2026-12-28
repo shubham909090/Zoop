@@ -981,6 +981,186 @@ impl Engine {
     pub async fn one(&self, r: &V) -> Result<V> {
         Box::pin(self.one_inner(r)).await
     }
+    /// Opens an app, or a page in a browser.
+    async fn launch(&self, r: &V) -> Result<V> {
+        let app = string(&r["app"]);
+        if crate::validation::web_address(app) {
+            return Box::pin(self.open_address(app, string(&r["browser"]), r)).await;
+        }
+        ensure!(
+            Regex::new(r"^[\pL\pN][\pL\pN ._+&()'-]{0,95}$")?.is_match(app) && !app.contains("..")
+        );
+        if let Some(slot) = app
+            .to_ascii_lowercase()
+            .strip_prefix("chrome guest ")
+            .filter(|s| matches!(*s, "1" | "2" | "3" | "4"))
+        {
+            #[cfg(windows)]
+            let candidates = ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"]
+                .into_iter()
+                .filter_map(std::env::var_os)
+                .map(|p| PathBuf::from(p).join("Google/Chrome/Application/chrome.exe"))
+                .collect::<Vec<_>>();
+            #[cfg(unix)]
+            let candidates = [
+                PathBuf::from("/Applications"),
+                dirs::home_dir()
+                    .context("Missing home")?
+                    .join("Applications"),
+            ]
+            .map(|p| p.join("Google Chrome.app/Contents/MacOS/Google Chrome"));
+            let exe = candidates
+                .into_iter()
+                .find(|p| p.symlink_metadata().is_ok_and(|m| m.is_file()))
+                .context("Install Google Chrome to use a guest workspace")?;
+            let folder = dirs::cache_dir()
+                .context("Missing cache")?
+                .join(format!("Zoop-Guest-{slot}"));
+            let mut builder = fs::DirBuilder::new();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                builder.mode(0o700);
+            }
+            builder.recursive(true).create(&folder)?;
+            ensure!(
+                folder.symlink_metadata()?.is_dir(),
+                "Invalid workspace folder"
+            );
+            self.check()?;
+            let mut child = std::process::Command::new(exe)
+                .arg(format!("--user-data-dir={}", folder.display()))
+                .args(["--guest", "--no-first-run", "--new-window", "about:blank"])
+                .env_clear()
+                .envs(environment())
+                .current_dir(dirs::home_dir().context("Missing home")?)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()?;
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+            return Ok(
+                json!({"ok":true,"app":app,"next":"Check and claim the new window before interacting."}),
+            );
+        }
+        let name = match app.to_lowercase().as_str() {
+            "chrome" => "Google Chrome",
+            "zoop lab" | "zoop" | "pairkite" | "windowharbor" => bail!("Protected app"),
+            _ => app,
+        };
+        #[cfg(windows)]
+        {
+            let before = self.read_list().await?;
+            let wanted = name.to_owned();
+            self.check()?;
+            let behind = r["show"] != true && crate::tidy::at_work();
+            let app = tokio::task::spawn_blocking(move || windows::launch(&wanted)).await??;
+            // Its new window, or the one it already had, brought to the front.
+            let started = Instant::now();
+            loop {
+                let mut wins = self.read_list().await?;
+                wins.retain(|w| {
+                    w["accessible"] != false
+                        && crate::validation::is_app(w, &app)
+                        && (w["focused"] == true
+                            || before.iter().all(|b| b["windowId"] != w["windowId"]))
+                });
+                if !wins.is_empty() || started.elapsed() > Duration::from_secs(8) {
+                    self.launched(r, &app, &before, &wins, started);
+                    if behind && let Some(w) = wins.first() {
+                        self.lend(&before, w);
+                    }
+                    return Ok(json!({"ok":true,"app":app,"windows":wins,"behind":behind,
+                        "next":if wins.is_empty() {"Opened, but no window yet: it may be loading or run without one. List windows again before acting."} else {"Use one of these window IDs."}}));
+                }
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+        }
+        #[cfg(unix)]
+        {
+            // Safari is a link into the sealed system volume (/System/Cryptexes) since
+            // macOS 13; follow a link only when it lands there.
+            let home = dirs::home_dir().context("Home unavailable")?;
+            let mut paths: Vec<_> = [
+                Path::new("/Applications"),
+                Path::new("/Applications/Utilities"),
+                Path::new("/System/Applications"),
+                Path::new("/System/Applications/Utilities"),
+                &home.join("Applications"),
+                // Finder lives with the system's core services; nothing else there is opened.
+                Path::new(if name == "Finder" {
+                    "/System/Library/CoreServices"
+                } else {
+                    "/Applications"
+                }),
+            ]
+            .iter()
+            .map(|d| d.join(format!("{name}.app")))
+            .filter_map(|p| {
+                let link = p.symlink_metadata().ok()?.is_symlink();
+                let real = p.canonicalize().ok()?;
+                (real.is_dir() && (!link || real.starts_with("/System/"))).then_some(real)
+            })
+            .collect();
+            paths.sort();
+            paths.dedup();
+            ensure!(
+                !paths.is_empty(),
+                "No installed app matched. Use its full application name."
+            );
+            ensure!(
+                paths.len() == 1,
+                "Several installations match. Ask the owner to open the intended copy."
+            );
+            let before = self.read_list().await?;
+            // It opens behind what the person looks at, unless they asked to see it.
+            let behind = r["show"] != true && crate::tidy::at_work();
+            let open = |front: bool| {
+                let mut c = Command::new("/usr/bin/open");
+                if !front {
+                    c.arg("-g");
+                }
+                c.arg(&paths[0]).env_clear().envs(environment());
+                self.process(c, "", true)
+            };
+            let v = open(r["show"] == true).await?;
+            ensure!(
+                v["exitCode"] == 0,
+                "The app did not open. Ask the owner to open it."
+            );
+            // Return once the app shows a window, so agents need no sleep or retry.
+            let started = Instant::now();
+            let mut asked = r["show"] == true;
+            let mut theirs = before.clone();
+            loop {
+                let wins: Vec<V> = self
+                    .read_list()
+                    .await?
+                    .into_iter()
+                    .filter(|w| string(&w["app"]).eq_ignore_ascii_case(name))
+                    .collect();
+                if !wins.is_empty() || started.elapsed() > Duration::from_secs(8) {
+                    self.launched(r, name, &before, &wins, started);
+                    if behind && let Some(w) = wins.first() {
+                        self.lend(&theirs, w);
+                    }
+                    return Ok(json!({"ok":true,"app":app,"windows":wins,"behind":behind,
+                        "next":if wins.is_empty() {"Opened, but no window yet: it may be loading or run without one. List windows again before acting."} else {"Use one of these window IDs."}}));
+                }
+                // Some apps make their first window only when they come to the front.
+                if !asked && started.elapsed() > Duration::from_millis(1500) {
+                    asked = true;
+                    if self.pause().await.is_ok() {
+                        theirs = self.read_list().await?;
+                        open(true).await?;
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+        }
+    }
     async fn one_inner(&self, r: &V) -> Result<V> {
         self.check()?;
         let op = string(&r["op"]);
@@ -992,184 +1172,7 @@ impl Engine {
             );
         }
         if op == "launch" {
-            let app = string(&r["app"]);
-            if crate::validation::web_address(app) {
-                return Box::pin(self.open_address(app, string(&r["browser"]), r)).await;
-            }
-            ensure!(
-                Regex::new(r"^[\pL\pN][\pL\pN ._+&()'-]{0,95}$")?.is_match(app)
-                    && !app.contains("..")
-            );
-            if let Some(slot) = app
-                .to_ascii_lowercase()
-                .strip_prefix("chrome guest ")
-                .filter(|s| matches!(*s, "1" | "2" | "3" | "4"))
-            {
-                #[cfg(windows)]
-                let candidates = ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"]
-                    .into_iter()
-                    .filter_map(std::env::var_os)
-                    .map(|p| PathBuf::from(p).join("Google/Chrome/Application/chrome.exe"))
-                    .collect::<Vec<_>>();
-                #[cfg(unix)]
-                let candidates = [
-                    PathBuf::from("/Applications"),
-                    dirs::home_dir()
-                        .context("Missing home")?
-                        .join("Applications"),
-                ]
-                .map(|p| p.join("Google Chrome.app/Contents/MacOS/Google Chrome"));
-                let exe = candidates
-                    .into_iter()
-                    .find(|p| p.symlink_metadata().is_ok_and(|m| m.is_file()))
-                    .context("Install Google Chrome to use a guest workspace")?;
-                let folder = dirs::cache_dir()
-                    .context("Missing cache")?
-                    .join(format!("Zoop-Guest-{slot}"));
-                let mut builder = fs::DirBuilder::new();
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::DirBuilderExt;
-                    builder.mode(0o700);
-                }
-                builder.recursive(true).create(&folder)?;
-                ensure!(
-                    folder.symlink_metadata()?.is_dir(),
-                    "Invalid workspace folder"
-                );
-                self.check()?;
-                let mut child = std::process::Command::new(exe)
-                    .arg(format!("--user-data-dir={}", folder.display()))
-                    .args(["--guest", "--no-first-run", "--new-window", "about:blank"])
-                    .env_clear()
-                    .envs(environment())
-                    .current_dir(dirs::home_dir().context("Missing home")?)
-                    .stdin(std::process::Stdio::null())
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
-                    .spawn()?;
-                std::thread::spawn(move || {
-                    let _ = child.wait();
-                });
-                return Ok(
-                    json!({"ok":true,"app":app,"next":"Check and claim the new window before interacting."}),
-                );
-            }
-            let name = match app.to_lowercase().as_str() {
-                "chrome" => "Google Chrome",
-                "zoop lab" | "zoop" | "pairkite" | "windowharbor" => bail!("Protected app"),
-                _ => app,
-            };
-            #[cfg(windows)]
-            {
-                let before = self.read_list().await?;
-                let wanted = name.to_owned();
-                self.check()?;
-                let behind = r["show"] != true && crate::tidy::at_work();
-                let app = tokio::task::spawn_blocking(move || windows::launch(&wanted)).await??;
-                // Its new window, or the one it already had, brought to the front.
-                let started = Instant::now();
-                loop {
-                    let mut wins = self.read_list().await?;
-                    wins.retain(|w| {
-                        w["accessible"] != false
-                            && crate::validation::is_app(w, &app)
-                            && (w["focused"] == true
-                                || before.iter().all(|b| b["windowId"] != w["windowId"]))
-                    });
-                    if !wins.is_empty() || started.elapsed() > Duration::from_secs(8) {
-                        self.launched(r, &app, &before, &wins, started);
-                        if behind && let Some(w) = wins.first() {
-                            self.lend(&before, w);
-                        }
-                        return Ok(json!({"ok":true,"app":app,"windows":wins,"behind":behind,
-                            "next":if wins.is_empty() {"Opened, but no window yet: it may be loading or run without one. List windows again before acting."} else {"Use one of these window IDs."}}));
-                    }
-                    tokio::time::sleep(Duration::from_millis(250)).await;
-                }
-            }
-            #[cfg(unix)]
-            {
-                // Safari is a link into the sealed system volume (/System/Cryptexes) since
-                // macOS 13; follow a link only when it lands there.
-                let home = dirs::home_dir().context("Home unavailable")?;
-                let mut paths: Vec<_> = [
-                    Path::new("/Applications"),
-                    Path::new("/Applications/Utilities"),
-                    Path::new("/System/Applications"),
-                    Path::new("/System/Applications/Utilities"),
-                    &home.join("Applications"),
-                    // Finder lives with the system's core services; nothing else there is opened.
-                    Path::new(if name == "Finder" {
-                        "/System/Library/CoreServices"
-                    } else {
-                        "/Applications"
-                    }),
-                ]
-                .iter()
-                .map(|d| d.join(format!("{name}.app")))
-                .filter_map(|p| {
-                    let link = p.symlink_metadata().ok()?.is_symlink();
-                    let real = p.canonicalize().ok()?;
-                    (real.is_dir() && (!link || real.starts_with("/System/"))).then_some(real)
-                })
-                .collect();
-                paths.sort();
-                paths.dedup();
-                ensure!(
-                    !paths.is_empty(),
-                    "No installed app matched. Use its full application name."
-                );
-                ensure!(
-                    paths.len() == 1,
-                    "Several installations match. Ask the owner to open the intended copy."
-                );
-                let before = self.read_list().await?;
-                // It opens behind what the person looks at, unless they asked to see it.
-                let behind = r["show"] != true && crate::tidy::at_work();
-                let open = |front: bool| {
-                    let mut c = Command::new("/usr/bin/open");
-                    if !front {
-                        c.arg("-g");
-                    }
-                    c.arg(&paths[0]).env_clear().envs(environment());
-                    self.process(c, "", true)
-                };
-                let v = open(r["show"] == true).await?;
-                ensure!(
-                    v["exitCode"] == 0,
-                    "The app did not open. Ask the owner to open it."
-                );
-                // Return once the app shows a window, so agents need no sleep or retry.
-                let started = Instant::now();
-                let mut asked = r["show"] == true;
-                let mut theirs = before.clone();
-                loop {
-                    let wins: Vec<V> = self
-                        .read_list()
-                        .await?
-                        .into_iter()
-                        .filter(|w| string(&w["app"]).eq_ignore_ascii_case(name))
-                        .collect();
-                    if !wins.is_empty() || started.elapsed() > Duration::from_secs(8) {
-                        self.launched(r, name, &before, &wins, started);
-                        if behind && let Some(w) = wins.first() {
-                            self.lend(&theirs, w);
-                        }
-                        return Ok(json!({"ok":true,"app":app,"windows":wins,"behind":behind,
-                            "next":if wins.is_empty() {"Opened, but no window yet: it may be loading or run without one. List windows again before acting."} else {"Use one of these window IDs."}}));
-                    }
-                    // Some apps make their first window only when they come to the front.
-                    if !asked && started.elapsed() > Duration::from_millis(1500) {
-                        asked = true;
-                        if self.pause().await.is_ok() {
-                            theirs = self.read_list().await?;
-                            open(true).await?;
-                        }
-                    }
-                    tokio::time::sleep(Duration::from_millis(250)).await;
-                }
-            }
+            return Box::pin(self.launch(r)).await;
         }
         let _permit = self.pool.acquire().await?;
         if matches!(op, "windows" | "status" | "surface") {
@@ -1922,7 +1925,7 @@ impl Engine {
                     if into.is_empty() {
                         w.refs.clear();
                     }
-                    self.to_front(&home, &selector, &id, &owner, &wins).await?;
+                    Box::pin(self.to_front(&home, &selector, &id, &owner, &wins)).await?;
                 }
                 self.borrow(&[], &id).await?;
                 // Text can be written into a box without the cursor going there. A key or more
