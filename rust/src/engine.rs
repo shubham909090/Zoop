@@ -524,13 +524,8 @@ impl Engine {
             let n = |v: &V| v.as_i64().unwrap_or(0);
             let now = crate::words::again(&seen, string(&at["text"]), n(&at["x"]), n(&at["y"]))
                 .context("These words are not at their place any more, so nothing was clicked. Read the window again.")?;
-            // Next to it, for what is dropped before or after it.
-            let beside = match string(&at["place"]) {
-                "before" => -now.high,
-                "after" => now.high,
-                _ => 0,
-            };
-            Ok((n(&seen["x"]) + now.x, n(&seen["y"]) + now.y + beside))
+            let (x, y) = now.beside(string(&at["place"]));
+            Ok((n(&seen["x"]) + x, n(&seen["y"]) + y))
         };
         let from = spot(r)?;
         let to = r["to"].is_object().then(|| spot(&r["to"])).transpose()?;

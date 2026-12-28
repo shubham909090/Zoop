@@ -2050,6 +2050,14 @@ fn start() -> Result<()> {
         )),
         "Remote debugging refused"
     );
+    // Runs for itself, so nothing of it stays in memory.
+    #[cfg(windows)]
+    if args.first().is_some_and(|a| a.starts_with("--words")) {
+        if let [_, id, pid] = args.as_slice() {
+            println!("{}", windows::words(id.parse()?, pid.parse()?)?);
+        }
+        return Ok(());
+    }
     // `--background` starts the app for a local agent without showing its window.
     let background = args.len() == 1 && args[0] == "--background";
     if !args.is_empty() && !(args.len() == 1 && args[0] == "open") && !background {

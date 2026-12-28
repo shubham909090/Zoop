@@ -200,6 +200,109 @@ pub fn type_text(text: &str) -> bool {
     sent as usize == inputs.len()
 }
 
+/// The words that can be seen in one window, each with its place in it. The system's own reader runs
+/// here, on this computer, and the picture is gone with this process.
+pub fn words(id: u32, pid: u32) -> Result<V> {
+    use ::windows::{
+        Globalization::Language,
+        Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap},
+        Media::Ocr::OcrEngine,
+        Storage::Streams::DataWriter,
+        Win32::{
+            Foundation::{HWND, RECT},
+            Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute},
+            System::Com::{COINIT_MULTITHREADED, CoInitializeEx},
+            UI::{
+                HiDpi::{
+                    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
+                },
+                WindowsAndMessaging::GetWindowThreadProcessId,
+            },
+        },
+    };
+    let hwnd = HWND(id as usize as *mut _);
+    let mut owner = 0;
+    let mut frame = RECT::default();
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
+        GetWindowThreadProcessId(hwnd, Some(&mut owner));
+        ensure!(owner == pid, "This window is not there any more.");
+        DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            (&raw mut frame).cast(),
+            std::mem::size_of::<RECT>() as u32,
+        )?;
+    }
+    let window = xcap::Window::all()?
+        .into_iter()
+        .find(|w| w.id().is_ok_and(|n| n == id))
+        .context("This window cannot be seen.")?;
+    let mut picture = window.capture_image()?;
+    let (wide, high) = (frame.right - frame.left, frame.bottom - frame.top);
+    ensure!(wide > 1 && high > 1 && picture.width() > 1, "An empty window");
+    // The reader was made for photos of paper: small letters are read better twice as large.
+    let most = OcrEngine::MaxImageDimension()?;
+    if picture.width().max(picture.height()) * 2 <= most.min(5000) {
+        let (w, h) = (picture.width() * 2, picture.height() * 2);
+        picture = image::imageops::resize(&picture, w, h, image::imageops::FilterType::Triangle);
+    }
+    let (w, h) = (picture.width(), picture.height());
+    let mut bytes = picture.into_raw();
+    for p in bytes.as_chunks_mut::<4>().0 {
+        p.swap(0, 2);
+        p[3] = 255;
+    }
+    let writer = DataWriter::new()?;
+    writer.WriteBytes(&bytes)?;
+    let bitmap = SoftwareBitmap::CreateCopyFromBuffer(
+        &writer.DetachBuffer()?,
+        BitmapPixelFormat::Bgra8,
+        w as i32,
+        h as i32,
+    )?;
+    let reader = OcrEngine::TryCreateFromUserProfileLanguages()
+        .or_else(|_| OcrEngine::TryCreateFromLanguage(&Language::CreateLanguage(&"en-US".into())?))
+        .context("Windows has no text reader for the languages in use here.")?;
+    let seen = reader.RecognizeAsync(&bitmap)?.join()?;
+    let (sx, sy) = (wide as f32 / w as f32, high as f32 / h as f32);
+    let mut items = vec![];
+    for line in seen.Lines()? {
+        // What stands apart in one line is not one thing: columns, or buttons next to each other.
+        let mut part: Vec<(String, [f32; 4])> = vec![];
+        let mut end = |part: &mut Vec<(String, [f32; 4])>| {
+            let all = std::mem::take(part);
+            let least = |i: usize| all.iter().map(|w| w.1[i]).fold(f32::MAX, f32::min);
+            let (x, y) = (least(0), least(1));
+            let far = |i: usize| all.iter().map(move |w| w.1[i] + w.1[i + 2]);
+            let (right, low) = (far(0).fold(0., f32::max), far(1).fold(0., f32::max));
+            if all.is_empty() {
+                return;
+            }
+            let words: Vec<V> = all
+                .iter()
+                .map(|(t, b)| json!([t, b[0] as i64, b[2] as i64]))
+                .collect();
+            let text: Vec<&str> = all.iter().map(|w| w.0.as_str()).collect();
+            items.push(json!({"text":text.join(" "),"words":words,"x":x as i64,"y":y as i64,
+                "w":(right - x) as i64,"h":(low - y) as i64}));
+        };
+        for word in line.Words()? {
+            let b = word.BoundingRect()?;
+            let at = [b.X * sx, b.Y * sy, b.Width * sx, b.Height * sy];
+            if let Some((_, last)) = part.last()
+                && at[0] - last[0] - last[2] > at[3].max(last[3]) * 0.9
+            {
+                end(&mut part);
+            }
+            part.push((word.Text()?.to_string(), at));
+        }
+        end(&mut part);
+    }
+    Ok(json!({"ok":true,"data":{"x":frame.left,"y":frame.top,"width":wide,"height":high,"items":items}}))
+}
+
 /// One key of many for the window that was just proven to have the keyboard.
 pub fn next_key(front: usize, combo: &str) -> bool {
     use ::windows::Win32::UI::{

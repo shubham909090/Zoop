@@ -4,6 +4,8 @@ const WEB_ADDRESS = /^https?:\/\/[A-Za-z0-9.\-[\]:]+(?:[/?#][!#$%&()*+,\-./0-9:;
 export const controlActions = ['toggle','check','uncheck','expand','collapse','select','focus'] as const;
 type ControlAction = typeof controlActions[number];
 
+/** Next to some words: a box after its label, an empty cell. */
+type Beside = 'left' | 'right' | 'above' | 'below' | 'before' | 'after';
 export type Navigation =
   | { op: 'control'; ref: string; action: ControlAction; option?: string }
   | { op: 'window'; windowId: string; action: 'focus' | 'restore' | 'minimize' }
@@ -17,7 +19,7 @@ export type Navigation =
   // The words that can be seen in a window, read from its picture on that computer.
   | { op: 'look'; windowId: string }
   // The pointer goes to such words, where they are now. x and y: where they were.
-  | { op: 'point'; windowId: string; text: string; x: number; y: number; gesture?: 'double' | 'right'; to?: { text: string; x: number; y: number } }
+  | { op: 'point'; windowId: string; text: string; x: number; y: number; place?: Beside; gesture?: 'double' | 'right'; to?: { text: string; x: number; y: number; place?: Beside } }
   | { op: 'surface'; surface: string }
   | { op: 'rightClick'; ref: string }
   | { op: 'drag'; ref: string; to: string; place?: 'before' | 'after' }
@@ -73,35 +75,17 @@ export function navigation(r: Record<string, unknown>): Navigation {
     }
     case 'look': return { op: 'look', windowId: field('windowId') };
     case 'point': {
+      const places = ['left', 'right', 'above', 'below', 'before', 'after'];
       const spot = (v: unknown) => {
-        const { text, x, y } = (v ?? {}) as Record<string, unknown>;
+        const { text, x, y, place } = (v ?? {}) as Record<string, unknown>;
         if (typeof text !== 'string' || !text.trim() || text.length > 256 || ![x, y].every(n => Number.isInteger(n) && Math.abs(n as number) <= 32768))
           throw new Error('Give words that were seen in the window, and where.');
-        return { text, x: x as number, y: y as number };
+        if (place !== undefined && !places.includes(place as string)) throw Error('Place is ' + places.join(', ') + '.');
+        return { text, x: x as number, y: y as number, ...(place ? { place: place as Beside } : {}) };
       };
       if (r.gesture !== undefined && r.gesture !== 'double' && r.gesture !== 'right') throw Error('Gesture is double or right.');
-      const place = (r.to as Record<string, unknown> | undefined)?.place;
-      if (place !== undefined && place !== 'before' && place !== 'after') throw Error('Place is before or after.');
-      return { op: 'point', windowId: field('windowId'), ...spot(r), ...(r.gesture ? { gesture: r.gesture } : {}), ...(r.to === undefined ? {} : { to: { ...spot(r.to), ...(place ? { place } : {}) } }) };
+      return { op: 'point', windowId: field('windowId'), ...spot(r), ...(r.gesture ? { gesture: r.gesture } : {}), ...(r.to === undefined ? {} : { to: spot(r.to) }) };
     }
-    case 'surface': {
-      const surface = field('surface');
-      if (!surfaces.includes(surface)) throw new Error('Unsupported system surface.');
-      return { op: 'surface', surface };
-    }
-    case 'control': {
-      const action = field('action') as ControlAction;
-      if (!controlActions.includes(action)) throw Error('Unknown native control action.');
-      const ref = field('ref');
-      if (action === 'select') {
-        const option = field('option');
-        if (!option.trim() || option.startsWith('-')) throw Error('Choose a plain option label.');
-        return {op:'control', ref, action, option};
-      }
-      if (r.option !== undefined) throw Error('Only select takes an option.');
-      return {op:'control', ref, action};
-    }
-    case 'rightClick': return { op: 'rightClick', ref: field('ref') };
     case 'drag': {
       const ref = field('ref'), to = field('to');
       // Both as they were in one and the same read.

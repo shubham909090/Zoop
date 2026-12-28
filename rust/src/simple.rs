@@ -47,7 +47,7 @@ const CALM: &str = " The window looks the same, which is normal for many command
 const UNSEEN: &str = "That was not in the list you saw, so nothing was done yet. If you want";
 const END: &str = " Nothing new came up: this is the end, or the list already has everything.";
 const BEHIND: &str = " behind the window the user is working in";
-const DRAWN: &str = "Only in its picture (click and drag take these words too):";
+const DRAWN: &str = "Only in its picture. click and drag take these words too, and places next to them, like \"right of Name\" or \"below Name\":";
 const NOTHING: &str =
     "Nothing readable here yet. It may still be loading: use wait_for, or read it again.";
 const NO_TEXT_BOX: &str = "This window has no text box yet, so nothing was typed.";
@@ -118,7 +118,7 @@ pub fn tools(vision: bool) -> Vec<V> {
             "type_text",
             "Type text into a text box. Replaces what is in it.",
             schema(
-                json!({"text":text("Text to type"),"control":text("Name of the text box, e.g. Email. Leave out to type where the cursor is."),"enter":{"type":"boolean","description":"Press Enter afterwards, e.g. to search or send"}}),
+                json!({"text":text("Text to type. A table goes in at once: a tab between cells, a new line for each row"),"control":text("Name of the text box, e.g. Email. Leave out to type where the cursor is."),"enter":{"type":"boolean","description":"Press Enter afterwards, e.g. to search or send"}}),
                 &["text"],
             ),
         ),
@@ -215,8 +215,9 @@ struct Control {
     state: String,
     /// The model has seen it in a list.
     shown: bool,
-    /// Not in the list of the window at all: words in its picture.
+    /// Not in the list of the window at all: words in its picture, or a place next to them.
     spot: Option<Spot>,
+    place: Option<&'static str>,
 }
 impl Control {
     fn key(&self) -> String {
@@ -286,6 +287,10 @@ impl Control {
         ways
     }
     fn called(&self) -> String {
+        if let Some(place) = self.place {
+            let of = if matches!(place, "left" | "right") { " of" } else { "" };
+            return format!("{place}{of} \"{}\"", short(&self.label, 60));
+        }
         match self.number {
             Some(n) if self.label.is_empty() => format!("#{n}{}", self.in_row()),
             Some(n) => format!("\"{}\" #{n}{}", short(&self.label, 60), self.in_row()),
@@ -1412,6 +1417,11 @@ impl Simple {
         };
         let name = name.trim().trim_matches(['"', '“', '”']);
         let mut all = words::meant(&seen, name);
+        let (mut name, mut place) = (name, None);
+        if let Some((next, words)) = words::place_in(name).filter(|_| all.is_empty()) {
+            all = words::meant(&seen, words);
+            (name, place) = (words, Some(next));
+        }
         ensure!(
             all.len() < 2,
             "\"{}\" can be seen {} times in this window, so nothing was done. Say which one: {}.",
@@ -1443,6 +1453,7 @@ impl Simple {
                 name: text.to_owned(),
                 shown: true,
                 spot: Some(spot),
+                place,
                 ..Control::default()
             }
         }))
@@ -2055,6 +2066,7 @@ impl Simple {
                     state: line.clone(),
                     shown: false,
                     spot: None,
+                    place: None,
                 }),
                 heading: false,
                 text: line,
@@ -3332,7 +3344,11 @@ impl Simple {
     /// The box typed into last, as it is now. Only when it is surely the same one.
     fn box_again(&self, window: &str) -> Option<String> {
         let was = self.boxed.as_ref().filter(|b| b.window == window)?;
-        let all = self.boxes(window);
+        let c = self.same_box(was)?;
+        Some(c.inner.as_ref().unwrap_or(&c.reference).clone())
+    }
+    fn same_box(&self, was: &Boxed) -> Option<&Control> {
+        let all = self.boxes(&was.window);
         let same = |c: &&&Control| (&c.label, &c.cell) == (&was.called.0, &was.called.1);
         let named: Vec<_> = all.iter().filter(same).collect();
         let c = match named.as_slice() {
@@ -3340,7 +3356,32 @@ impl Simple {
             _ if all.len() == was.of => all.get(was.at?).filter(same)?,
             _ => return None,
         };
-        Some(c.inner.as_ref().unwrap_or(&c.reference).clone())
+        Some(c)
+    }
+    /// What the box has now, when that is not the text that was typed: it was cut off, corrected
+    /// or completed. Spaces and signs that an app adds to a number or a date do not count.
+    fn kept_other(&self, was: &Boxed, text: &str) -> Option<String> {
+        let now = self.same_box(was)?;
+        let bare = |t: &str| -> String {
+            let signs = t.chars().filter(|c| c.is_alphanumeric());
+            signs.flat_map(char::to_lowercase).collect()
+        };
+        let typed = bare(&text.replace("\\n", " "));
+        let value = match now.state.strip_prefix(" = \"") {
+            Some(rest) => rest.rsplit_once('"')?.0,
+            None if now.state.starts_with(" (empty)") => "",
+            None => return None,
+        };
+        let value = &value.replace("\\n", " ");
+        // A long text is shown up to a point.
+        let has = match value.split_once('…') {
+            Some((start, _)) => typed.starts_with(&bare(start)),
+            None => bare(value) == typed,
+        };
+        (!typed.is_empty() && !has).then(|| match value.as_str() {
+            "" => " But the box is empty now, so the text did not stay in it.".to_owned(),
+            value => format!(" But the box has other text now: \"{}\".", short(value, 200)),
+        })
     }
     async fn type_text(&mut self, args: &V) -> Result<String> {
         let text = match &args["text"] {
@@ -3398,6 +3439,7 @@ impl Simple {
             return self.after(&done, 250).await;
         }
         let mut boxed = None;
+        let place = into.as_ref().map(|c| self.place_of(c));
         let window = if let Some(c) = into {
             if is_field(&c.role) && !Kind::Choice.fits(&c.role) {
                 boxed = Some(c.inner.as_ref().unwrap_or(&c.reference).clone());
@@ -3507,7 +3549,17 @@ impl Simple {
             }
             done += " Pressed Enter.";
         }
-        let shown = self.after(&done, if enter { 1200 } else { 250 }).await?;
+        let mut shown = self.after(&done, if enter { 1200 } else { 250 }).await?;
+        // Some boxes cut text off, correct it or do not keep it. A page can take a moment to show it.
+        if let Some(was) = place.filter(|_| !enter)
+            && self.window.as_deref() == Some(&was.window)
+            && self.kept_other(&was, &text).is_some()
+        {
+            shown = self.after(&done, 400).await?;
+            if let Some(other) = self.kept_other(&was, &text) {
+                shown = shown.replacen(&done, &format!("{done}{other}"), 1);
+            }
+        }
         Ok(shown.replacen(SAME, " The window looks the same.", 1))
     }
     async fn scroll(&mut self, args: &V) -> Result<String> {
@@ -3689,7 +3741,11 @@ impl Simple {
 }
 /// Where words in a picture were, as the engine wants it.
 fn point(c: &Control, at: &Spot) -> V {
-    json!({"text":c.label,"x":at.x,"y":at.y})
+    let mut to = json!({"text":c.label,"x":at.x,"y":at.y});
+    if let Some(place) = c.place {
+        to["place"] = json!(place);
+    }
+    to
 }
 /// The words of a picture, a line for each row.
 fn picture_lines(rows: &[Vec<Spot>]) -> String {
@@ -4497,6 +4553,26 @@ mod tests {
         let editor = [d("document", 2, true), d("button", 2, true)];
         assert_eq!(page_at(&editor), None);
     }
+    #[tokio::test(start_paused = true)]
+    async fn what_a_box_did_not_keep_is_told() {
+        let (mut s, view, _, _) =
+            scene(json!([{"role":"textfield","name":"City","ref":"@s:e1","value":""}]));
+        s.call("read_window", &json!({})).await;
+        for (text, value, other) in [
+            ("Paris, France", "Paris, France", ""),
+            ("1200", "1.200", ""),
+            ("one\ntwo", "one\ntwo", ""),
+            ("Paris", "", " But the box is empty now"),
+            ("Paris", "Parma", " But the box has other text now: \"Parma\"."),
+        ] {
+            view.lock().unwrap()[0]["value"] = json!(value);
+            let ask = json!({"control":"City","text":text});
+            let (shown, _, _) = s.call("type_text", &ask).await;
+            let start = format!("Typed into \"City\".{other}");
+            assert!(shown.starts_with(&start), "{shown}");
+            assert_eq!(shown.contains(" But the box"), !other.is_empty(), "{shown}");
+        }
+    }
     fn drawing(all: &[(&str, i64, i64)]) -> V {
         let item = |(t, x, y): &(&str, i64, i64)| {
             let wide = t.chars().count() as i64 * 8;
@@ -4542,6 +4618,9 @@ mod tests {
             "{text}"
         );
         assert_eq!(log.lock().unwrap().len(), sent);
+        let (text, _, _) = s.call("click", &json!({"control":"right of 120 #2"})).await;
+        assert!(text.starts_with("Clicked right of \"120\"."), "{text}");
+        assert_eq!((&last()["y"], &last()["place"]), (&json!(147), &json!("right")));
         s.call("click", &json!({"control":"120 #2"})).await;
         assert_eq!((&last()["text"], &last()["y"]), (&json!("120"), &json!(147)));
         s.call("drag", &json!({"from":"Tent","to":"Lamp","place":"after"})).await;

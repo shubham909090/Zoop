@@ -8,7 +8,42 @@ pub struct Spot {
     pub text: String,
     pub x: i64,
     pub y: i64,
+    pub wide: i64,
     pub high: i64,
+}
+impl Spot {
+    /// A place next to the words: the box after a label, the empty cell under a price, or where
+    /// something is dropped before or after them.
+    // Only the app uses it, like `again`.
+    #[allow(dead_code)]
+    pub fn beside(&self, place: &str) -> (i64, i64) {
+        let (side, line) = (self.wide / 2 + self.high * 5 / 2, self.high * 2);
+        match place {
+            "before" => (self.x, self.y - self.high),
+            "after" => (self.x, self.y + self.high),
+            "above" => (self.x, self.y - line),
+            "below" => (self.x, self.y + line),
+            "left" => (self.x - side, self.y),
+            "right" => (self.x + side, self.y),
+            _ => (self.x, self.y),
+        }
+    }
+}
+/// "right of Name" is a place next to Name.
+pub fn place_in(name: &str) -> Option<(&'static str, &str)> {
+    const WAYS: [(&str, &str); 6] = [
+        ("right of ", "right"),
+        ("to the right of ", "right"),
+        ("left of ", "left"),
+        ("to the left of ", "left"),
+        ("below ", "below"),
+        ("above ", "above"),
+    ];
+    WAYS.iter().find_map(|(way, place)| {
+        let start = name.get(..way.len())?;
+        let rest = name[way.len()..].trim().trim_matches(['"', '“', '”']);
+        (start.eq_ignore_ascii_case(way) && !rest.is_empty()).then_some((*place, rest))
+    })
 }
 /// One word, for comparing: the reader sometimes adds or drops a comma.
 fn bare(word: &str) -> String {
@@ -38,6 +73,7 @@ fn whole(item: &V) -> Spot {
         text: string(&item["text"]).to_owned(),
         x: n("x") + n("w") / 2,
         y: n("y") + n("h") / 2,
+        wide: n("w"),
         high: n("h").max(1),
     }
 }
@@ -70,6 +106,7 @@ pub fn places(seen: &V, text: &str) -> Vec<Spot> {
             let (first, last) = (run[0], run[run.len() - 1]);
             parts.push(Spot {
                 x: (n(first, 1) + n(last, 1) + n(last, 2)) / 2,
+                wide: n(last, 1) + n(last, 2) - n(first, 1),
                 ..whole(item)
             });
         }
@@ -268,4 +305,14 @@ fn another_order_is_told() {
     let now = list(&["Tasks", "Two", "Three", "One", "Done"]);
     assert_eq!(moved(&old, &now).unwrap(), "Two / Three / One");
     assert_eq!(moved(&old, &old), None);
+}
+#[test]
+fn a_place_next_to_words() {
+    assert_eq!(place_in("right of \"Name\""), Some(("right", "Name")));
+    assert_eq!(place_in("Below Lamp"), Some(("below", "Lamp")));
+    assert_eq!(place_in("below "), None);
+    assert_eq!(place_in("é"), None);
+    let lamp = &places(&sheet(), "Lamp")[0];
+    assert_eq!(lamp.beside("below"), (lamp.x, lamp.y + 28));
+    assert_eq!(lamp.beside("right"), (lamp.x + 16 + 35, lamp.y));
 }
