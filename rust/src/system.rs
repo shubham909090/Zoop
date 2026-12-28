@@ -494,7 +494,9 @@ pub fn ax_rest(after: Duration) {
             });
         }
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    crate::windows::awake::rest(after.min(Duration::from_secs(30)));
+    #[cfg(not(any(windows, target_os = "macos")))]
     let _ = after;
 }
 

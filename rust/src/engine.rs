@@ -633,8 +633,9 @@ impl Engine {
         drop(own);
         done
     }
-    /// Turns a box on or off by naming the state it should have, so that a second try can undo
-    /// nothing: a page that was behind for a while lets the first one go by. None: it is no box.
+    /// Turns a box on or off by naming the state it should have. Once only: what a page shows can
+    /// be older than what was done to it, and a second try would undo the first. None: it is no
+    /// box, or nothing was done.
     async fn set_box(&self, home: &Path, reference: &str) -> Result<Option<V>> {
         self.check()?;
         let wait = "--timeout-ms=2000";
@@ -649,24 +650,21 @@ impl Engine {
             return Ok(None);
         };
         let set = [if on { "uncheck" } else { "check" }, reference, wait];
-        for last in [false, false, true] {
-            match self.desktop(home, &set, "").await {
-                Ok(done) => return Ok(Some(done)),
-                Err(e) => {
-                    let refusal = e.downcast_ref::<InputRefusal>().map(|e| e.0.clone());
-                    let refusal = refusal.unwrap_or_default();
-                    if refusal["disposition"]["delivery"] == "not_delivered" {
-                        return Ok(None);
-                    }
-                    if last || refusal["details"]["kind"] != "post_action_verification" {
-                        return Err(e);
-                    }
-                }
-            }
-            tokio::time::sleep(Duration::from_millis(300)).await;
-            self.check()?;
+        let error = match self.desktop(home, &set, "").await {
+            Ok(done) => return Ok(Some(done)),
+            Err(error) => error,
+        };
+        let refusal = error.downcast_ref::<InputRefusal>().map(|e| e.0.clone());
+        let refusal = refusal.unwrap_or_default();
+        if refusal["disposition"]["delivery"] == "not_delivered" {
+            return Ok(None);
         }
-        Ok(None)
+        if refusal["details"]["kind"] == "post_action_verification" {
+            return Ok(Some(
+                json!({"disposition":{"delivery":"delivered_unverified"},"effect":"not_observed"}),
+            ));
+        }
+        Err(error)
     }
     /// Puts a window in front, whatever was there.
     pub async fn raise(&self, selector: &str) -> Result<()> {
@@ -998,6 +996,7 @@ impl Engine {
         let since = Instant::now();
         #[cfg(windows)]
         {
+            windows::awake::all();
             // Windows finds the program of a browser by this name wherever it is installed.
             let program = match within.to_lowercase().trim_end_matches(".exe") {
                 "google chrome" | "chrome" => "chrome.exe",
@@ -1465,6 +1464,10 @@ impl Engine {
             && let Some(why) = crate::windows::input_blocked(owner.0 as u32, n, op != "snapshot")
         {
             bail!(why)
+        }
+        #[cfg(windows)]
+        if window_number(&id).is_some_and(crate::windows::awake::window_needed) {
+            tokio::time::sleep(Duration::from_millis(300)).await;
         }
         let _step = (op != "snapshot").then(|| self.step());
         if matches!(op, "click" | "rightClick" | "press" | "control") {

@@ -1251,3 +1251,93 @@ pub mod beside {
         .map(|at| (at, true))
     }
 }
+
+/// Chrome, Edge and the apps made with them put a window to sleep that others cover: the first
+/// press in it goes nowhere, and what is read there is old. While the taskbar shows its previews
+/// they keep all their windows awake, and they know that from a message about a window with this
+/// class. So Zoop sends the same one about a window of its own that is never shown, and the
+/// opposite when no agent needs it any more. Nothing of the user's changes.
+pub mod awake {
+    use ::windows::Win32::{
+        Foundation::HWND,
+        UI::{Accessibility::NotifyWinEvent, WindowsAndMessaging::*},
+    };
+    use ::windows::core::w;
+    use std::sync::{Mutex, OnceLock, mpsc};
+    use std::time::{Duration, Instant};
+
+    /// When an agent needed it last. None while they may sleep.
+    static NEEDED: Mutex<Option<Instant>> = Mutex::new(None);
+
+    unsafe extern "system" fn plain(
+        w: HWND,
+        message: u32,
+        a: ::windows::Win32::Foundation::WPARAM,
+        b: ::windows::Win32::Foundation::LPARAM,
+    ) -> ::windows::Win32::Foundation::LRESULT {
+        unsafe { DefWindowProcW(w, message, a, b) }
+    }
+    /// The window, made once. It lives as long as the thread that made it.
+    fn window() -> Option<HWND> {
+        static WINDOW: OnceLock<usize> = OnceLock::new();
+        let made = WINDOW.get_or_init(|| {
+            let (tell, told) = mpsc::channel();
+            std::thread::spawn(move || unsafe {
+                let class = WNDCLASSW {
+                    lpfnWndProc: Some(plain),
+                    lpszClassName: w!("TaskListThumbnailWnd"),
+                    ..Default::default()
+                };
+                RegisterClassW(&class);
+                let made = CreateWindowExW(
+                    WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                    class.lpszClassName,
+                    w!(""),
+                    WS_POPUP,
+                    0,
+                    0,
+                    0,
+                    0,
+                    None,
+                    None,
+                    None,
+                    None,
+                );
+                let _ = tell.send(made.map_or(0, |w| w.0 as usize));
+                let mut message = MSG::default();
+                while GetMessageW(&mut message, None, 0, 0).0 > 0 {
+                    DispatchMessageW(&message);
+                }
+            });
+            told.recv_timeout(Duration::from_secs(2)).unwrap_or(0)
+        });
+        (*made != 0).then_some(HWND(*made as *mut _))
+    }
+    fn say(event: u32) {
+        if let Some(w) = window() {
+            unsafe { NotifyWinEvent(event, w, OBJID_WINDOW.0, CHILDID_SELF as i32) };
+        }
+    }
+    /// Before a browser opens a page. True when they could sleep until now.
+    pub fn all() -> bool {
+        // Every time: when the real previews close, that ends it.
+        say(EVENT_OBJECT_SHOW);
+        NEEDED.lock().unwrap().replace(Instant::now()).is_none()
+    }
+    /// Before a step in this window. True when it could sleep until now, and needs a moment.
+    pub fn window_needed(wid: usize) -> bool {
+        let mut class = [0u16; 32];
+        let w = HWND(wid as *mut _);
+        let n = unsafe { GetClassNameW(w, &mut class) }.max(0) as usize;
+        let name = String::from_utf16_lossy(&class[..n]);
+        name.starts_with("Chrome_WidgetWin_") && unsafe { GetForegroundWindow() } != w && all()
+    }
+    /// Lets them sleep again when no agent needed them for this long.
+    pub fn rest(after: Duration) {
+        let mut needed = NEEDED.lock().unwrap();
+        if needed.is_some_and(|at| at.elapsed() >= after) {
+            *needed = None;
+            say(EVENT_OBJECT_HIDE);
+        }
+    }
+}
