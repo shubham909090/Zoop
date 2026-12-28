@@ -1,17 +1,17 @@
 name: lab-windows
 
-# Installs a Zoop Lab Windows build on a disposable hosted runner and runs rust/qa-windows.ps1:
+# Installs a Zoop Windows build on a disposable hosted runner and runs rust/qa-windows.ps1:
 # install, endpoint, CLI, background start with tray, second launch, quit and uninstall.
-# The installer comes from a (usually draft) Lab release so it can be checked before publishing.
+# The installer comes from a (usually draft) release so it can be checked before publishing.
 on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Lab release tag, for example zoop-lab-v0.7.0-dev.6 (drafts work)
+        description: Release tag, for example zoop-v0.8.0 (drafts work)
         required: true
         type: string
       sha256:
-        description: Expected SHA-256 of Zoop-Lab-Setup-x64.exe
+        description: Expected SHA-256 of Zoop-Setup-x64.exe
         required: true
         type: string
       ref:
@@ -20,7 +20,7 @@ on:
         type: string
         default: zoop/rust-release-candidate
       update_from:
-        description: Optional release tag with an older Lab installer. It must update itself to tag's version from the live zoop-lab feed.
+        description: Optional release tag with an older installer. It must update itself to tag's version from the live zoop-lab feed.
         required: false
         type: string
 
@@ -47,12 +47,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}
-        run: gh release download $env:TAG -R $env:GITHUB_REPOSITORY -p Zoop-Lab-Setup-x64.exe -D lab-installer
+        run: gh release download $env:TAG -R $env:GITHUB_REPOSITORY -p Zoop-Setup-x64.exe -D installer
       - name: Install, start hidden, reopen, quit and uninstall
         shell: pwsh
         env:
           SHA: ${{ inputs.sha256 }}
-        run: pwsh -NoProfile -File rust/qa-windows.ps1 -Installer lab-installer/Zoop-Lab-Setup-x64.exe -ExpectedSHA256 $env:SHA -DisposableVM
+        run: pwsh -NoProfile -File rust/qa-windows.ps1 -Installer installer/Zoop-Setup-x64.exe -ExpectedSHA256 $env:SHA -DisposableVM
       - name: An older build updates itself from the live feed, hidden
         if: inputs.update_from != ''
         shell: pwsh
@@ -61,5 +61,5 @@ jobs:
           TAG: ${{ inputs.tag }}
           FROM: ${{ inputs.update_from }}
         run: |
-          gh release download $env:FROM -R $env:GITHUB_REPOSITORY -p Zoop-Lab-Setup-x64.exe -D lab-older
-          pwsh -NoProfile -File rust/qa-windows-update.ps1 -Installer lab-older/Zoop-Lab-Setup-x64.exe -ExpectedVersion ($env:TAG -replace '^zoop-lab-v','') -DisposableVM
+          gh release download $env:FROM -R $env:GITHUB_REPOSITORY -p 'Zoop*Setup-x64.exe' -D older
+          pwsh -NoProfile -File rust/qa-windows-update.ps1 -Installer (Get-ChildItem older/*.exe).FullName -ExpectedVersion ($env:TAG -replace '^zoop-(lab-)?v','') -DisposableVM
