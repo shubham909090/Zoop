@@ -7,7 +7,7 @@
 | **Qwen3 8B** (thinking off) | 6 of 6 | 6 of 6 | **6 of 6** | 1 of 6 |
 | Llama 3.2 3B | 5 of 6 | 2 of 6 | 2 of 6 | 0 of 6 |
 
-The new jobs are the fair number. Sets 1 and 2 are where we found and fixed problems: on its first try at set 2, Qwen3 8B did 4 of 6. After that we made name matching stricter, and ran all 18 again on the final 0.8.0 client: the same results.
+The new jobs are the fair number. Sets 1 and 2 are where we found and fixed problems: on its first try at set 2, Qwen3 8B did 4 of 6. After that we made name matching stricter, so that Zoop asks instead of guessing, and ran all 18 again: Qwen3 8B still did 18, Llama 3.2 3B did 8.
 
 **What to pick:** a tool-calling model of about 8B or larger. It ran on a 16 GB Apple silicon Mac at 10 to 45 seconds a job with six jobs sharing the machine. Turn thinking off if you can: Qwen3 4B with thinking on wrote so much between steps that a job took minutes. With Qwen3 8B, no job needed more than about 2,000 tokens of context.
 
