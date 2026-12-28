@@ -84,6 +84,12 @@ const pages = {
   '/todo': `<title>My tasks</title><h1>My tasks</h1><ul>${['Buy stamps', 'Pay rent', 'Call mum'].map((t) => `<li><span>${t}</span> <button onclick="did('delete ${t}');this.parentNode.remove()">Delete</button></li>`).join('')}</ul>`,
   '/table': `<title>Invoices</title><h1>Invoices</h1><table><tr><th>Invoice<th>Sum<th>Do</tr>${rows}</table>`,
   '/play': `<title>Play</title><h1>Play</h1><button ondblclick="did('double')">Card</button><p><input aria-label="Search" onkeydown="if(event.key==='Enter')did('search '+this.value)"><p><a href=/slow target=_blank>More</a>`,
+  // Nothing here is a control: days, two boxes to drag, a drawing, a box that Enter sends.
+  '/bare': `<title>Bare page</title><style>.g{display:grid;grid-template-columns:repeat(7,44px);gap:4px}.g div,.b{height:36px;display:grid;place-items:center;background:#dde}.b{width:90px;height:90px;display:inline-grid;margin:8px}</style><h1>March</h1><div class=g>${Array.from({ length: 31 }, (_, i) => `<div onclick="did('day ${i + 1}')">${i + 1}</div>`).join('')}</div>
+<div><div class=b draggable=true ondragstart="event.dataTransfer.setData('text','A')">A</div><div class=b ondragover="event.preventDefault()" ondrop="event.preventDefault();did('dropped '+event.dataTransfer.getData('text')+' on B')">B</div></div>
+<canvas id=c width=420 height=150 onclick="did(event.offsetY<75?'drawing start':'drawing stop')"></canvas>
+<div contenteditable=true role=textbox aria-label=Message style="border:1px solid;min-height:40px" onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();did('sent '+this.innerText.trim().split(/\\n+/).join(' / '))}"></div>
+<script>const k=c.getContext('2d');k.font='28px sans-serif';k.fillText('Start game',20,45);k.fillText('Leave table',20,120)</script>`,
   '/theirs': `<title>Of the person</title><h1>Of the person</h1>`,
   '/slow': `<title>Report</title><h1>Report</h1><button onclick="setTimeout(()=>{document.querySelector('p').textContent='Report ready: 42 pages'},2500)">Make report</button><p>Nothing yet</p>`,
 };
@@ -186,6 +192,31 @@ await job('a button on a page behind another window', async () => {
   need(/42 pages/.test(r.text), 'the first press on a covered page was lost');
 });
 
+await job('text, drawings and drags on a page without controls', async () => {
+  await call('open_website', { url: `${site}/bare` });
+  await call('click', { control: '5' });
+  need(await has('day 5'), 'the 5th was not clicked');
+  await call('click', { control: '17' });
+  need(await has('day 17'), 'the 17th was not clicked');
+  await call('drag', { from: 'A', to: 'B' });
+  need(await has('dropped A on B'), 'A was not dropped on B');
+  await call('click', { control: 'Leave table' });
+  need(await has('drawing stop'), 'the words in the drawing were not clicked');
+  need(!done.includes('drawing start'), 'the wrong words were clicked');
+});
+
+await job('several lines into a box that Enter sends', async () => {
+  await call('open_website', { url: `${site}/bare` });
+  await call('type_text', { control: 'Message', text: 'Hello Ana\nsee you at five' });
+  await pause(500);
+  need(!done.some((d) => d.startsWith('sent')), 'it was sent before its end');
+  // More text goes on after the last word.
+  await call('type_text', { text: ' sharp' });
+  await call('press_key', { key: 'enter' });
+  need(await has('sent '), 'it was not sent');
+  need(done.includes('sent Hello Ana / see you at five sharp'), `something else was sent: ${done.at(-1)}`);
+});
+
 if (win) await job('the person keeps the front', async () => {
   works('in-front');
   let r = await call('open_app', { name: 'Calculator' });
@@ -273,6 +304,22 @@ await job('settings', async () => {
 await job('files', async () => {
   const r = await call('open_app', { name: win ? 'File Explorer' : 'Finder' });
   need(!r.failed && /Documents|Downloads|Desktop|This PC/.test(r.text), 'the file window is not readable');
+});
+
+await job('drag a file into a folder', async () => {
+  const place = join(folder, 'Zoop files'), box = join(place, 'Box');
+  mkdirSync(box, { recursive: true });
+  for (const f of ['letter.txt', 'list.txt']) writeFileSync(join(place, f), f);
+  win ? spawn('explorer', [place], { detached: true, stdio: 'ignore' }).unref() : execFileSync('open', [place]);
+  await until(() => windows().some((w) => /Zoop files/.test(w.title)), 15);
+  await pause(1500);
+  const r = await call('read_window', { window: 'Zoop files' });
+  const letter = /letter\.txt/.test(r.text) ? 'letter.txt' : 'letter';
+  need(r.text.includes(letter), 'the files are not listed');
+  await call('drag', { window: 'Zoop files', from: letter, to: 'Box' });
+  need(await until(() => existsSync(join(box, 'letter.txt'))), 'the file is not in the folder');
+  need(existsSync(join(place, 'list.txt')), 'another file was moved too');
+  await call('press_key', { window: 'Zoop files', key: win ? 'alt+f4' : 'cmd+w' });
 });
 
 await job('leave nothing behind', async () => {
