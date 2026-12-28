@@ -316,6 +316,8 @@ await job('drag a file into a folder', async () => {
   const r = await call('read_window', { window: 'Zoop files' });
   const letter = /letter\.txt/.test(r.text) ? 'letter.txt' : 'letter';
   need(r.text.includes(letter), 'the files are not listed');
+  // All of them are chosen, and only the one that is named goes.
+  await call('press_key', { window: 'Zoop files', key: win ? 'ctrl+a' : 'cmd+a' });
   await call('drag', { window: 'Zoop files', from: letter, to: 'Box' });
   need(await until(() => existsSync(join(box, 'letter.txt'))), 'the file is not in the folder');
   need(existsSync(join(place, 'list.txt')), 'another file was moved too');
