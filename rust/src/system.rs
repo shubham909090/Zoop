@@ -294,6 +294,100 @@ pub fn focused_input() -> Option<String> {
         windows::focused_input().unwrap_or_else(|_| Some("password".into()))
     }
 }
+/// Presses a control in the panel on a window, or chooses an option of a dropdown there. What it
+/// did: None when there is no such control, Err with the options when there is no such option.
+#[cfg(target_os = "macos")]
+pub fn in_sheet(
+    (pid, wid): (u32, u32),
+    c: &crate::rows::InSheet,
+    option: Option<&str>,
+) -> Option<Result<bool, String>> {
+    use std::ffi::{CStr, CString, c_char};
+    unsafe extern "C" {
+        fn zoop_in_sheet(
+            pid: u32,
+            wid: u32,
+            role: *const c_char,
+            ident: *const c_char,
+            name: *const c_char,
+            option: *const c_char,
+            buf: *mut c_char,
+            n: usize,
+        ) -> i32;
+    }
+    let [role, ident, name] =
+        [&c.role, &c.ident, &c.name].map(|s| CString::new(s.as_str()).unwrap_or_default());
+    let option = option.map(|o| CString::new(o).unwrap_or_default());
+    let mut buf = [0 as c_char; 2048];
+    let done = unsafe {
+        zoop_in_sheet(
+            pid,
+            wid,
+            role.as_ptr(),
+            ident.as_ptr(),
+            name.as_ptr(),
+            option.as_ref().map_or(std::ptr::null(), |o| o.as_ptr()),
+            buf.as_mut_ptr(),
+            buf.len(),
+        )
+    };
+    match done {
+        1 | 2 => Some(Ok(done == 1)),
+        -1 => Some(Err(unsafe { CStr::from_ptr(buf.as_ptr()) }
+            .to_string_lossy()
+            .into_owned())),
+        _ => None,
+    }
+}
+/// The text that is selected in the box with the cursor. None when it is in no such box.
+pub fn selection() -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        unsafe extern "C" {
+            fn zoop_selection(buf: *mut std::ffi::c_char, n: usize) -> i32;
+        }
+        let mut buf = [0 as std::ffi::c_char; 1024];
+        (unsafe { zoop_selection(buf.as_mut_ptr(), buf.len()) } == 1).then(|| {
+            unsafe { std::ffi::CStr::from_ptr(buf.as_ptr()) }
+                .to_string_lossy()
+                .into_owned()
+        })
+    }
+    #[cfg(windows)]
+    {
+        windows::selection().ok()
+    }
+}
+/// The ending (".txt") that stays when text is typed now: in a box for the name of a file only
+/// the name before it is selected.
+pub fn kept_ending() -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        unsafe extern "C" {
+            fn zoop_kept_ending(buf: *mut std::ffi::c_char, n: usize) -> i32;
+        }
+        let mut buf = [0 as std::ffi::c_char; 64];
+        (unsafe { zoop_kept_ending(buf.as_mut_ptr(), buf.len()) } == 1).then(|| {
+            unsafe { std::ffi::CStr::from_ptr(buf.as_ptr()) }
+                .to_string_lossy()
+                .into_owned()
+        })
+    }
+    #[cfg(windows)]
+    {
+        windows::kept_ending().ok().flatten()
+    }
+}
+/// The new name without the ending that stays anyway.
+pub fn before_ending(text: &str, ending: Option<&str>) -> String {
+    ending
+        .and_then(|e| Some((text.len().checked_sub(e.len())?, e)))
+        .filter(|(at, e)| {
+            *at > 0 && text.is_char_boundary(*at) && text[*at..].eq_ignore_ascii_case(e)
+        })
+        .map_or(text, |(at, _)| &text[..at])
+        .to_owned()
+}
 pub fn keyboard_refusal() -> String {
     #[cfg(target_os = "macos")]
     {
@@ -438,6 +532,16 @@ pub async fn project(app: &App) -> Result<Option<PathBuf>> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_new_name_does_not_get_its_ending_twice() {
+        let f = super::before_ending;
+        assert_eq!(f("Bill paid.txt", Some(".txt")), "Bill paid");
+        assert_eq!(f("Bill.TXT", Some(".txt")), "Bill");
+        assert_eq!(f("Bill.pdf", Some(".txt")), "Bill.pdf");
+        assert_eq!(f(".txt", Some(".txt")), ".txt");
+        assert_eq!(f("界", Some(".txt")), "界");
+        assert_eq!(f("Bill.txt", None), "Bill.txt");
+    }
     #[test]
     fn typing_goes_in_short_pieces() {
         let p = super::pieces("ab界😀cdefghijklmnopq");

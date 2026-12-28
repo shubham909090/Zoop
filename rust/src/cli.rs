@@ -625,7 +625,7 @@ fn worker() -> &'static str {
     });
     &WORKER
 }
-async fn local_rpc(l: &Local, m: V) -> V {
+async fn local_rpc(l: &Local, m: V, sent: std::time::Instant) -> V {
     let id = &m["id"];
     let params = &m["params"];
     let result = match string(&m["method"]) {
@@ -639,7 +639,7 @@ async fn local_rpc(l: &Local, m: V) -> V {
                 .desk
                 .lock()
                 .await
-                .call(string(&params["name"]), &params["arguments"])
+                .call_sent(sent, string(&params["name"]), &params["arguments"])
                 .await;
             let mut content = vec![json!({"type":"text","text":text})];
             if let Some(data) = picture {
@@ -1000,6 +1000,15 @@ pub async fn run(args: &[String]) -> Result<()> {
             });
             let protocol = std::sync::Arc::new(p);
             let mut pending = tokio::task::JoinSet::new();
+            // Steps on this computer go one after the other, in the order they came in.
+            let (steps, mut queue) = tokio::sync::mpsc::unbounded_channel();
+            let hands = local.clone().map(|l| {
+                tokio::spawn(async move {
+                    while let Some((m, sent)) = queue.recv().await {
+                        println!("{}", local_rpc(&l, m, sent).await);
+                    }
+                })
+            });
             loop {
                 tokio::select! {
                     Some(reply)=pending.join_next(), if !pending.is_empty()=>println!("{}",reply?),
@@ -1008,8 +1017,12 @@ pub async fn run(args: &[String]) -> Result<()> {
                         match serde_json::from_str::<V>(&line){
                             Ok(m) if !m["id"].is_null()=>{
                                 let p=protocol.clone();
-                                let l=local.clone();
-                                pending.spawn(async move{match l{Some(l)=>local_rpc(&l,m).await,None=>rpc(&p,m).await}});
+                                let sent=std::time::Instant::now();
+                                match local.clone(){
+                                    Some(_) if m["method"]=="tools/call"=>{steps.send((m,sent)).ok();}
+                                    Some(l)=>{pending.spawn(async move{local_rpc(&l,m,sent).await});}
+                                    None=>{pending.spawn(async move{rpc(&p,m).await});}
+                                }
                             }
                             Ok(_)=>{}
                             Err(_)=>println!("{}",json!({"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}})),
@@ -1019,6 +1032,10 @@ pub async fn run(args: &[String]) -> Result<()> {
             }
             while let Some(reply) = pending.join_next().await {
                 println!("{}", reply?)
+            }
+            drop(steps);
+            if let Some(hands) = hands {
+                hands.await?;
             }
             reader
                 .join()

@@ -8,7 +8,7 @@ export type Navigation =
   | { op: 'control'; ref: string; action: ControlAction; option?: string }
   | { op: 'window'; windowId: string; action: 'focus' | 'restore' | 'minimize' }
   | { op: 'window'; windowId: string; action:'quit'; expectedApp:string }
-  | { op: 'launch'; app: string }
+  | { op: 'launch'; app: string; browser?: string }
   | { op: 'surface'; surface: string }
   | { op: 'rightClick'; ref: string }
   | { op: 'scroll'; ref: string; direction: string; amount: number }
@@ -41,8 +41,9 @@ export function navigation(r: Record<string, unknown>): Navigation {
       return {op:'window', windowId:field('windowId'), action};
     }
     case 'launch': {
-      // A web address opens in the default browser. Same rule as rust/src/validation.rs.
-      if (typeof r.app === 'string' && r.app.length <= 2000 && WEB_ADDRESS.test(r.app)) return { op: 'launch', app: r.app };
+      // A web address opens in the default browser, or in the one named. Same rule as rust/src/validation.rs.
+      if (typeof r.app === 'string' && r.app.length <= 2000 && WEB_ADDRESS.test(r.app))
+        return { op: 'launch', app: r.app, ...(r.browser === undefined ? {} : { browser: field('browser') }) };
       const app = field('app').trim();
       if (!/^[\p{L}\p{N}][\p{L}\p{N} ._+&()'-]{0,95}$/u.test(app) || /\.\.|\.(exe|com|lnk|bat|cmd|ps1|app)$|^(pairkite|windowharbor)$/i.test(app))
         throw new Error('Use an installed application name without a path or arguments, or a full web address starting with https://.');

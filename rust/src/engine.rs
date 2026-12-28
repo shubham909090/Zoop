@@ -148,6 +148,15 @@ fn foreground_needed(e: &V, action: &str) -> bool {
                 ) || d["mechanisms"].as_array().is_some_and(|a| !a.is_empty()))))
 }
 
+/// Nothing was sent, because the control is outside its window or in no window of its app.
+#[cfg(target_os = "macos")]
+fn out_of_reach(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<InputRefusal>().is_some_and(|e| {
+        let m = string(&e.0["message"]);
+        e.0["disposition"]["delivery"] == "not_delivered"
+            && (m.contains("live offscreen state") || m.contains("no verified owning window"))
+    })
+}
 fn input_result(d: &V, id: &str, reference: &str) -> V {
     let methods: Vec<_> = d["steps"]
         .as_array()
@@ -259,6 +268,9 @@ struct Window {
     /// Files in a list on a Mac, by ref: only the pointer selects one without opening it.
     /// True for an icon out of view.
     files: HashMap<String, bool>,
+    /// What is in a panel on a Mac window, by ref.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    sheet: HashMap<String, rows::InSheet>,
     /// A page that is not in a Chrome kind of browser. There a value goes to the box with the
     /// cursor, whichever box it was meant for.
     webkit: bool,
@@ -521,7 +533,19 @@ impl Engine {
             "A private field (password or code) has keyboard focus. Nothing clicked. Hand control to the owner. (OWNER_INPUT_REQUIRED)"
         );
         self.check()?;
-        self.desktop(home, &["click", &item, ref_timeout], "").await
+        let done = self.desktop(home, &["click", &item, ref_timeout], "").await;
+        match &done {
+            // "Export as PDF…" opens a panel, and its app is in front already.
+            Err(e)
+                if e.downcast_ref::<InputRefusal>()
+                    .is_some_and(|e| foreground_needed(&e.0, "click")) =>
+            {
+                self.check()?;
+                self.desktop(home, &["click", &item, ref_timeout, "--headed"], "")
+                    .await
+            }
+            _ => done,
+        }
     }
     async fn desktop(&self, home: &Path, args: &[&str], input: &str) -> Result<V> {
         let mut cmd = Command::new(&self.binary);
@@ -571,6 +595,15 @@ impl Engine {
             // Windows keeps the menus and hints of an app in small windows of their own. What is in
             // them reads as a part of the app's window.
             if w["title"] == "PopupHost" && flag(["is_focused", "focused"]) != Some(true) {
+                continue;
+            }
+            // The Writing Tools button and the word suggestions of a Mac float over the text in
+            // windows of their own, named like the app. They are not where an app goes on.
+            if cfg!(target_os = "macos")
+                && w["title"] == *app
+                && w["bounds"]["height"].as_f64().is_some_and(|h| h < 100.0)
+                && flag(["is_focused", "focused"]) != Some(true)
+            {
                 continue;
             }
             let minimized = flag(["minimized", "is_minimized"]);
@@ -646,6 +679,43 @@ impl Engine {
             "Target changed during focus. No key sent."
         );
         Ok(())
+    }
+    /// A control in a panel, pressed without its place on the screen. None when it is not there.
+    #[cfg(target_os = "macos")]
+    async fn in_sheet(
+        &self,
+        w: &Window,
+        id: &str,
+        reference: &str,
+        option: Option<&str>,
+    ) -> Result<Option<V>> {
+        let (Some(c), Some(owner), Some(wid)) = (
+            w.sheet.get(reference).cloned(),
+            w.owner.as_ref(),
+            id.strip_prefix("w-").and_then(|n| n.parse::<u32>().ok()),
+        ) else {
+            return Ok(None);
+        };
+        let at = (u32::try_from(owner.0)?, wid);
+        let option = option.map(str::to_owned);
+        self.check()?;
+        let done = tokio::task::spawn_blocking(move || system::in_sheet(at, &c, option.as_deref()))
+            .await?;
+        Ok(match done {
+            None => None,
+            Some(Ok(seen)) => Some(json!({
+                "steps": [{"mechanism":"semantic_api","outcome":"succeeded","label":"panel"}],
+                "disposition": {"delivery": if seen { "delivered_verified" } else { "delivered_unverified" }},
+            })),
+            Some(Err(has)) => {
+                return Err(InputRefusal(json!({
+                    "code": "ELEMENT_NOT_FOUND",
+                    "message": format!("It has no such option. It has: {}.", clip(&json!(has))),
+                    "disposition": {"delivery": "not_delivered", "retry": "safe"},
+                }))
+                .into());
+            }
+        })
     }
     /// The dropdown of a web page is a menu of the Mac around a list in the page. Only the list
     /// can be told what to choose, and only return in the menu keeps the choice. None when this
@@ -745,15 +815,20 @@ impl Engine {
         self.check()?;
         self.desktop(home, &["click", item, "--timeout-ms=3000"], "")
             .await?;
-        key("return").await?;
+        let opened = |now: &V| {
+            now["states"]
+                .as_array()
+                .is_some_and(|a| a.iter().any(|s| s == "expanded"))
+        };
+        // Chrome's list stays open until return. With the list closed, return would send the form.
+        if owner.1 != "Safari" && opened(&look(&root).await?) {
+            key("return").await?;
+        }
         let mut seen = false;
         for _ in 0..8 {
             tokio::time::sleep(Duration::from_millis(100)).await;
             let now = look(&root).await?;
-            let open = now["states"]
-                .as_array()
-                .is_some_and(|a| a.iter().any(|s| s == "expanded"));
-            seen = !open && same(&says(&now), name);
+            seen = !opened(&now) && same(&says(&now), name);
             if seen {
                 break;
             }
@@ -763,7 +838,11 @@ impl Engine {
             "disposition": {"delivery": if seen { "delivered_verified" } else { "delivered_unverified" }},
         })))
     }
-    async fn open_address(&self, address: &str) -> Result<V> {
+    async fn open_address(&self, address: &str, within: &str) -> Result<V> {
+        ensure!(
+            within.is_empty() || browser(within),
+            "That is not a browser."
+        );
         let browsers = async || -> Result<Vec<V>> {
             Ok(self
                 .read_list()
@@ -776,13 +855,31 @@ impl Engine {
         self.check()?;
         #[cfg(windows)]
         {
+            // Windows finds the program of a browser by this name wherever it is installed.
+            let program = match within.to_lowercase().trim_end_matches(".exe") {
+                "google chrome" | "chrome" => "chrome.exe",
+                "microsoft edge" | "msedge" => "msedge.exe",
+                "firefox" => "firefox.exe",
+                "brave" | "brave browser" => "brave.exe",
+                _ => "",
+            };
             let address = address.to_owned();
-            tokio::task::spawn_blocking(move || windows::open(&address)).await??;
+            tokio::task::spawn_blocking(move || {
+                if !program.is_empty() && windows::open(program, &address).is_ok() {
+                    return Ok(());
+                }
+                windows::open(&address, "")
+            })
+            .await??;
         }
         #[cfg(unix)]
         {
             let mut c = Command::new("/usr/bin/open");
-            c.arg("-g").arg(address).env_clear().envs(environment());
+            c.arg("-g");
+            if !within.is_empty() {
+                c.args(["-a", within]);
+            }
+            c.arg(address).env_clear().envs(environment());
             let v = self.process(c, "", true).await?;
             ensure!(v["exitCode"] == 0, "The page did not open.");
         }
@@ -822,7 +919,7 @@ impl Engine {
         if op == "launch" {
             let app = string(&r["app"]);
             if crate::validation::web_address(app) {
-                return Box::pin(self.open_address(app)).await;
+                return Box::pin(self.open_address(app, string(&r["browser"]))).await;
             }
             ensure!(
                 Regex::new(r"^[\pL\pN][\pL\pN ._+&()'-]{0,95}$")?.is_match(app)
@@ -1350,6 +1447,14 @@ impl Engine {
                     } else {
                         Default::default()
                     };
+                    #[cfg(target_os = "macos")]
+                    {
+                        w.sheet = if browser(&owner.1) || rows::has_page(&d["tree"]) {
+                            Default::default()
+                        } else {
+                            rows::in_sheets(&d["tree"])
+                        };
+                    }
                     w.twins.clear();
                     let mut scopes = self.scopes.lock().unwrap();
                     ensure!(
@@ -1750,9 +1855,11 @@ impl Engine {
                             && system::focused_input()
                                 .is_some_and(|l| !l.lines().any(private_search))
                     };
-                    let (typed, why) =
-                        tokio::task::spawn_blocking(move || system::type_text(pid, &t, ready, go))
-                            .await?;
+                    let (typed, why) = tokio::task::spawn_blocking(move || {
+                        let t = system::before_ending(&t, system::kept_ending().as_deref());
+                        system::type_text(pid, &t, ready, go)
+                    })
+                    .await?;
                     if let Some(why) = why {
                         ensure!(typed > 0, "Nothing typed: {why}. Inspect the field.");
                         // Some text went in: not done, not safely retryable.
@@ -1822,6 +1929,12 @@ impl Engine {
                         done = Box::pin(self.choose(&home, &selector, reference, wanted, &owner))
                             .await?;
                     }
+                    #[cfg(target_os = "macos")]
+                    if r["action"] == "select" && done.is_none() {
+                        done = self
+                            .in_sheet(&w, &id, reference, Some(string(&r["option"])))
+                            .await?;
+                    }
                     match done {
                         Some(done) => Ok(done),
                         None => Box::pin(pointer(args)).await,
@@ -1878,6 +1991,16 @@ impl Engine {
                     ref_timeout,
                 ]))
                 .await;
+                #[cfg(target_os = "macos")]
+                let done = match done {
+                    Err(e) if op == "click" && r["double"] != true && out_of_reach(&e) => {
+                        match self.in_sheet(&w, &id, reference, None).await? {
+                            Some(done) => Ok(done),
+                            None => Err(e),
+                        }
+                    }
+                    done => done,
+                };
                 #[cfg(windows)]
                 let done = if op == "click" && r["double"] != true {
                     in_its_row(
@@ -1906,6 +2029,12 @@ impl Engine {
                         bail!("The cursor did not go to that text box. Nothing was typed.");
                     }
                     self.check()?;
+                }
+                #[cfg(target_os = "macos")]
+                if w.sheet.get(reference).is_some_and(|c| c.role == "combobox")
+                    && let Some(d) = self.in_sheet(&w, &id, reference, Some(text)).await?
+                {
+                    return Ok(input_result(&d, &id, reference));
                 }
                 let args = ["set-value", reference, "--stdin", ref_timeout];
                 let done = self.desktop(&home, &args, text).await;
@@ -1968,6 +2097,20 @@ impl Engine {
         let mut out = input_result(&d, &id, reference);
         if op == "control" {
             out["action"] = r["action"].clone();
+        }
+        // What shift and the arrows selected, or "select all", cannot be seen in any list.
+        let key = string(&r["key"]);
+        if op == "press"
+            && (matches!(key, "cmd+a" | "ctrl+a")
+                || key.contains("shift+")
+                    && key.rsplit('+').next().is_some_and(|k| {
+                        matches!(k, "left" | "right" | "up" | "down" | "home" | "end")
+                    }))
+        {
+            tokio::time::sleep(Duration::from_millis(80)).await;
+            if let Some(text) = tokio::task::spawn_blocking(system::selection).await? {
+                out["selected"] = json!(text);
+            }
         }
         Ok(out)
     }

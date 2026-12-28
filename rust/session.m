@@ -181,6 +181,110 @@ static BOOL zoop_in_panel(void) {
     return NO;
 }
 
+static NSArray *zoop_children(AXUIElementRef e) {
+    id kids = zoop_attr(e,kAXChildrenAttribute);
+    return [kids isKindOfClass:NSArray.class] ? kids : @[];
+}
+static NSString *zoop_words(AXUIElementRef e, CFStringRef what) {
+    id s = zoop_attr(e,what);
+    return [s isKindOfClass:NSString.class] ? [s stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] : @"";
+}
+// Every control inside with this role and, when it has one, this identifier; else this label.
+static void zoop_controls(AXUIElementRef e, NSArray *roles, NSString *ident, NSString *name, int depth, int *left, NSMutableArray *found) {
+    if (depth > 30 || --*left < 0) return;
+    if ([roles containsObject:zoop_words(e,kAXRoleAttribute)] && [zoop_words(e,kAXIdentifierAttribute) isEqual:ident]) {
+        id title = ident.length ? nil : zoop_attr(e,kAXTitleUIElementAttribute);
+        NSString *label = title ? zoop_words((__bridge AXUIElementRef)title,kAXValueAttribute) : @"";
+        if (ident.length || [name isEqual:zoop_words(e,kAXTitleAttribute)] || [name isEqual:zoop_words(e,kAXDescriptionAttribute)] || [name isEqual:label])
+            [found addObject:(__bridge id)e];
+    }
+    for (id kid in zoop_children(e)) zoop_controls((__bridge AXUIElementRef)kid,roles,ident,name,depth+1,left,found);
+}
+// Press one control in the panel that hangs on a window, or choose an option of a dropdown there.
+// A Save panel is drawn by another process and a Print panel is taller than its window: both are
+// out of reach by position, and neither is pressed unless exactly one control fits.
+// A dropdown that also takes text shows a value written to it, and its app takes it only once
+// it is confirmed, as with return in the box. That one can be in the window itself.
+// 1 done, 2 chosen but not seen, 0 no such control, -1 no such option (they are in the buffer).
+int zoop_in_sheet(unsigned int pid, unsigned int wid, const char *role, const char *ident, const char *name, const char *option, char *buffer, size_t capacity) {
+    @autoreleasepool {
+        buffer[0] = 0;
+        NSDictionary *kinds = @{@"button":@[@"AXButton"],@"menubutton":@[@"AXMenuButton"],@"combobox":@[@"AXPopUpButton",@"AXComboBox"],@"checkbox":@[@"AXCheckBox"],
+            @"radiobutton":@[@"AXRadioButton"],@"disclosure":@[@"AXDisclosureTriangle"]};
+        NSArray *roles = kinds[@(role)];
+        if (!AXIsProcessTrusted() || !roles || (!*ident && !*name)) return 0;
+        AXUIElementRef app = AXUIElementCreateApplication((pid_t)pid);
+        AXUIElementSetMessagingTimeout(app, 1);
+        id root = zoop_window(app, wid), sheet = nil;
+        CFRelease(app);
+        // A panel can have a question of its own on top.
+        for (id at = root; at; ) {
+            id next = nil;
+            for (id kid in zoop_children((__bridge AXUIElementRef)at))
+                if ([zoop_words((__bridge AXUIElementRef)kid,kAXRoleAttribute) isEqual:@"AXSheet"]) next = kid;
+            at = next;
+            if (next) sheet = next;
+        }
+        BOOL inWindow = !sheet;
+        if (inWindow) sheet = root;
+        if (!sheet) return 0;
+        int left = 4000;
+        NSMutableArray *found = [NSMutableArray array];
+        zoop_controls((__bridge AXUIElementRef)sheet,roles,@(ident),@(name),0,&left,found);
+        if (found.count!=1 || left<0) return 0;
+        AXUIElementRef e = (__bridge AXUIElementRef)found[0];
+        id enabled = zoop_attr(e,kAXEnabledAttribute);
+        if (enabled && ![enabled boolValue]) return 0;
+        BOOL box = [zoop_words(e,kAXRoleAttribute) isEqual:@"AXComboBox"];
+        if (inWindow && !box) return 0;
+        if (box && option) {
+            AXUIElementSetMessagingTimeout(e, 1);
+            NSString *text = @(option);
+            if (AXUIElementSetAttributeValue(e,kAXValueAttribute,(__bridge CFTypeRef)text)!=kAXErrorSuccess ||
+                AXUIElementPerformAction(e,kAXConfirmAction)!=kAXErrorSuccess) return 0;
+            usleep(150000);
+            return [zoop_words(e,kAXValueAttribute) isEqual:text] ? 1 : 2;
+        }
+        // An open menu keeps its app busy, so no answer to this says nothing.
+        AXUIElementSetMessagingTimeout(e, 0.6);
+        AXError sent = AXUIElementPerformAction(e,kAXPressAction);
+        if (!option) return sent==kAXErrorSuccess || sent==kAXErrorCannotComplete;
+        NSString *wanted = [@(option) stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        id menu = nil;
+        NSMutableArray *names = [NSMutableArray array];
+        NSArray *items = @[];
+        for (int i = 0; i < 20 && !items.count; i++) {
+            usleep(75000);
+            for (id kid in zoop_children(e))
+                if ([zoop_words((__bridge AXUIElementRef)kid,kAXRoleAttribute) isEqual:@"AXMenu"]) menu = kid;
+            if (menu) items = zoop_children((__bridge AXUIElementRef)menu);
+        }
+        id exact = nil, near = nil;
+        int same = 0;
+        for (id item in items) {
+            NSString *title = zoop_words((__bridge AXUIElementRef)item,kAXTitleAttribute);
+            if (!title.length) continue;
+            [names addObject:title];
+            if (!exact && [title isEqual:wanted]) exact = item;
+            if ([title caseInsensitiveCompare:wanted]==NSOrderedSame) { near = item; same++; }
+        }
+        id pick = exact ?: same==1 ? near : nil;
+        if (!pick) {
+            if (menu) AXUIElementPerformAction((__bridge AXUIElementRef)menu,kAXCancelAction);
+            snprintf(buffer, capacity, "%s", [names componentsJoinedByString:@", "].UTF8String ?: "");
+            return names.count ? -1 : 0;
+        }
+        NSString *title = zoop_words((__bridge AXUIElementRef)pick,kAXTitleAttribute);
+        AXUIElementSetMessagingTimeout((__bridge AXUIElementRef)pick, 1);
+        AXUIElementPerformAction((__bridge AXUIElementRef)pick,kAXPressAction);
+        for (int i = 0; i < 12; i++) {
+            usleep(100000);
+            if ([zoop_words(e,kAXValueAttribute) isEqual:title]) return 1;
+        }
+        return 2;
+    }
+}
+
 // Post one short piece of text (at most 20 UTF-16 units) to the keyboard focus
 // of one process as a Unicode keyboard event: no key codes, so any layout and
 // any character. The caller checks focus before every piece. 0 on failure.
@@ -305,6 +409,49 @@ int zoop_focus_same(const void *mark) {
     }
 }
 void zoop_focus_release(const void *mark) { if (mark) CFRelease((CFTypeRef)mark); }
+
+// A box for the name of a file opens with the name selected and its ending (".txt") not. What is
+// typed goes before that ending. 1 when it is like that now, with the ending in the buffer.
+int zoop_kept_ending(char *buffer, size_t capacity) {
+    @autoreleasepool {
+        if (!AXIsProcessTrusted()) return 0;
+        AXUIElementRef sys = AXUIElementCreateSystemWide();
+        AXUIElementSetMessagingTimeout(sys, 0.4);
+        id focused = zoop_attr(sys,kAXFocusedUIElementAttribute);
+        CFRelease(sys);
+        if (!focused || CFGetTypeID((__bridge CFTypeRef)focused)!=AXUIElementGetTypeID()) return 0;
+        NSString *value = zoop_attr((__bridge AXUIElementRef)focused,kAXValueAttribute);
+        id range = zoop_attr((__bridge AXUIElementRef)focused,kAXSelectedTextRangeAttribute);
+        CFRange on = {0,0};
+        if (![value isKindOfClass:NSString.class] || !range || CFGetTypeID((__bridge CFTypeRef)range)!=AXValueGetTypeID() ||
+            !AXValueGetValue((__bridge AXValueRef)range,kAXValueCFRangeType,&on)) return 0;
+        if (on.location!=0 || on.length<1 || (NSUInteger)on.length>=value.length) return 0;
+        NSString *rest = [value substringFromIndex:on.length];
+        if (![rest hasPrefix:@"."] || rest.length<2 || rest.length>12 ||
+            [rest rangeOfCharacterFromSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].location!=NSNotFound) return 0;
+        snprintf(buffer, capacity, "%s", rest.UTF8String ?: "");
+        return 1;
+    }
+}
+
+// The text selected in the box with the cursor, so that whoever selected it by keys can check.
+int zoop_selection(char *buffer, size_t capacity) {
+    @autoreleasepool {
+        if (!AXIsProcessTrusted()) return 0;
+        AXUIElementRef sys = AXUIElementCreateSystemWide();
+        AXUIElementSetMessagingTimeout(sys, 0.4);
+        id focused = zoop_attr(sys,kAXFocusedUIElementAttribute);
+        CFRelease(sys);
+        if (!focused || CFGetTypeID((__bridge CFTypeRef)focused)!=AXUIElementGetTypeID()) return 0;
+        AXUIElementRef e = (__bridge AXUIElementRef)focused;
+        if ([zoop_attr(e,kAXSubroleAttribute) isEqual:(__bridge id)kAXSecureTextFieldSubrole]) return 0;
+        NSString *text = zoop_attr(e,kAXSelectedTextAttribute);
+        if (![text isKindOfClass:NSString.class]) return 0;
+        if (text.length > 200) text = [[text substringToIndex:200] stringByAppendingString:@"…"];
+        snprintf(buffer, capacity, "%s", text.UTF8String ?: "");
+        return 1;
+    }
+}
 
 // The labels of the focused text input, never its value (possibly empty); NULL
 // when focus is not in a text input. A password field reports "password".

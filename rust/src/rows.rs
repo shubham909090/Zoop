@@ -46,6 +46,44 @@ pub fn files(tree: &V) -> HashMap<String, bool> {
     out
 }
 
+/// How to find a control in a panel again, without its place on the screen.
+#[derive(Clone, Default)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub struct InSheet {
+    pub role: String,
+    pub ident: String,
+    pub name: String,
+}
+/// The controls in the panels that hang on a window, by ref, and every dropdown that also takes text.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn in_sheets(tree: &V) -> HashMap<String, InSheet> {
+    fn look(n: &V, inside: bool, out: &mut HashMap<String, InSheet>) {
+        let inside = inside || n["role"] == "sheet";
+        let takes_text = n["role"] == "combobox"
+            && n["available_actions"]
+                .as_array()
+                .is_some_and(|a| a.iter().any(|x| x == "SetValue"));
+        if (inside || takes_text)
+            && let Some(r) = n["ref_id"].as_str()
+        {
+            let say = |v: &V| string(v).trim().to_owned();
+            let name = [&n["name"], &n["description"]].map(say);
+            let c = InSheet {
+                role: say(&n["role"]),
+                ident: say(&n["native_id"]["value"]),
+                name: name.into_iter().find(|s| !s.is_empty()).unwrap_or_default(),
+            };
+            out.insert(r.into(), c);
+        }
+        for c in n["children"].as_array().into_iter().flatten() {
+            look(c, inside, out);
+        }
+    }
+    let mut out = HashMap::new();
+    look(tree, false, &mut out);
+    out
+}
+
 struct Node<'a> {
     node: &'a V,
     parent: usize,

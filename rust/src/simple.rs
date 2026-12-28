@@ -24,11 +24,15 @@ const MAC: bool = cfg!(target_os = "macos");
 const CHANGED: &str = "The window changed, so nothing was done.";
 const SAME: &str = " Nothing in the window changed.";
 const NAMING: &str = " In Finder, return changes the name of the selected item: type_text the new name (without a control) and press return, or press escape. To open an item, click it with button double.";
+const NEW_FOLDER: &str = " Finder waits for the name of the new folder: type_text it (without a control) with enter true.";
+const RENAMED: &str = "(being renamed)";
 /// The way to any folder in a Mac's Save and Open panels.
 const FOLDER: &str =
     "For another folder or file: press cmd+shift+g, type its full path, press return.\n";
 /// A web page's box for a number. It takes keys, and a direct write empties it.
 const NUMBER: &str = "numberfield";
+const NEWS: &str =
+    "Only what is new is listed. The rest is as you saw it (read_window shows all of it):";
 const CALM: &str = " The window looks the same, which is normal for many commands.";
 const UNSEEN: &str = "That was not in the list you saw, so nothing was done yet. If you want";
 const END: &str = " Nothing new came up: this is the end, or the list already has everything.";
@@ -64,7 +68,7 @@ pub fn tools(vision: bool) -> Vec<V> {
             "open_website",
             "Open a web page in the browser and show it.",
             schema(
-                json!({"url":text("Web address, e.g. https://example.com")}),
+                json!({"url":text("Web address, e.g. https://example.com"),"browser":text("Only if the user named one, e.g. Safari")}),
                 &["url"],
             ),
         ),
@@ -271,6 +275,10 @@ pub struct Simple {
     backend: Backend,
     agent: String,
     window: Option<String>,
+    /// The part of a window shown last: its window, the word looked for and the page.
+    looked: (String, String, usize),
+    /// When a step failed last.
+    failed: Option<std::time::Instant>,
     /// The app of the window used last.
     app: String,
     controls: Vec<Control>,
@@ -282,6 +290,8 @@ pub struct Simple {
     typing: Typing,
     /// The window as read last, to say when an action changed nothing.
     seen: (String, u64),
+    /// The first page of a window as the model was told it last.
+    full: (String, String),
     /// The last call, and how often it came in a row without any effect.
     tries: (String, u32),
     /// The window with the cursor in a text box, because it was clicked or typed into.
@@ -423,6 +433,20 @@ fn tidy_rows(all: &mut [V]) -> std::collections::HashSet<usize> {
             all[i]["role"] = json!("treeitem");
             all[i]["inside"] = json!(0);
             skip.extend(inside);
+            // What stands over that list is the name of the box.
+            let over = (0..i).find(|j| {
+                all[*j]["role"] == "row"
+                    && all[*j]["inside"].as_u64() > Some(0)
+                    && all[*j]["name"] == all[*j + 1]["name"]
+            });
+            let nameless = |c: &V| is_field(string(&c["role"])) && string(&c["name"]).is_empty();
+            if let Some(over) = over
+                && !skip.contains(&over)
+                && let Some(on) = all[..over].iter().position(nameless)
+            {
+                all[on]["name"] = all[over]["name"].take();
+                skip.extend(over..=over + all[over]["inside"].as_u64().unwrap_or(0) as usize);
+            }
         }
     }
     for i in 0..all.len() {
@@ -506,7 +530,10 @@ fn tidy_rows(all: &mut [V]) -> std::collections::HashSet<usize> {
                 skip.insert(i);
             }
             // Finder shows the box for a new name in a window of its own.
-            None => all[i]["description"] = json!("(being renamed)"),
+            None => {
+                all[i]["name"] = V::Null;
+                all[i]["description"] = json!(RENAMED);
+            }
         }
     }
     skip
@@ -733,6 +760,9 @@ impl Simple {
             backend,
             agent,
             window: None,
+            looked: Default::default(),
+            full: Default::default(),
+            failed: None,
             app: String::new(),
             controls: vec![],
             next: 1,
@@ -746,6 +776,29 @@ impl Simple {
         }
     }
     /// One tool call. The text is the whole answer; the flag says it failed.
+    /// Several steps can be sent at once. One that came in before a failure was known counted on
+    /// the step that failed: Enter after a click that did not happen renames another file.
+    pub async fn call_sent(
+        &mut self,
+        sent: std::time::Instant,
+        name: &str,
+        args: &V,
+    ) -> (String, Option<String>, bool) {
+        let looks = matches!(name, "read_window" | "list_windows" | "wait_for" | "look");
+        // Some agents send them one by one, the next right after the answer to the one before. No
+        // model reads that answer and decides in a quarter of a second.
+        let soon = Duration::from_millis(250);
+        if !looks && self.failed.is_some_and(|at| sent < at + soon) {
+            self.failed = Some(std::time::Instant::now());
+            let text = "Not done: the step before this one failed, and this one was sent together with it. See why, then go on one step at a time.";
+            return (text.to_owned(), None, true);
+        }
+        let done = self.call(name, args).await;
+        if done.2 {
+            self.failed = Some(std::time::Instant::now());
+        }
+        done
+    }
     pub async fn call(&mut self, name: &str, args: &V) -> (String, Option<String>, bool) {
         let (mut text, picture, failed) = self.answer(name, args).await;
         // Small models can repeat a step that does nothing for ever.
@@ -788,10 +841,22 @@ impl Simple {
     }
     async fn engine(&self, mut request: V) -> Result<V> {
         request["agent"] = json!(self.agent);
-        let v = (self.backend)(
-            json!({"kind":"device","action":"run","command":{"kind":"engine","request":request}}),
-        )
-        .await?;
+        let ask =
+            json!({"kind":"device","action":"run","command":{"kind":"engine","request":request}});
+        // Another agent keeps a window for 20 seconds after its last step, also when that was the
+        // chat before this one. Nothing was sent then, so wait instead of asking the model to.
+        for _ in 0..11 {
+            match self.once(&ask).await {
+                Err(e) if e.to_string().contains("RESOURCE_BUSY") => {
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                }
+                done => return done,
+            }
+        }
+        self.once(&ask).await
+    }
+    async fn once(&self, ask: &V) -> Result<V> {
+        let v = (self.backend)(ask.clone()).await?;
         ensure!(v["ok"] != false, "{v}");
         Ok(v)
     }
@@ -836,6 +901,7 @@ impl Simple {
         self.cursor = None;
         self.typing = Typing::default();
         self.seen = Default::default();
+        self.full = Default::default();
     }
     /// The window in front, for a first look without a name.
     async fn front(&mut self) -> Result<String> {
@@ -903,6 +969,73 @@ impl Simple {
         }
     }
     async fn read(&mut self, id: &str, find: &str, page: usize) -> Result<String> {
+        // What was shown on another page, or around a search, was seen as well.
+        let told = self.told(id);
+        let out = self.look(id, find, page).await?;
+        if page > 1 || !find.is_empty() {
+            self.tell(id, &told);
+        }
+        Ok(out)
+    }
+    /// The controls of a window the model has seen, by names that settle them.
+    fn told(&self, id: &str) -> std::collections::HashSet<String> {
+        self.controls
+            .iter()
+            .filter(|c| c.window == id && c.shown && c.number.is_none())
+            .map(|c| format!("{} {}", kind_of(&c.role), c.called()))
+            .collect()
+    }
+    fn tell(&mut self, id: &str, told: &std::collections::HashSet<String>) {
+        for c in &mut self.controls {
+            c.shown |= c.window == id
+                && c.number.is_none()
+                && told.contains(&format!("{} {}", kind_of(&c.role), c.called()));
+        }
+    }
+    /// What a step changed in a long window. All of it again after every step is slow to read,
+    /// and more than a small model can hold.
+    fn news(&self, old: &(String, String), id: &str, now: &str) -> Option<String> {
+        if old.0 != id || now.len() < 1200 {
+            return None;
+        }
+        let (head, rest) = now.split_once('\n')?;
+        let mut had: HashMap<&str, usize> = HashMap::new();
+        for l in old.1.lines().skip(1) {
+            *had.entry(l).or_default() += 1;
+        }
+        let mut take = |l: &str| {
+            let left = had.get_mut(l).filter(|n| **n > 0);
+            left.map(|n| *n -= 1).is_some()
+        };
+        let fresh: Vec<&str> = rest.lines().filter(|l| !take(l)).collect();
+        // Still there with another state or number, or only on the next page now.
+        let stays = |l: &str| {
+            l.contains(" #")
+                || self.controls.iter().any(|c| {
+                    let own = format!("{} \"{}\"", kind_of(&c.role), c.label);
+                    c.window == id && !c.label.is_empty() && l.starts_with(&own)
+                })
+        };
+        let left = old.1.lines().skip(1).filter(|l| take(l) && !stays(l));
+        let gone: Vec<&str> = left.collect();
+        let size = |all: &[&str]| all.iter().map(|l| l.len()).sum::<usize>();
+        if (size(&fresh) + size(&gone)) * 2 > now.len() {
+            return None;
+        }
+        let mut out = head.to_owned();
+        if fresh.is_empty() && gone.is_empty() {
+            out += "\nAll of it is as you saw it.";
+            return Some(out);
+        }
+        if !fresh.is_empty() {
+            out += &format!("\n{NEWS}\n{}", fresh.join("\n"));
+        }
+        if !gone.is_empty() {
+            out += &format!("\nNot there any more: {}", gone.join("; "));
+        }
+        Some(out)
+    }
+    async fn look(&mut self, id: &str, find: &str, page: usize) -> Result<String> {
         let whole = self
             .engine(json!({"op":"snapshot","windowId":id,"nested":true}))
             .await;
@@ -963,6 +1096,7 @@ impl Simple {
         let out = self.show(v, id, find, page);
         self.typing = Typing::default();
         self.seen = Default::default();
+        self.full = Default::default();
         out
     }
     fn show(&mut self, v: &V, id: &str, find: &str, page: usize) -> String {
@@ -972,6 +1106,7 @@ impl Simple {
             let _ = std::fs::write(format!("{to}/{id}.json"), v.to_string());
         }
         self.window = Some(id.to_owned());
+        self.looked = (id.to_owned(), find.to_owned(), page);
         // The engine drops this window's old refs on every read.
         self.controls.retain(|c| c.window != id);
         self.app = string(&v["app"]).to_owned();
@@ -1053,6 +1188,27 @@ impl Simple {
                     skip.insert(i);
                 }
             }
+        }
+        // The page of a text editor has no name. A number would be another one after every look.
+        let in_scroll = |i: usize| {
+            (0..i).any(|o| {
+                let inside = all[o]["inside"].as_u64().unwrap_or(0) as usize;
+                all[o]["role"] == "scrollarea" && i - o <= inside
+            })
+        };
+        let nameless: Vec<usize> = (0..all.len())
+            .filter(|i| {
+                let c = &all[*i];
+                !skip.contains(i)
+                    && c["ref"].is_string()
+                    && (c["role"] == "textarea" || c["role"] == "textfield" && in_scroll(*i))
+                    && ["name", "description"]
+                        .iter()
+                        .all(|k| string(&c[*k]).trim().is_empty())
+            })
+            .collect();
+        if let [one] = nameless.as_slice() {
+            all[*one]["name"] = json!("text");
         }
         // Finder's columns: every folder on the way here is one, most of them scrolled away.
         for i in 0..all.len() {
@@ -1168,6 +1324,7 @@ impl Simple {
             };
             typing.fields += usize::from(!(0..i).any(part));
         }
+        typing.focused |= all.iter().any(|c| c["description"] == RENAMED);
         let mut said = String::new();
         let mut blank: Vec<Control> = vec![];
         // The last text box or dropdown and its line, the last control, and the last text.
@@ -1191,6 +1348,9 @@ impl Simple {
                 "AXAscendingSortDirection" => "sorted, first to last".to_owned(),
                 "AXDescendingSortDirection" => "sorted, last to first".to_owned(),
                 "AXUnknownSortDirection" => String::new(),
+                // Lines stay lines: shown as spaces, they look like one line that needs fixing.
+                v if is_field(role) => short(&v.trim().replace(['\n', '\r'], "\u{23ce}"), 300)
+                    .replace("\u{23ce}", "\\n"),
                 v => short(v, 300),
             };
             let reference = c["ref"].as_str();
@@ -1583,7 +1743,11 @@ impl Simple {
             out += &format!("The browser's own buttons work by name too: {own}.\n");
         }
         let out = format!("{head}{cells}{part}\n{out}");
-        out.trim_end().to_owned()
+        let out = out.trim_end().to_owned();
+        if find.is_empty() && page == 1 {
+            self.full = (id.to_owned(), out.clone());
+        }
+        out
     }
     /// After an action: follow a window it opened, notice one it closed, show the result.
     async fn after(&mut self, done: &str, settle: u64) -> Result<String> {
@@ -1624,6 +1788,7 @@ impl Simple {
             };
             self.remember(&wins);
             let before = std::mem::take(&mut self.seen);
+            let (full, told) = (std::mem::take(&mut self.full), self.told(&next));
             let now = match self.read(&next, "", 1).await {
                 Ok(now) => now,
                 // Finder's box for a new name is a window too, with nothing to read in it.
@@ -1634,6 +1799,11 @@ impl Simple {
                 }
                 Err(e) => return Err(e),
             };
+            let news = self.news(&full, &next, &now);
+            if news.is_some() {
+                self.tell(&next, &told);
+            }
+            let now = news.unwrap_or(now);
             let same = if before == self.seen && note.is_empty() {
                 SAME
             } else {
@@ -1667,87 +1837,93 @@ impl Simple {
             let now = self.read(&window, &find, 1).await?;
             bail!("{} {called}, use it as shown here:\n{now}", UNSEEN);
         }
-        let mut now = self.read(&window, "", 1).await?;
-        if found.is_empty() {
-            // Only what the model has seen is used: it may be another thing with this name.
-            let mut here = !self.named(&window, &name, kind).is_empty();
-            // A row that is not on screen: find it, and show what is there.
-            if !here
-                && !self.typing.whole
-                && let Some((_, row)) = name.rsplit_once(" in row ")
-            {
-                now = self.read(&window, row.trim_matches('"'), 1).await?;
-                here = !self.named(&window, &name, kind).is_empty();
-            }
-            // A window too long to read whole still answers a search.
-            if !here
-                && !self.typing.whole
-                && let Ok(v) = self
-                    .engine(json!({"op":"snapshot","windowId":window,"query":name}))
-                    .await
-            {
-                let part = self.show_part(&v, &window, "", 1);
-                here = !self.named(&window, &name, kind).is_empty();
-                now = if here {
-                    part
-                } else {
-                    self.read(&window, "", 1).await?
-                };
-            }
-            if here {
-                bail!(
-                    "{UNSEEN} {}, use it as shown here:\n{now}",
-                    short(&name, 80)
-                );
-            }
-            if kind == Kind::Field && self.typing.fields == 0 && !self.typing.page {
-                bail!("{NO_TEXT_BOX} {}\n{now}", self.openers(&window));
-            }
-            // Best those that have every word of it, with their row; else a similar name.
-            let low = loose(&name);
-            let near = |all: bool| -> Vec<String> {
-                self.controls
-                    .iter()
-                    .filter(|c| c.window == window && !c.name.is_empty())
-                    .filter(|c| {
-                        let own = loose(&c.name);
-                        let full = format!("{} {own} {}", kind_of(&c.role), loose(&c.row));
-                        if all {
-                            low.split(' ').all(|w| full.contains(w))
-                        } else {
-                            own.contains(&low) || low.contains(&own)
-                        }
-                    })
-                    .take(5)
-                    .map(Control::called)
-                    .collect()
-            };
-            let mut near = [near(true), near(false)];
-            let near = std::mem::take(&mut near[usize::from(near[0].is_empty())]);
-            if MAC && near.is_empty() {
-                let hint = self.menu_hint(&window, &name).await;
-                // Reading the menu bar replaced what was read of the window.
-                now = self.read(&window, "", 1).await?;
-                if let Ok(Some(hint)) = hint {
-                    bail!("{hint}\n{now}")
-                }
-            }
-            let near = if near.is_empty() {
-                "Use a name from this list:".to_owned()
-            } else {
-                format!("Did you mean {}?", near.join(" or "))
-            };
+        if found.len() > 1 {
+            // The part that was looked at stays in view, and what is in it is said first.
+            let (_, find, page) = Some(self.looked.clone())
+                .filter(|l| l.0 == window)
+                .unwrap_or_default();
+            let now = self.read(&window, &find, page.max(1)).await?;
+            let mut again = self.named(&window, &name, kind);
+            again.sort_by_key(|c| !c.shown);
+            let which: Vec<String> = again.iter().take(8).map(Control::called).collect();
             bail!(
-                "There is nothing named {} here now, so nothing was done. {near}\n{now}",
-                short(&name, 80)
+                "{} controls are named \"{name}\", so nothing was done. Say which one: {}\n{now}",
+                found.len(),
+                which.join(" or ")
             )
         }
-        let again = self.named(&window, &name, kind);
-        let which: Vec<String> = again.iter().take(8).map(Control::called).collect();
+        let mut now = self.read(&window, "", 1).await?;
+        // Only what the model has seen is used: it may be another thing with this name.
+        let mut here = !self.named(&window, &name, kind).is_empty();
+        // A row that is not on screen: find it, and show what is there.
+        if !here
+            && !self.typing.whole
+            && let Some((_, row)) = name.rsplit_once(" in row ")
+        {
+            now = self.read(&window, row.trim_matches('"'), 1).await?;
+            here = !self.named(&window, &name, kind).is_empty();
+        }
+        // A window too long to read whole still answers a search.
+        if !here
+            && !self.typing.whole
+            && let Ok(v) = self
+                .engine(json!({"op":"snapshot","windowId":window,"query":name}))
+                .await
+        {
+            let part = self.show_part(&v, &window, "", 1);
+            here = !self.named(&window, &name, kind).is_empty();
+            now = if here {
+                part
+            } else {
+                self.read(&window, "", 1).await?
+            };
+        }
+        if here {
+            bail!(
+                "{UNSEEN} {}, use it as shown here:\n{now}",
+                short(&name, 80)
+            );
+        }
+        if kind == Kind::Field && self.typing.fields == 0 && !self.typing.page {
+            bail!("{NO_TEXT_BOX} {}\n{now}", self.openers(&window));
+        }
+        // Best those that have every word of it, with their row; else a similar name.
+        let low = loose(&name);
+        let near = |all: bool| -> Vec<String> {
+            self.controls
+                .iter()
+                .filter(|c| c.window == window && !c.name.is_empty())
+                .filter(|c| {
+                    let own = loose(&c.name);
+                    let full = format!("{} {own} {}", kind_of(&c.role), loose(&c.row));
+                    if all {
+                        low.split(' ').all(|w| full.contains(w))
+                    } else {
+                        own.contains(&low) || low.contains(&own)
+                    }
+                })
+                .take(5)
+                .map(Control::called)
+                .collect()
+        };
+        let mut near = [near(true), near(false)];
+        let near = std::mem::take(&mut near[usize::from(near[0].is_empty())]);
+        if MAC && near.is_empty() {
+            let hint = self.menu_hint(&window, &name).await;
+            // Reading the menu bar replaced what was read of the window.
+            now = self.read(&window, "", 1).await?;
+            if let Ok(Some(hint)) = hint {
+                bail!("{hint}\n{now}")
+            }
+        }
+        let near = if near.is_empty() {
+            "Use a name from this list:".to_owned()
+        } else {
+            format!("Did you mean {}?", near.join(" or "))
+        };
         bail!(
-            "{} controls are named \"{name}\", so nothing was done. Say which one: {}\n{now}",
-            found.len(),
-            which.join(" or ")
+            "There is nothing named {} here now, so nothing was done. {near}\n{now}",
+            short(&name, 80)
         )
     }
     /// Where to start when there is nothing to type into yet.
@@ -1841,8 +2017,11 @@ impl Simple {
                     .await?
             }
             "open_website" => {
-                self.open_website(&arg(args, &["url", "address", "website", "name"]))
-                    .await?
+                self.open_website(
+                    &arg(args, &["url", "address", "website", "name"]),
+                    &arg(args, &["browser", "app"]),
+                )
+                .await?
             }
             "read_window" => {
                 let mut wanted = window_of(args);
@@ -1911,6 +2090,19 @@ impl Simple {
                     if MAC { "cmd+s" } else { "ctrl+s" }
                 );
                 let typing = self.cursor.as_ref() == Some(&id) || self.typing.focused;
+                ensure!(
+                    !(MAC && key == "cmd+x" && app == "finder") || typing,
+                    "Finder cannot cut files, so nothing was pressed. To move the selected ones: press cmd+c, open the other folder, and press cmd+alt+v there."
+                );
+                // On a Mac these keys alone go to the ends of the document, and the line is meant.
+                let asked = key.clone();
+                let key = match key.as_str() {
+                    "home" if MAC && typing && !terminal => "cmd+left".to_owned(),
+                    "end" if MAC && typing && !terminal => "cmd+right".to_owned(),
+                    "shift+home" if MAC && typing && !terminal => "cmd+shift+left".to_owned(),
+                    "shift+end" if MAC && typing && !terminal => "cmd+shift+right".to_owned(),
+                    _ => key,
+                };
                 let mut press = json!({"op":"press","windowId":id,"key":key});
                 if matches!(key.as_str(), "return" | "tab")
                     && let Some(at) = self.box_again(&id)
@@ -1918,20 +2110,52 @@ impl Simple {
                     press["into"] = json!(at);
                 }
                 self.boxed = None;
-                self.engine(press).await?;
+                let pressed = self.engine(press).await?;
                 // Finder names a file with return, where one may expect it to open.
                 let panel = self.typing.panel && self.typing.window == id;
                 let naming = MAC && key == "return" && app == "finder" && !typing && !panel;
+                let folder = MAC && key == "cmd+shift+n" && app == "finder";
+                // Select all, copy, paste and the like leave the cursor where it is.
+                let stays = key.rsplit('+').next().is_some_and(|k| {
+                    matches!(
+                        k,
+                        "a" | "c"
+                            | "v"
+                            | "x"
+                            | "z"
+                            | "left"
+                            | "right"
+                            | "up"
+                            | "down"
+                            | "home"
+                            | "end"
+                            | "backspace"
+                            | "delete"
+                    )
+                });
                 // Where the cursor went after this, only the window itself can say.
-                if key == "tab" || naming || key == "f2" {
+                if key == "tab" || naming || folder || key == "f2" {
                     self.cursor = Some(id);
-                } else if key == "escape" || key.contains('+') {
+                } else if key == "escape" || key.contains('+') && !stays {
                     self.cursor = None;
                 }
                 let wait = if key == "return" { 1200 } else { 450 };
                 let mut done = format!("Pressed {key}.");
+                if asked != key {
+                    done = format!("Pressed {key}: to the start or end of the line on a Mac.");
+                }
+                match pressed["selected"].as_str() {
+                    Some("") => done += " No text is selected.",
+                    Some(t) => {
+                        let t = t.replace("\r\n", "\n").replace(['\n', '\r'], "\\n");
+                        done += &format!(" Selected now: \"{t}\".");
+                    }
+                    None => {}
+                }
                 if naming {
                     done += NAMING;
+                } else if folder {
+                    done += NEW_FOLDER;
                 }
                 let shown = self.after(&done, wait).await?;
                 if naming {
@@ -2042,7 +2266,7 @@ impl Simple {
     async fn open_app(&mut self, name: &str) -> Result<String> {
         ensure!(!name.is_empty(), "Give the app name, e.g. Notes.");
         if validation::web_address(name) {
-            return self.open_website(name).await;
+            return self.open_website(name, "").await;
         }
         let wins = self.windows().await?;
         self.remember(&wins);
@@ -2102,7 +2326,7 @@ impl Simple {
         let app = v["app"].as_str().unwrap_or(&app).to_owned();
         self.opened(&app, &v).await
     }
-    async fn open_website(&mut self, url: &str) -> Result<String> {
+    async fn open_website(&mut self, url: &str, browser: &str) -> Result<String> {
         let url = url.trim();
         let url = if url.contains("://") {
             url.to_owned()
@@ -2113,12 +2337,29 @@ impl Simple {
             validation::web_address(&url),
             "Give a plain web address, like https://example.com."
         );
+        // The browser that was named, else the one in use, else the default one.
+        let named = match browser.to_lowercase().as_str() {
+            "" => String::new(),
+            "edge" => "Microsoft Edge".to_owned(),
+            _ => installed(browser).unwrap_or_default(),
+        };
+        let used = self.window.as_ref().map_or("", |_| self.app.as_str());
+        let within = [named.as_str(), used]
+            .into_iter()
+            .find(|b| validation::browser(b))
+            .map(str::to_owned);
         let before = self.windows().await?;
         self.remember(&before);
         self.leave();
-        let v = self.engine(json!({"op":"launch","app":url})).await?;
+        let mut launch = json!({"op":"launch","app":url});
+        if let Some(b) = &within {
+            launch["browser"] = json!(b);
+        }
+        let v = self.engine(launch).await?;
+        let of_it = |w: &V| within.as_ref().is_none_or(|b| validation::is_app(w, b));
         let host = host_of(&url);
         let mut maybe: Vec<V> = v["windows"].as_array().cloned().unwrap_or_default();
+        maybe.retain(of_it);
         // Another window may change its title at the same moment. The address decides: this very
         // one. Sites send you on, so after a moment the same site will do too, but only when the
         // browser has no other window. Otherwise it is for the model to say.
@@ -2186,10 +2427,11 @@ impl Simple {
             }
             maybe = self.windows().await?;
             maybe.retain(|w| {
-                changed(w)
-                    || (unchanged || round > 0)
-                        && w["accessible"] != false
-                        && validation::browser(string(&w["app"]))
+                of_it(w)
+                    && (changed(w)
+                        || (unchanged || round > 0)
+                            && w["accessible"] != false
+                            && validation::browser(string(&w["app"])))
             });
         }
         let wins = self.windows().await?;
@@ -2254,13 +2496,24 @@ impl Simple {
         self.after(&format!("Opened {what}."), 900).await
     }
     /// With one text box in the whole window, and nothing in it yet, there is nothing to ask.
-    async fn only_box(&mut self, args: &V) -> Result<Option<Control>> {
+    async fn only_box(&mut self, args: &V, lines: bool) -> Result<Option<Control>> {
         let window = self.target(&window_of(args)).await?;
         if self.typing.window != window {
             self.read(&window, "", 1).await?;
         }
         let t = &self.typing;
         let ready = self.cursor.as_ref() == Some(&window) || t.focused;
+        // Several lines are not typed by keys, where a return could send what is there so far. The
+        // empty box with the cursor takes them whole.
+        if lines && ready {
+            let at = |c: &&Control| {
+                c.window == window
+                    && is_field(&c.role)
+                    && c.state.starts_with(" (empty)")
+                    && c.state.contains(" focused")
+            };
+            return Ok(self.controls.iter().find(at).cloned());
+        }
         if ready || t.page || !(t.whole || t.panel) || t.fields != 1 {
             return Ok(None);
         }
@@ -2344,7 +2597,7 @@ impl Simple {
         let enter = flag(args, "enter") || flag(args, "submit");
         let mut done = "Typed the text.".to_owned();
         let into = if wanted(args).is_empty() {
-            self.only_box(args).await?
+            self.only_box(args, text.contains('\n')).await?
         } else {
             Some(self.control(args, Kind::Field).await?)
         };
@@ -3443,6 +3696,95 @@ mod tests {
         let (text, _, failed) = s.call("type_text", &call).await;
         assert!(failed && text.contains("is a button: use click"), "{text}");
         assert!(log.lock().unwrap().is_empty());
+    }
+    /// Forty rooms and a name to fill in: more than fits on a page.
+    fn long_view(name: &str) -> V {
+        let mut all =
+            vec![json!({"role":"textfield","name":"Full name","value":name,"ref":"@a:1"})];
+        for i in 0..90 {
+            all.push(json!({"role":"button","name":format!("Room {i} with a view of the lake"),"ref":format!("@b:{i}")}));
+        }
+        json!(all)
+    }
+    #[tokio::test]
+    async fn after_a_step_a_long_window_says_only_what_is_new() {
+        let (mut s, view, ..) = scene(long_view(""));
+        let all = s.call("read_window", &json!({"window":"w-1"})).await.0;
+        assert!(
+            all.contains("page 1 of 2") && all.contains("Room 9 with"),
+            "{all}"
+        );
+        *view.lock().unwrap() = long_view("Rosa").as_array().unwrap().clone();
+        let step = s
+            .call(
+                "click",
+                &json!({"control":"Room 9 with a view of the lake"}),
+            )
+            .await
+            .0;
+        assert!(step.contains("text box \"Full name\" = \"Rosa\""), "{step}");
+        assert!(step.contains(NEWS) && !step.contains("Room 8 "), "{step}");
+        assert!(!step.contains("Not there any more"), "{step}");
+        // What went away is said, and a look shows all again.
+        view.lock().unwrap().remove(3);
+        let step = s
+            .call(
+                "click",
+                &json!({"control":"Room 9 with a view of the lake"}),
+            )
+            .await
+            .0;
+        assert!(
+            step.contains("Not there any more: button \"Room 2 "),
+            "{step}"
+        );
+        let all = s.call("read_window", &json!({})).await.0;
+        assert!(all.contains("Room 8 "), "{all}");
+    }
+    #[tokio::test]
+    async fn every_page_that_was_read_stays_known() {
+        let (mut s, _, _, log) = scene(long_view(""));
+        s.call("read_window", &json!({"window":"w-1"})).await;
+        s.call("read_window", &json!({"page":2})).await;
+        let step = s
+            .call(
+                "click",
+                &json!({"control":"Room 1 with a view of the lake"}),
+            )
+            .await;
+        assert!(!step.2, "{}", step.0);
+        assert_eq!(log.lock().unwrap().last().unwrap()["op"], "click");
+        // So does the second page after a step that changed little.
+        let step = s
+            .call(
+                "click",
+                &json!({"control":"Room 88 with a view of the lake"}),
+            )
+            .await;
+        assert!(!step.2, "{}", step.0);
+    }
+    #[tokio::test]
+    async fn what_was_sent_with_a_failed_step_is_not_done() {
+        let (mut s, _, _, log) = scene(json!([{"role":"button","name":"Go","ref":"@a:1"}]));
+        s.call("read_window", &json!({"window":"w-1"})).await;
+        let sent = std::time::Instant::now();
+        let first = s.call_sent(sent, "click", &json!({"control":"Stop"})).await;
+        assert!(first.2, "{}", first.0);
+        let before = log.lock().unwrap().len();
+        let next = s
+            .call_sent(sent, "press_key", &json!({"key":"enter"}))
+            .await;
+        assert!(next.2 && next.0.starts_with("Not done"), "{}", next.0);
+        assert_eq!(log.lock().unwrap().len(), before);
+        // A step sent after seeing the failure runs.
+        let later = s
+            .call_sent(
+                sent + Duration::from_secs(9),
+                "click",
+                &json!({"control":"Go"}),
+            )
+            .await;
+        assert!(!later.2, "{}", later.0);
     }
     #[tokio::test]
     async fn repeating_a_useless_step_is_called_out() {

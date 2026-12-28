@@ -100,23 +100,24 @@ pub fn launch(name: &str) -> Result<String> {
         .iter()
         .find(|(name, _)| *name == found)
         .context("No such app")?;
-    open(&format!(r"shell:AppsFolder\{id}"))?;
+    open(&format!(r"shell:AppsFolder\{id}"), "")?;
     Ok(found)
 }
 /// Opens an app, a folder or a web address the way a double click does. What it starts lives on
-/// its own: never in a job that ends with ours.
-pub fn open(target: &str) -> Result<()> {
+/// its own: never in a job that ends with ours. An argument goes to the program that is opened.
+pub fn open(target: &str, argument: &str) -> Result<()> {
     use ::windows::{
         Win32::UI::{Shell::*, WindowsAndMessaging::SW_SHOWNORMAL},
         core::{HSTRING, PCWSTR, w},
     };
     let _com = Apartment::new()?;
-    let target = HSTRING::from(target);
+    let (target, argument) = (HSTRING::from(target), HSTRING::from(argument));
     let mut what = SHELLEXECUTEINFOW {
         cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
         fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
         lpVerb: w!("open"),
         lpFile: PCWSTR(target.as_ptr()),
+        lpParameters: PCWSTR(argument.as_ptr()),
         nShow: SW_SHOWNORMAL.0,
         ..Default::default()
     };
@@ -277,6 +278,59 @@ pub fn focused_input() -> Result<Option<String>> {
             focused.CurrentAutomationId().unwrap_or_default()
         )))
     }
+}
+
+/// The box with the cursor: its text and what is selected in it. Never of a private one.
+fn focused_text() -> Result<(Option<String>, String)> {
+    use ::windows::Win32::System::Com::{
+        CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
+    };
+    use ::windows::Win32::UI::Accessibility::{
+        CUIAutomation, IUIAutomation, IUIAutomationTextPattern, IUIAutomationValuePattern,
+        UIA_TextPatternId, UIA_ValuePatternId,
+    };
+    unsafe {
+        CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
+        let _com = Apartment;
+        let ui: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
+        let focused = ui.GetFocusedElement()?;
+        ensure!(!focused.CurrentIsPassword()?.as_bool(), "A private field");
+        let value = focused
+            .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+            .and_then(|v| v.CurrentValue())
+            .map(|v| v.to_string())
+            .ok();
+        let on = focused
+            .GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)?
+            .GetSelection()?
+            .GetElement(0)?
+            .GetText(1024)?
+            .to_string();
+        Ok((value, on))
+    }
+}
+/// The text that is selected in the box with the cursor.
+pub fn selection() -> Result<String> {
+    let (_, on) = focused_text()?;
+    Ok(if on.chars().count() > 200 {
+        on.chars().take(200).collect::<String>() + "…"
+    } else {
+        on
+    })
+}
+/// The ending of a file's name in the focused box, when all before it is selected.
+pub fn kept_ending() -> Result<Option<String>> {
+    let (value, on) = focused_text()?;
+    Ok(value
+        .unwrap_or_default()
+        .strip_prefix(&on)
+        .filter(|rest| {
+            !on.is_empty()
+                && rest.starts_with('.')
+                && (2..=12).contains(&rest.len())
+                && !rest.contains(char::is_whitespace)
+        })
+        .map(str::to_owned))
 }
 
 /// What to do with one of several equal controls.

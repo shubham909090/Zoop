@@ -292,7 +292,7 @@ impl History {
                 .arg(path)
                 .spawn()?;
             #[cfg(windows)]
-            windows::open(&path.to_string_lossy())?;
+            windows::open(&path.to_string_lossy(), "")?;
             return Ok(V::Null);
         }
         if matches!(ch, "history:list" | "history:library") {
