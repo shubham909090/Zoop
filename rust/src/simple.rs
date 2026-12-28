@@ -1698,6 +1698,7 @@ impl Simple {
         // Another window may change its title at the same moment. The address decides: this very
         // one. Sites send you on, so after a moment the same site will do too, but only when the
         // browser has no other window. Otherwise it is for the model to say.
+        let opened = tokio::time::Instant::now();
         for round in 0..6 {
             let (mut there, mut near) = (vec![], vec![]);
             for w in &maybe {
@@ -1734,7 +1735,9 @@ impl Simple {
             if let [one] = there.as_slice() {
                 self.expect(one).await?;
                 // This window is the one, whatever else the browser opens now.
-                return self.after_in(&format!("Opened {url}."), 900, "").await;
+                // A long page took its time to be read. It had that time to load, too.
+                let settle = 900u64.saturating_sub(opened.elapsed().as_millis() as u64);
+                return self.after_in(&format!("Opened {url}."), settle, "").await;
             }
             tokio::time::sleep(Duration::from_millis(700)).await;
             maybe = self.windows().await?;

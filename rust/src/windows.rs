@@ -279,6 +279,148 @@ pub fn focused_input() -> Result<Option<String>> {
     }
 }
 
+/// What to do with one of several equal controls.
+#[derive(Clone, Debug)]
+pub enum Act {
+    Click,
+    Write(String),
+    Set(bool),
+}
+/// The buttons of a web table are all named "Open", in rows without a name. The desktop engine
+/// refuses those. Here the button is found again by what its row says, and nothing is done unless
+/// exactly that row is still there. An error means that nothing was done; false that the app gave
+/// no answer to it.
+pub fn act_on_twin(wid: usize, twin: &crate::rows::Twin, act: &Act) -> Result<bool> {
+    use ::windows::Win32::{
+        Foundation::HWND,
+        System::{
+            Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx},
+            Variant::VARIANT,
+        },
+        UI::Accessibility::*,
+    };
+    use ::windows::core::BSTR;
+    let kinds: &[UIA_CONTROLTYPE_ID] = match twin.role.as_str() {
+        "button" | "menubutton" | "switch" => &[
+            UIA_ButtonControlTypeId,
+            UIA_SplitButtonControlTypeId,
+            UIA_MenuItemControlTypeId,
+        ],
+        "link" => &[UIA_HyperlinkControlTypeId],
+        "checkbox" => &[UIA_CheckBoxControlTypeId],
+        "radiobutton" => &[UIA_RadioButtonControlTypeId],
+        "textfield" => &[UIA_EditControlTypeId],
+        role => bail!("No way to find one {role} among several"),
+    };
+    let squash = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    unsafe {
+        CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
+        let _com = Apartment;
+        let ui: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
+        let root = ui.ElementFromHandle(HWND(wid as *mut _))?;
+        let is = |property, value: VARIANT| ui.CreatePropertyCondition(property, &value);
+        let mut kind = is(UIA_ControlTypePropertyId, VARIANT::from(kinds[0].0))?;
+        for k in &kinds[1..] {
+            let other = is(UIA_ControlTypePropertyId, VARIANT::from(k.0))?;
+            kind = ui.CreateOrCondition(&kind, &other)?;
+        }
+        let name = is(UIA_NamePropertyId, VARIANT::from(BSTR::from(&twin.name)))?;
+        let same = ui.CreateAndCondition(&kind, &name)?;
+        let words = ui.CreateCacheRequest()?;
+        words.AddProperty(UIA_NamePropertyId)?;
+        words.AddProperty(UIA_ValueValuePropertyId)?;
+        let (all, walker) = (ui.CreateTrueCondition()?, ui.ControlViewWalker()?);
+        // The smallest part of the window around it with all these words, and without its twins.
+        let in_row = |one: &IUIAutomationElement| -> Result<bool> {
+            let mut part = one.clone();
+            for _ in 0..12 {
+                part = walker.GetParentElement(&part)?;
+                if part.FindAll(TreeScope_Subtree, &same)?.Length()? != 1 {
+                    return Ok(false);
+                }
+                let inside = part.FindAllBuildCache(TreeScope_Subtree, &all, &words)?;
+                let n = inside.Length()?;
+                if n > 400 {
+                    return Ok(false);
+                }
+                let mut said = vec![];
+                for i in 0..n {
+                    let e = inside.GetElement(i)?;
+                    said.push(squash(&e.CachedName().unwrap_or_default().to_string()));
+                    let value = e.GetCachedPropertyValue(UIA_ValueValuePropertyId);
+                    if let Some(v) = value.ok().and_then(|v| BSTR::try_from(&v).ok()) {
+                        said.push(squash(&v.to_string()));
+                    }
+                }
+                if twin.row.iter().all(|t| said.contains(t)) {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        };
+        let twins = root.FindAll(TreeScope_Descendants, &same)?;
+        // Where it was, then ever further away from there.
+        let (n, at) = (twins.Length()?, twin.place as i32);
+        let mut order: Vec<i32> = (0..n).collect();
+        order.sort_by_key(|i| (i - at).abs());
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(4);
+        let mut found = None;
+        for i in order {
+            anyhow::ensure!(
+                std::time::Instant::now() < until,
+                "The row was not found in time"
+            );
+            let one = twins.GetElement(i)?;
+            if in_row(&one).unwrap_or(false) {
+                found = Some(one);
+                break;
+            }
+        }
+        let one = found.context("Its row is not there any more. Inspect again.")?;
+        anyhow::ensure!(one.CurrentIsEnabled()?.as_bool(), "It is disabled");
+        if let Ok(p) =
+            one.GetCurrentPatternAs::<IUIAutomationScrollItemPattern>(UIA_ScrollItemPatternId)
+        {
+            let _ = p.ScrollIntoView();
+        }
+        let sent = match act {
+            Act::Click => {
+                let old = one
+                    .GetCurrentPatternAs::<IUIAutomationLegacyIAccessiblePattern>(
+                        UIA_LegacyIAccessiblePatternId,
+                    )
+                    .ok()
+                    .filter(|p| p.CurrentDefaultAction().is_ok_and(|a| !a.is_empty()));
+                match old {
+                    Some(p) => p.DoDefaultAction(),
+                    None => one
+                        .GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)?
+                        .Invoke(),
+                }
+            }
+            Act::Write(text) => {
+                anyhow::ensure!(
+                    !one.CurrentIsPassword()?.as_bool(),
+                    "Owner input required. (OWNER_INPUT_REQUIRED)"
+                );
+                let p = one.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)?;
+                anyhow::ensure!(!p.CurrentIsReadOnly()?.as_bool(), "It takes no text");
+                p.SetValue(&BSTR::from(text.as_str()))
+            }
+            Act::Set(on) => {
+                let p =
+                    one.GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId)?;
+                if (p.CurrentToggleState()? == ToggleState_On) != *on {
+                    p.Toggle()
+                } else {
+                    Ok(())
+                }
+            }
+        };
+        Ok(sent.is_ok())
+    }
+}
+
 pub fn keyboard_target(pid: u32, wid: usize) -> Result<bool> {
     use ::windows::Win32::{
         System::Com::{

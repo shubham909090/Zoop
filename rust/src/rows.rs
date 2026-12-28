@@ -72,8 +72,21 @@ fn sums_up(all: &[Node], at: usize) -> bool {
     parts > 1 && tight(at) == Some(inside)
 }
 
-/// `hidden` is true for private parts: neither they nor anything inside them is used.
-pub fn label(tree: &V, controls: &mut [V], hidden: &dyn Fn(&V) -> bool) {
+/// One of several equal controls, to be found again by what its row says.
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub struct Twin {
+    pub role: String,
+    pub name: String,
+    /// How many of its twins come before it.
+    pub place: usize,
+    /// All of these are said in its row, and in no other twin's row.
+    pub row: Vec<String>,
+}
+/// The twins by ref. `hidden` is true for private parts: neither they nor anything inside them
+/// is used.
+pub fn label(tree: &V, controls: &mut [V], hidden: &dyn Fn(&V) -> bool) -> HashMap<String, Twin> {
+    let mut found = HashMap::new();
     let mut twins: HashMap<(String, String), Vec<usize>> = HashMap::new();
     for (i, c) in controls.iter().enumerate() {
         let role = role(c);
@@ -82,42 +95,69 @@ pub fn label(tree: &V, controls: &mut [V], hidden: &dyn Fn(&V) -> bool) {
             twins.entry((role, name)).or_default().push(i);
         }
     }
-    twins.retain(|_, v| v.len() > 1);
-    if twins.is_empty() {
-        return;
-    }
     let mut all = vec![];
     walk(tree, 0, &mut all, hidden);
+    // Every twin in the window counts, also those a search or a limit left out.
+    let mut members: HashMap<(String, String), Vec<usize>> = HashMap::new();
+    for (i, n) in all.iter().enumerate() {
+        if n.node["ref_id"].is_string() {
+            let name = string(&n.node["name"]).trim().to_lowercase();
+            members.entry((role(n.node), name)).or_default().push(i);
+        }
+    }
     let place: HashMap<&str, usize> = all
         .iter()
         .enumerate()
         .filter_map(|(i, n)| Some((n.node["ref_id"].as_str()?, i)))
         .collect();
-    for ((_, name), group) in twins {
-        // Every twin in the window counts, also those a search or a limit left out.
-        let role = role(&controls[group[0]]);
-        let members: Vec<usize> = (0..all.len())
-            .filter(|i| {
-                let n = all[*i].node;
-                n["ref_id"].is_string()
-                    && self::role(n) == role
-                    && string(&n["name"]).trim().to_lowercase() == name
-            })
-            .collect();
-        let labels = by_part(&all, &members, &name);
+    for (kind, group) in twins {
+        let Some(members) = members.get(&kind).filter(|m| m.len() > 1) else {
+            continue;
+        };
+        let rows = by_part(&all, members, &kind.1);
+        // How many rows say this. What only one says settles it.
+        let mut said: HashMap<&str, usize> = HashMap::new();
+        for t in rows.iter().flatten() {
+            *said.entry(t).or_default() += 1;
+        }
+        let own = |k: usize| {
+            rows[k].iter().any(|t| said[t.as_str()] == 1)
+                || !rows[k].is_empty()
+                    && (0..rows.len())
+                        .all(|o| o == k || rows[k].iter().any(|t| !rows[o].contains(t)))
+        };
         for i in group {
-            let at = controls[i]["ref"].as_str().and_then(|r| place.get(r));
-            if let Some(text) = at.and_then(|at| labels.get(at)) {
+            let Some(reference) = controls[i]["ref"].as_str().map(str::to_owned) else {
+                continue;
+            };
+            let at = place.get(reference.as_str());
+            let Some(k) = at.and_then(|at| members.iter().position(|m| m == at)) else {
+                continue;
+            };
+            let text = rows[k].join(" · ");
+            if text.chars().count() > LONGEST {
+                let start: String = text.chars().take(LONGEST).collect();
+                controls[i]["row"] = json!(start + "…");
+            } else if !text.is_empty() {
                 controls[i]["row"] = json!(text);
+            }
+            if own(k) {
+                let twin = Twin {
+                    role: kind.0.clone(),
+                    name: string(&all[members[k]].node["name"]).to_owned(),
+                    place: k,
+                    row: rows[k].clone(),
+                };
+                found.insert(reference, twin);
             }
         }
     }
+    found
 }
-type Labels = HashMap<usize, String>;
 
 /// Each twin sits in a part of the window of its own: a table row, a card, a list item. The
 /// smallest one with text in it is the row, and nothing outside it is ever said.
-fn by_part(all: &[Node], members: &[usize], name: &str) -> Labels {
+fn by_part(all: &[Node], members: &[usize], name: &str) -> Vec<Vec<String>> {
     let row = |k: usize| -> Vec<(bool, String)> {
         let m = members[k];
         let before = k.checked_sub(1).map(|k| members[k]);
@@ -148,23 +188,16 @@ fn by_part(all: &[Node], members: &[usize], name: &str) -> Labels {
     let rows: Vec<Vec<(bool, String)>> = (0..members.len()).map(row).collect();
     // Buttons that every one has next to it, like Edit and Done, tell nothing.
     let every = |t: &(bool, String)| t.0 && rows.iter().all(|r| r.contains(t));
-    let mut labels = Labels::new();
-    for (m, row) in members.iter().zip(&rows) {
-        let mut list: Vec<&str> = vec![];
+    let own = |row: &Vec<(bool, String)>| {
+        let mut list: Vec<String> = vec![];
         for t in row.iter().filter(|t| !every(t)) {
-            if !list.contains(&t.1.as_str()) {
-                list.push(&t.1);
+            if !list.contains(&t.1) {
+                list.push(t.1.clone());
             }
         }
-        let text = list.join(" · ");
-        if text.chars().count() > LONGEST {
-            let start: String = text.chars().take(LONGEST).collect();
-            labels.insert(*m, start + "…");
-        } else if !text.is_empty() {
-            labels.insert(*m, text);
-        }
-    }
-    labels
+        list
+    };
+    rows.iter().map(own).collect()
 }
 
 #[cfg(test)]
@@ -229,6 +262,41 @@ mod tests {
         };
         let tree = within("window", vec![row("Buy stamps", 1), row("Pay rent", 2)]);
         assert_eq!(rows(&tree), ["Buy stamps", "Pay rent"]);
+    }
+    #[test]
+    fn a_twin_is_known_by_what_only_its_row_says() {
+        let cell = |s: &str| within("cell", vec![t(s)]);
+        let row = |texts: &[&str], id| {
+            let mut cells: Vec<V> = texts.iter().map(|s| cell(s)).collect();
+            cells.push(within("cell", vec![b("Open", id)]));
+            within("row", cells)
+        };
+        let known = |rows: Vec<V>| {
+            let mut out = vec![];
+            for i in 1..=rows.len() {
+                let id = format!("@s:e{i}");
+                out.push(json!({"role":"button","name":"Open","ref":id}));
+            }
+            let found = label(&within("table", rows), &mut out, &|_| false);
+            let row = |i| {
+                found
+                    .get(&format!("@s:e{i}"))
+                    .map(|t: &Twin| t.row.join("|"))
+            };
+            (1..=out.len()).map(row).collect::<Vec<_>>()
+        };
+        let some = |s: &str| Some(s.to_owned());
+        // The same sum in two rows does no harm.
+        let rows = vec![row(&["1186", "5.00"], 1), row(&["1187", "5.00"], 2)];
+        assert_eq!(known(rows), [some("1186|5.00"), some("1187|5.00")]);
+        // All that Bob's row says is in the other one too, so it could be taken for it.
+        let rows = vec![row(&["Bob"], 1), row(&["Bob", "Smith"], 2)];
+        assert_eq!(known(rows), [None, some("Bob|Smith")]);
+        // Two equal rows cannot be told apart.
+        assert_eq!(
+            known(vec![row(&["Bob"], 1), row(&["Bob"], 2)]),
+            [None, None]
+        );
     }
     #[test]
     fn a_label_never_names_a_neighbour() {
