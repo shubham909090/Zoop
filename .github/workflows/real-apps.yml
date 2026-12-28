@@ -28,7 +28,7 @@ jobs:
       matrix:
         os: [windows-2025, windows-11-arm]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -84,6 +84,26 @@ jobs:
           [System.Drawing.Graphics]::FromImage($i).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
           $i.Save("$pwd\screen.png")
           Get-Process zoop -ErrorAction SilentlyContinue | Format-Table Id, @{n='MB';e={[int]($_.WorkingSet64/1MB)}}, @{n='PrivateMB';e={[int]($_.PrivateMemorySize64/1MB)}}, CPU
+      - name: What Zoop costs after nobody used it for ten minutes
+        if: always()
+        shell: powershell
+        run: |
+          function Cost($when) {
+            $all = Get-CimInstance Win32_Process
+            $ids = @($all | Where-Object Name -eq 'zoop.exe' | ForEach-Object ProcessId)
+            do { $n = $ids.Count; $ids = @($ids + ($all | Where-Object { $ids -contains $_.ParentProcessId } | ForEach-Object ProcessId) | Select-Object -Unique) } while ($ids.Count -gt $n)
+            $p = Get-Process -Id $ids -ErrorAction SilentlyContinue
+            "COST ${when}: $($p.Count) processes, $([int](($p | Measure-Object PrivateMemorySize64 -Sum).Sum/1MB)) MB private, CPU $([math]::Round(($p | Measure-Object CPU -Sum).Sum,1)) s"
+          }
+          Cost 'at work'
+          Start-Sleep 640
+          Cost 'at rest'
+          Start-Sleep 60
+          Cost 'a minute later'
+          $zoop = "$env:LOCALAPPDATA\Programs\Zoop\cli\zoop.exe"
+          $t = Measure-Command { & $zoop local windows | Select-Object -First 3 | Out-Host }
+          "COST first step after the rest: $([int]$t.TotalMilliseconds) ms"
+          Cost 'awake again'
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
