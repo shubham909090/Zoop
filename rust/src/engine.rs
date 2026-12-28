@@ -137,11 +137,13 @@ async fn document(pid: u64, id: &str) -> Option<(String, bool)> {
         .await
         .ok()?
 }
-/// Something else is where it should be, and nothing was sent.
+/// Something else is where it should be, or it is further up or down the page. Nothing was sent.
 fn elsewhere(e: &anyhow::Error) -> bool {
     not_begun(e)
-        && e.downcast_ref::<InputRefusal>()
-            .is_some_and(|e| string(&e.0["message"]).contains("occluded by"))
+        && e.downcast_ref::<InputRefusal>().is_some_and(|e| {
+            let why = string(&e.0["message"]);
+            why.contains("occluded by") || why.contains("offscreen state")
+        })
 }
 /// The app refused every way to press a control, and nothing happened.
 fn untaken(e: &V) -> bool {
@@ -374,6 +376,8 @@ struct Window {
     /// A page that is not in a Chrome kind of browser. There a value goes to the box with the
     /// cursor, whichever box it was meant for.
     webkit: bool,
+    /// Its app shows a page: a browser, or one made from it.
+    page: bool,
     /// The title it had when text was typed into it, until something else is done to it.
     typed: Option<String>,
     /// The title it had when it was too long to be read in one go.
@@ -427,13 +431,15 @@ impl Engine {
     /// The words that can be seen in a window. The system's own reader finds them in its picture, in
     /// a process that ends with it. Nothing is kept.
     async fn words(&self, id: &str, pid: u64) -> Result<V> {
-        ensure!(
-            {
-                let guard = self.fallback.lock().unwrap();
-                !guard.full && !guard.blocked.contains(id)
-            },
-            "Owner input required. No picture was read."
-        );
+        let public = || {
+            let guard = self.fallback.lock().unwrap();
+            ensure!(
+                !guard.full && !guard.blocked.contains(id),
+                "Owner input required. No picture was read."
+            );
+            Ok(())
+        };
+        public()?;
         let reader = || -> Result<Command> {
             let mut cmd = if cfg!(windows) {
                 Command::new(std::env::current_exe()?)
@@ -478,9 +484,13 @@ impl Engine {
         let _one = ONE.lock().await;
         let mut cmd = reader()?;
         cmd.args(["--words", &id[2..], &pid.to_string()]);
-        self.process(cmd, "", false)
+        let seen = self
+            .process(cmd, "", false)
             .await
-            .context("The picture of this window could not be read.")
+            .context("The picture of this window could not be read.")?;
+        // The list of the window can have said so only just now.
+        public()?;
+        Ok(seen)
     }
     /// What only shows in the picture of a window: its words, and clicks and drags on them.
     async fn picture(&self, r: &V) -> Result<V> {
@@ -523,7 +533,7 @@ impl Engine {
         only_page(&mut seen, &owner.1, owner.0, &id).await;
         let spot = |at: &V| -> Result<(i64, i64)> {
             let n = |v: &V| v.as_i64().unwrap_or(0);
-            let now = crate::words::again(&seen, string(&at["text"]), n(&at["x"]), n(&at["y"]))
+            let now = crate::words::again(&seen, string(&at["text"]), string(&at["row"]), n(&at["x"]), n(&at["y"]))
                 .context("These words are not at their place any more, so nothing was clicked. Read the window again.")?;
             let (x, y) = now.beside(string(&at["place"]));
             Ok((n(&seen["x"]) + x, n(&seen["y"]) + y))
@@ -1890,7 +1900,7 @@ impl Engine {
             let behind = win["focused"] != true;
             let chromium = system::chromium(&owner.1);
             let canvas = crate::validation::canvas(&owner.1);
-            if (browser(&owner.1) || canvas)
+            if (browser(&owner.1) || w.page || canvas)
                 && let (Ok(pid), Some(wid)) = (
                     u32::try_from(owner.0),
                     id.strip_prefix("w-").and_then(|n| n.parse::<usize>().ok()),
@@ -2083,6 +2093,7 @@ impl Engine {
                     );
                 }
                 if !observe {
+                    w.page = browser(&owner.1) || rows::has_document(&d["tree"]);
                     w.webkit = cfg!(target_os = "macos")
                         && !system::chromium(&owner.1)
                         && (browser(&owner.1) || rows::has_page(&d["tree"]));
@@ -2298,7 +2309,7 @@ impl Engine {
                 match done {
                     Ok(data) => return Ok(data),
                     // Further up or down the page than what is on screen, something else is there.
-                    Err(error) if browser(&owner.1) && elsewhere(&error) => {
+                    Err(error) if w.page && elsewhere(&error) => {
                         if !Box::pin(self.bring_into_view(&home, reference, false)).await {
                             return Err(error);
                         }
@@ -2348,7 +2359,7 @@ impl Engine {
             Box::pin(self.borrow(&now, &id)).await?;
             args.push("--headed");
             let mut done = self.desktop(&home, &args, "").await;
-            if browser(&owner.1)
+            if w.page
                 && done.as_ref().is_err_and(elsewhere)
                 && Box::pin(self.bring_into_view(&home, reference, true)).await
             {
@@ -2626,6 +2637,11 @@ impl Engine {
                             }
                     };
                     let cells = r["as"] == "cells";
+                    let over = r["over"] == true;
+                    let how = match cells {
+                        true => system::Block::Cells,
+                        false => system::Block::Lines { over },
+                    };
                     let block: Option<Vec<Vec<String>>> = rows.map(|all| {
                         let own = |row: Vec<&str>| row.into_iter().map(str::to_owned).collect();
                         all.into_iter().map(own).collect()
@@ -2641,7 +2657,7 @@ impl Engine {
                                 .map(|r| r.iter().map(String::as_str).collect())
                                 .collect();
                             let ready = |first: bool| ready(sheet || cells && !first);
-                            return system::type_block((pid, proven), &rows, cells, ready, go);
+                            return system::type_block((pid, proven), &rows, how, ready, go);
                         }
                         let t = system::before_ending(&t, system::kept_ending().as_deref());
                         system::type_text(pid, &t, || ready(sheet), go)

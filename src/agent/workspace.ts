@@ -187,7 +187,8 @@ type Win = { windowId: string; app: string; title: string; [k: string]: unknown 
 
 export class AgentWorkspace {
   private team = new Team();
-  private listing?:Promise<unknown>;
+  // By agent: the answer says which windows are its own.
+  private listing=new Map<string,Promise<unknown>>();
   private frame?: {id:string;agent:string;target:string};
   private readers = new Map<string,string>();
   private browsers=new Map<number,string>();
@@ -211,7 +212,7 @@ export class AgentWorkspace {
     this.generation++;
     this.team.reset();
     this.browsers.clear();
-    this.listing=undefined;
+    this.listing.clear();
     this.frame=undefined;
     this.readers.clear();
     if(!keepShells)this.shells.clear();
@@ -250,12 +251,12 @@ export class AgentWorkspace {
           throw Error('Take a fresh photo as this agent. Nothing was sent.');
         scope.use([this.frame.target,...(request.gesture==='drop' && typeof request.targetWindowId==='string'?[request.targetWindowId]:[])]);
         this.frame=undefined;
-        this.listing=undefined;
+        this.listing.clear();
       } else if(request.action==='photo'){
         scope.use([typeof request.windowId==='string'?request.windowId:'screen']);
       }
       const result=await capture(request);
-      if((request.action==='point'||request.action==='gesture')&&generation===this.generation)this.listing=undefined;
+      if((request.action==='point'||request.action==='gesture')&&generation===this.generation)this.listing.clear();
       if(generation!==this.generation)throw Error('Session changed. Inspect before continuing.');
       if(request.action==='photo'&&isObj(result)&&typeof result.frame==='string'){
         this.frame={id:result.frame,agent,target:typeof result.windowId==='string'?result.windowId:'screen'};
@@ -349,17 +350,18 @@ export class AgentWorkspace {
         // Collapse overlapping inventory requests without caching completed
         // reads. A mutation always starts a new inventory generation.
         if(parsed.op==='windows'){
-          const pending=this.listing??=send(parsed);
+          const pending=this.listing.get(agent)??send(parsed);
+          this.listing.set(agent,pending);
           try { result=await pending; }
-          finally { if(this.listing===pending)this.listing=undefined; }
+          finally { if(this.listing.get(agent)===pending)this.listing.delete(agent); }
         }else{
           const mutates=parsed.op!=='snapshot'&&parsed.op!=='status';
           if(mutates){
-            this.listing=undefined;
+            this.listing.clear();
             if(parsed.op!=='shell'&&parsed.op!=='terminal')this.frame=undefined;
           }
           try { result=await send(parsed); }
-          finally { if(mutates && generation===this.generation)this.listing=undefined; }
+          finally { if(mutates && generation===this.generation)this.listing.clear(); }
         }
         if(generation!==this.generation)throw new SessionChanged();
         // It is done: nobody has to wait for its windows any more.

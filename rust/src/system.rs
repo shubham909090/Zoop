@@ -285,36 +285,56 @@ fn next_key(pid: u32, front: usize, key: &str) -> bool {
         windows::next_key(front, key)
     }
 }
-/// Types a table into a sheet, cell by cell as a hand does it, or several lines into one box.
+/// How `type_block` types: a table into a sheet, cell by cell as a hand does it, or several lines
+/// into one box, after what is in it is gone (`over`) or not.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Block {
+    Cells,
+    Lines { over: bool },
+}
 /// `ready` has to say yes before every part: the first time, and after that. Returns how many
 /// parts went in, and why it stopped early.
 pub fn type_block(
     (pid, front): (u32, usize),
     rows: &[Vec<&str>],
-    sheet: bool,
+    how: Block,
     ready: impl Fn(bool) -> bool,
     go: impl Fn() -> bool,
 ) -> (usize, Option<&'static str>) {
     const MOVED: &str = "the cursor went somewhere else";
+    const REFUSED: &str = "the system refused the keys";
     let wait = |ms| std::thread::sleep(Duration::from_millis(ms));
+    let sheet = how == Block::Cells;
     let start = Mark::new();
+    // Lines all go into the box they began in. A sheet moves the cursor itself, in its window.
+    let here = |first: bool| go() && ready(first) && (sheet || start.same());
+    let all = if cfg!(windows) { "ctrl+a" } else { "cmd+a" };
+    if how == (Block::Lines { over: true }) {
+        for key in [all, "delete"] {
+            if !here(true) || !next_key(pid, front, key) {
+                return (0, Some(MOVED));
+            }
+            wait(40);
+        }
+    }
+    let cells: usize = rows.iter().map(Vec::len).sum();
     let mut done = 0;
     for (i, row) in rows.iter().enumerate() {
         for cell in row {
-            if !ready(done == 0) {
+            if !here(done == 0) {
                 return (done, Some(MOVED));
             }
             let mut rest = *cell;
             // A sheet opens the cell at the first key. What it opened takes the others.
             if sheet && let Some(first) = cell.chars().next() {
                 let (first, more) = cell.split_at(first.len_utf8());
-                if let (_, Some(why)) = type_text(pid, first, || true, &go) {
+                if let (_, Some(why)) = type_text(pid, first, || here(done == 0), &go) {
                     return (done, Some(why));
                 }
                 wait(70);
                 rest = more;
             }
-            if let (_, Some(why)) = type_text(pid, rest, || true, &go) {
+            if let (_, Some(why)) = type_text(pid, rest, || here(false), &go) {
                 return (done, Some(why));
             }
             done += 1;
@@ -322,14 +342,18 @@ pub fn type_block(
                 continue;
             }
             // What the sheet proposes after the text goes, so tab does not take it.
-            let own = cell.is_empty() || next_key(pid, front, "delete");
-            wait(20);
-            if !own || !next_key(pid, front, "tab") {
-                return (done, Some("the system refused the keys"));
+            if !cell.is_empty() {
+                if !here(false) || !next_key(pid, front, "delete") {
+                    return (done, Some(REFUSED));
+                }
+                wait(20);
+            }
+            if !here(false) || !next_key(pid, front, "tab") {
+                return (done, Some(REFUSED));
             }
             wait(60);
-            // In a form the cursor is in the next box now, and there are no rows.
-            if rows.len() > 1 && cursor() != Place::Page && !start.same() {
+            // In a form the cursor is in the next box now, and nothing more belongs there.
+            if done < cells && cursor() != Place::Page && !start.same() {
                 return (
                     done,
                     Some("this is a form and no sheet, so fill one box at a time"),
@@ -347,7 +371,7 @@ pub fn type_block(
             false => vec!["shift+return"],
         };
         for key in keys {
-            if !go() || !ready(false) || !next_key(pid, front, key) {
+            if !here(false) || !next_key(pid, front, key) {
                 return (done, Some(MOVED));
             }
             wait(25);
@@ -627,7 +651,7 @@ pub fn ax_rest(after: Duration) {
     let _ = after;
 }
 
-/// Brings a background Chromium window's accessibility tree up to date before a read.
+/// Brings what a page in the background tells of itself up to date before a read.
 pub fn ax_wake(pid: u32, wid: usize) {
     #[cfg(target_os = "macos")]
     {
@@ -638,7 +662,12 @@ pub fn ax_wake(pid: u32, wid: usize) {
             unsafe { zoop_ax_wake(pid, id) }
         }
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    {
+        let _ = pid;
+        windows::beside::wake(wid);
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     let _ = (pid, wid);
 }
 

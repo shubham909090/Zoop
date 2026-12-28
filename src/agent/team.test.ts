@@ -75,11 +75,14 @@ test('claims expire together, pin while busy, refuse partial claims, reset cance
 });
 test('different filters share one in-flight inventory, never one after a mutation',async()=>{
   const {run,sent}=setup();
-  const [a,b]=await Promise.all([run('a','windows',{app:'Mail'}),run('b','windows',{app:'Browser'})]) as any[];
+  const [a,b]=await Promise.all([run('a','windows',{app:'Mail'}),run('a','windows',{app:'Browser'})]) as any[];
   assert.equal(a.windows[0].windowId,'w-2');assert.equal(b.windows[0].windowId,'w-1');
   assert.equal(sent.length,1);
   await Promise.all([run('a','windows'),run('b','press',{windowId:'w-1',key:'return'}),run('b','windows')]);
   assert.equal(sent.length,4);
+  // Each agent is told which windows are its own, so another one's answer is no answer.
+  await Promise.all([run('a','windows'),run('b','windows')]);
+  assert.deepEqual(sent.slice(4).map((r:any)=>r.for),['a','b']);
 });
 test('shell lane only comes from the worker name, never a caller supplied lane',async()=>{
   const {run,sent}=setup();

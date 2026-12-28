@@ -77,27 +77,27 @@ fn whole(item: &V) -> Spot {
         high: n("h").max(1),
     }
 }
-/// Everywhere these words stand by themselves. Else everywhere they are part of something longer.
+/// Everywhere these words stand by themselves.
 pub fn places(seen: &V, text: &str) -> Vec<Spot> {
     let wanted = split(text);
-    if wanted.is_empty() {
-        return vec![];
-    }
-    let own: Vec<Spot> = items(seen)
-        .filter(|i| split(string(&i["text"])) == wanted)
-        .map(whole)
-        .collect();
-    if !own.is_empty() {
-        return own;
-    }
+    let own = |i: &&V| !wanted.is_empty() && split(string(&i["text"])) == wanted;
+    items(seen).filter(own).map(whole).collect()
+}
+/// Everywhere they are a part of something longer: "Save" in "Don't Save". That can be the very
+/// opposite, so it is only used for who names the longer one too.
+pub fn parts(seen: &V, text: &str) -> Vec<Spot> {
+    let wanted = split(text);
     let lettered = wanted.iter().any(|w| lettering(w));
     let mut parts = vec![];
-    for item in items(seen) {
+    for item in items(seen).filter(|_| !wanted.is_empty()) {
         let words = item["words"].as_array().into_iter().flatten();
         let words: Vec<&V> = words
             .filter(|w| !lettered || lettering(string(&w[0])))
             .collect();
-        for run in words.windows(wanted.len()) {
+        for run in words
+            .windows(wanted.len())
+            .filter(|r| r.len() < words.len())
+        {
             let own = run.iter().map(|w| bare(string(&w[0])));
             if own.ne(wanted.iter().cloned()) {
                 continue;
@@ -113,14 +113,31 @@ pub fn places(seen: &V, text: &str) -> Vec<Spot> {
     }
     parts
 }
-/// The place of these words now, when it is about where they were.
+/// The row these words are in, whole. It tells one "Delete" from the next.
+pub fn row_of(seen: &V, spot: &Spot) -> String {
+    let here = |s: &Spot| (&s.text, s.y) == (&spot.text, spot.y);
+    let row = rows(seen).into_iter().find(|r| r.iter().any(here));
+    row.map_or(spot.text.clone(), |r| line(&r))
+        .chars()
+        .take(400)
+        .collect()
+}
+/// The place of these words now, when it is about where they were and in the same row. The reader
+/// can see a letter otherwise the next time, which is no matter where they are only once.
 // Only the app clicks. The command line has no use for it.
 #[allow(dead_code)]
-pub fn again(seen: &V, text: &str, x: i64, y: i64) -> Option<Spot> {
+pub fn again(seen: &V, text: &str, row: &str, x: i64, y: i64) -> Option<Spot> {
     const NEAR: i64 = 60;
     let far = |s: &Spot| (s.x - x).abs().max((s.y - y).abs());
-    let near = places(seen, text).into_iter().filter(|s| far(s) <= NEAR);
-    near.min_by_key(far)
+    let mut all = places(seen, text);
+    let only = all.len() == 1;
+    if all.is_empty() {
+        all = parts(seen, text);
+    }
+    let was = split(row);
+    let near = all.into_iter().filter(|s| far(s) <= NEAR);
+    let same = near.filter(|s| only || split(&row_of(seen, s)) == was);
+    same.min_by_key(far)
 }
 /// All of it from top to bottom, what stands side by side together.
 pub fn rows(seen: &V) -> Vec<Vec<Spot>> {
@@ -173,7 +190,14 @@ pub fn meant(seen: &V, name: &str) -> Vec<(Spot, String)> {
         .and_then(|(name, n)| Some((name, n.trim().parse::<usize>().ok()?)));
     let rows = rows(seen);
     let find = |name: &str| -> Vec<(Spot, String)> {
-        let mut all: Vec<_> = places(seen, name)
+        let mut found = places(seen, name);
+        if found.is_empty() && !row.is_empty() {
+            found = parts(seen, name);
+            found.retain(|s| {
+                format!(" {row} ").contains(&format!(" {} ", split(&s.text).join(" ")))
+            });
+        }
+        let mut all: Vec<_> = found
             .into_iter()
             .map(|s| {
                 let own = |o: &&Spot| (&o.text, o.y) != (&s.text, s.y);
@@ -277,11 +301,31 @@ fn words_are_found_where_they_are_now() {
     assert_eq!(places(&seen, "item:").len(), 1);
     assert_eq!(places(&seen, "120").len(), 2);
     // Part of something longer, by whole words only.
-    let part = places(&seen, "options");
+    let part = parts(&seen, "options");
     assert_eq!((part.len(), part[0].x), (1, 196));
-    assert!(places(&seen, "Opt").is_empty() && places(&seen, " ").is_empty());
-    assert_eq!(again(&seen, "120", 212, 100).unwrap().y, 90);
-    assert_eq!(again(&seen, "120", 212, 400), None);
+    assert!(places(&seen, "options").is_empty() && parts(&seen, "Opt").is_empty());
+    assert!(places(&seen, " ").is_empty() && parts(&seen, "Tent").is_empty());
+    let lamp = |x, y| again(&seen, "120", "Lamp | 120", x, y);
+    assert_eq!(lamp(212, 92).unwrap().y, 90);
+    // Nearer to the one of the tent now, and still the one of the lamp.
+    assert_eq!(lamp(212, 70).unwrap().y, 90);
+    assert_eq!(lamp(212, 400), None);
+    assert_eq!(again(&seen, "120", "Chair | 120", 212, 90), None);
+    // Only once there: a letter of its row can be another one now.
+    assert!(again(&seen, "Tent", "Tent | 12O", 110, 70).is_some());
+}
+#[test]
+fn a_part_of_something_longer_is_never_meant_by_itself() {
+    let seen = sheet();
+    assert!(meant(&seen, "New game").is_empty());
+    let one = meant(&seen, "Options in row \"New game Options\"");
+    assert_eq!((one.len(), one[0].0.x), (1, 196));
+    let row = row_of(&seen, &one[0].0);
+    assert_eq!(row, "New game Options");
+    assert_eq!(
+        again(&seen, "Options", &row, 196, 207),
+        Some(one[0].0.clone())
+    );
 }
 #[test]
 fn one_of_several_is_meant_by_its_row_or_number() {

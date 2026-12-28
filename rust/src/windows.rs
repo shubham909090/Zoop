@@ -1553,6 +1553,33 @@ pub mod beside {
             Some([r.left, r.top, r.right - r.left, r.bottom - r.top].map(f64::from))
         })
     }
+    /// A page that is covered goes on, and its browser no longer tells what changes on it. A request
+    /// to the page itself makes it catch up: show what is showing already.
+    pub fn wake(wid: usize) {
+        with(|ui| unsafe {
+            let root = ui.ElementFromHandle(hwnd(wid)).ok()?;
+            let mut done = false;
+            walk(
+                &ui.ControlViewWalker().ok()?,
+                &root,
+                0,
+                &mut 800,
+                &mut |e, kind, _| {
+                    let page = kind == UIA_DocumentControlTypeId;
+                    if !done && page {
+                        done = true;
+                        let _ = e
+                            .GetCurrentPatternAs::<IUIAutomationScrollItemPattern>(
+                                UIA_ScrollItemPatternId,
+                            )
+                            .and_then(|p| p.ScrollIntoView());
+                    }
+                    !done && !page
+                },
+            );
+            Some(())
+        });
+    }
     /// The address of the page that is shown. Whether it is loaded, no browser tells here.
     pub fn page(_: u32, wid: usize) -> Option<(String, bool)> {
         with(|ui| unsafe {

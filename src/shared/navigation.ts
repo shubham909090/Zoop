@@ -6,6 +6,8 @@ type ControlAction = typeof controlActions[number];
 
 /** Next to some words: a box after its label, an empty cell. */
 type Beside = 'left' | 'right' | 'above' | 'below' | 'before' | 'after';
+/** row: all that was in their row, to tell one "Delete" from the next. */
+type Words = { text: string; row?: string; x: number; y: number; place?: Beside };
 export type Navigation =
   | { op: 'control'; ref: string; action: ControlAction; option?: string }
   | { op: 'window'; windowId: string; action: 'focus' | 'restore' | 'minimize' }
@@ -19,7 +21,7 @@ export type Navigation =
   // The words that can be seen in a window, read from its picture on that computer.
   | { op: 'look'; windowId: string }
   // The pointer goes to such words, where they are now. x and y: where they were.
-  | { op: 'point'; windowId: string; text: string; x: number; y: number; place?: Beside; gesture?: 'double' | 'right'; to?: { text: string; x: number; y: number; place?: Beside } }
+  | { op: 'point'; windowId: string; gesture?: 'double' | 'right'; to?: Words } & Words
   | { op: 'surface'; surface: string }
   | { op: 'rightClick'; ref: string }
   | { op: 'drag'; ref: string; to: string; place?: 'before' | 'after' }
@@ -28,7 +30,8 @@ export type Navigation =
   | { op: 'press'; windowId: string; key: string; into?: string }
   | { op: 'press'; windowId: string; text: string; into?: string }
   // A table cell by cell, or several lines, where nothing takes them in one go.
-  | { op: 'press'; windowId: string; block: string; as: 'cells' | 'lines'; into?: string };
+  // over: what is in the box goes first.
+  | { op: 'press'; windowId: string; block: string; as: 'cells' | 'lines'; into?: string; over?: true };
 
 // Only group navigation that doesn't type, submit, close a tab or open another window.
 export function isTabNavigation(key: string): boolean {
@@ -77,11 +80,12 @@ export function navigation(r: Record<string, unknown>): Navigation {
     case 'point': {
       const places = ['left', 'right', 'above', 'below', 'before', 'after'];
       const spot = (v: unknown) => {
-        const { text, x, y, place } = (v ?? {}) as Record<string, unknown>;
+        const { text, row, x, y, place } = (v ?? {}) as Record<string, unknown>;
         if (typeof text !== 'string' || !text.trim() || text.length > 256 || ![x, y].every(n => Number.isInteger(n) && Math.abs(n as number) <= 32768))
           throw new Error('Give words that were seen in the window, and where.');
         if (place !== undefined && !places.includes(place as string)) throw Error('Place is ' + places.join(', ') + '.');
-        return { text, x: x as number, y: y as number, ...(place ? { place: place as Beside } : {}) };
+        if (row !== undefined && (typeof row !== 'string' || row.length > 1000)) throw Error('Invalid row');
+        return { text, ...(row ? { row } : {}), x: x as number, y: y as number, ...(place ? { place: place as Beside } : {}) };
       };
       if (r.gesture !== undefined && r.gesture !== 'double' && r.gesture !== 'right') throw Error('Gesture is double or right.');
       return { op: 'point', windowId: field('windowId'), ...spot(r), ...(r.gesture ? { gesture: r.gesture } : {}), ...(r.to === undefined ? {} : { to: spot(r.to) }) };
@@ -141,7 +145,7 @@ export function navigation(r: Record<string, unknown>): Navigation {
         if(r.key!==undefined || typeof block!=='string' || !block.trim() || block.length>20000 || parts.length>600 ||
           parts.some(p=>p.length>2000 || /[\p{C}\p{Zl}\p{Zp}]/u.test(p)) || (r.as!=='cells' && r.as!=='lines'))
           throw new Error('Give a block of printable text as cells or lines (up to 600 parts of 2000 characters).');
-        return { op: 'press', windowId: field('windowId'), block, as: r.as, ...inBox };
+        return { op: 'press', windowId: field('windowId'), block, as: r.as, ...inBox, ...(r.over === true ? { over: true as const } : {}) };
       }
       const key = field('key').toLowerCase().replace(/(^|\+)enter$/, '$1return');
       if(key.endsWith('+q') && key.split('+').includes('cmd'))throw Error('For a requested Mac app quit use window quit <windowId> "<exact app name>". Never force quit.');

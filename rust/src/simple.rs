@@ -214,6 +214,8 @@ struct Control {
     shown: bool,
     /// Not in the list of the window at all: words in its picture, or a place next to them.
     spot: Option<Spot>,
+    /// The whole row of it there.
+    by: String,
     place: Option<&'static str>,
 }
 impl Control {
@@ -1183,7 +1185,16 @@ impl Simple {
                 false => None,
             }
         });
-        self.keep(id, whole.as_ref().ok(), picture);
+        // What is private is left out of a list. A picture has all of it.
+        let private = whole
+            .as_ref()
+            .is_ok_and(|v| v["ownerInputRequired"] == true);
+        if private {
+            self.pictures.last.remove(id);
+            self.pictures.often.remove(id);
+        } else {
+            self.keep(id, whole.as_ref().ok(), picture);
+        }
         let long = whole
             .as_ref()
             .is_err_and(|e| e.to_string().contains("TREE_TOO_LARGE"));
@@ -1457,6 +1468,7 @@ impl Simple {
                 label: text.to_owned(),
                 name: text.to_owned(),
                 shown: true,
+                by: words::row_of(&seen, &spot),
                 spot: Some(spot),
                 place,
                 ..Control::default()
@@ -2092,6 +2104,7 @@ impl Simple {
                     state: line.clone(),
                     shown: false,
                     spot: None,
+                    by: String::new(),
                     place: None,
                 }),
                 heading: false,
@@ -2465,7 +2478,7 @@ impl Simple {
                 .collect()
         };
         let mut near = [near(true), near(false)];
-        let near = std::mem::take(&mut near[usize::from(near[0].is_empty())]);
+        let mut near = std::mem::take(&mut near[usize::from(near[0].is_empty())]);
         if MAC && near.is_empty() {
             let hint = self.menu_hint(&window, &name).await;
             // Reading the menu bar replaced what was read of the window.
@@ -2473,6 +2486,17 @@ impl Simple {
             if let Ok(Some(hint)) = hint {
                 bail!("{hint}\n{now}")
             }
+        }
+        if near.is_empty()
+            && let Some((_, seen)) = self.pictures.last.get(&window)
+        {
+            let longer = words::parts(seen, &name);
+            near = longer
+                .iter()
+                .map(|s| format!("\"{}\"", short(&s.text, 80)))
+                .take(5)
+                .collect();
+            near.dedup();
         }
         let near = if near.is_empty() {
             "Use a name from this list:".to_owned()
@@ -2663,8 +2687,18 @@ impl Simple {
                     } else {
                         &mut to
                     };
-                    let name = other.label.clone();
-                    let window = other.window.clone();
+                    // One of several with its name is found there by its row only.
+                    let (window, mut name) = (other.window.clone(), other.label.clone());
+                    let twin = |c: &&Control| c.window == window && c.name == other.name;
+                    let one = self.controls.iter().filter(twin).count() == 1;
+                    ensure!(
+                        !name.is_empty() && (one || other.number.is_none()),
+                        "{} cannot be told apart in the picture of this window, so nothing was dragged.",
+                        other.called()
+                    );
+                    if !one {
+                        name += &other.in_row();
+                    }
                     *other = self.words_named(&window, &name).await?.with_context(|| {
                         format!("{} cannot be seen in the window, so nothing was dragged. Scroll until both can be seen.", other.called())
                     })?;
@@ -3342,17 +3376,33 @@ impl Simple {
     ) -> Result<String> {
         let how = if sheet { "cells" } else { "lines" };
         let mut press = json!({"op":"press","windowId":window,"block":text,"as":how});
-        if let Some(c) = into {
-            if !sheet {
-                // Replaces what is in the box, as everywhere.
-                self.type_over(c, "").await?;
-            } else {
-                press["into"] = json!(c.inner.as_ref().unwrap_or(&c.reference));
-            }
-        }
         self.boxed = None;
         self.on(window);
-        self.engine(press).await?;
+        if let Some(c) = into {
+            let at = c.inner.as_ref().unwrap_or(&c.reference).clone();
+            press["into"] = json!(at);
+            // Replaces what is in the box, as everywhere.
+            if !sheet {
+                press["over"] = json!(true);
+            }
+            let done = self.engine(press.clone()).await;
+            match done {
+                // Some boxes take the cursor only from a click.
+                Err(e) if e.to_string().contains("cursor did not go to that text box") => {
+                    self.engine(json!({"op":"click","ref":at})).await?;
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                    if let Some(press) = press.as_object_mut() {
+                        press.remove("into");
+                    }
+                    self.engine(press).await?;
+                }
+                done => {
+                    done?;
+                }
+            }
+        } else {
+            self.engine(press).await?;
+        }
         self.cursor = Some(window.to_owned());
         let parts = text.split(['\n', '\t']).count();
         let done = format!("Typed {parts} {how}, one after the other.");
@@ -3389,9 +3439,8 @@ impl Simple {
         };
         Some(c)
     }
-    /// What the box has now, when that is not the text that was typed: it was cut off, corrected
-    /// or completed. Spaces and signs that an app adds to a number or a date do not count.
-    fn kept_other(&self, was: &Boxed, text: &str) -> Option<String> {
+    /// What a box has now, and whether that is this text.
+    fn holds(&self, was: &Boxed, text: &str) -> Option<(String, bool)> {
         let now = self.same_box(was)?;
         let bare = |t: &str| -> String {
             let signs = t.chars().filter(|c| c.is_alphanumeric());
@@ -3403,13 +3452,19 @@ impl Simple {
             None if now.state.starts_with(" (empty)") => "",
             None => return None,
         };
-        let value = &value.replace("\\n", " ");
+        let value = value.replace("\\n", " ");
         // A long text is shown up to a point.
         let has = match value.split_once('…') {
             Some((start, _)) => typed.starts_with(&bare(start)),
-            None => bare(value) == typed,
+            None => bare(&value) == typed,
         };
-        (!typed.is_empty() && !has).then(|| match value.as_str() {
+        (!typed.is_empty()).then_some((value, has))
+    }
+    /// What the box has now, when that is not the text that was typed: it was cut off, corrected
+    /// or completed. Spaces and signs that an app adds to a number or a date do not count.
+    fn kept_other(&self, was: &Boxed, text: &str) -> Option<String> {
+        let (value, has) = self.holds(was, text)?;
+        (!has).then(|| match value.as_str() {
             "" => " But the box is empty now, so the text did not stay in it.".to_owned(),
             value => format!(
                 " But the box has other text now: \"{}\".",
@@ -3440,23 +3495,32 @@ impl Simple {
         }
         let enter = flag(args, "enter") || flag(args, "submit");
         let mut done = "Typed the text.".to_owned();
-        // A sheet in a web page takes a table cell by cell, as a hand types it. So does a form.
+        // A sheet in a web page takes a table cell by cell, as a hand types it. A text box with a
+        // name is no sheet: there a tab would go on to the next box.
         let whole = text.trim_end_matches(['\r', '\n']).replace("\r\n", "\n");
+        let boxed = |c: &Control| is_field(&c.role) && c.cell.is_empty() && !c.label.is_empty();
+        let mut form = false;
         if whole.contains(['\t', '\n']) {
             let window = self.target(&window_of(args)).await?;
             if self.typing.window != window {
                 self.read(&window, "", 1).await?;
             }
+            let into = match wanted(args).is_empty() {
+                true => None,
+                false => Some(self.control(args, Kind::Field).await?),
+            };
+            let cursor = |c: &&Control| {
+                c.window == window && is_field(&c.role) && c.state.contains(" focused")
+            };
+            let at = into.as_ref().or(self.controls.iter().find(cursor));
+            form = at.is_some_and(boxed);
             let drawn = self.pictures.often.contains(&window);
             let web = crate::validation::browser(&self.app);
-            if web && (whole.contains('\t') || drawn) {
-                let into = match wanted(args).is_empty() {
-                    true => None,
-                    false => Some(self.control(args, Kind::Field).await?),
-                };
+            if web && !form && (whole.contains('\t') || drawn) {
                 return self.type_block(&window, into.as_ref(), &whole, true).await;
             }
         }
+        const ONE_BOX: &str = "Nothing was typed: a tab goes on to the next box here. Fill one box at a time, with control set to its name.";
         let into = if !wanted(args).is_empty() {
             Some(self.control(args, Kind::Field).await?)
         } else if let Some(c) = self.chosen_cell(args, text.contains(['\t', '\n'])).await? {
@@ -3524,9 +3588,16 @@ impl Simple {
                         && is_field(&c.role) =>
                 {
                     let sheet = whole.contains('\t');
-                    return self
-                        .type_block(&c.window.clone(), Some(&c), &whole, sheet)
-                        .await;
+                    if !sheet || !form {
+                        return self
+                            .type_block(&c.window.clone(), Some(&c), &whole, sheet)
+                            .await;
+                    }
+                    // It can have taken it all, and show its tabs as spaces.
+                    self.read(&c.window, "", 1).await?;
+                    let was = place.as_ref();
+                    let has = was.and_then(|was| self.holds(was, &whole));
+                    ensure!(has.is_some_and(|(_, has)| has), ONE_BOX);
                 }
                 Err(_) if !is_field(&c.role) => bail!(
                     "{} is a {}, not a text box, so nothing was typed. Click it first if it opens one.",
@@ -3555,6 +3626,7 @@ impl Simple {
             ensure!(ready || t.fields == 0, "{}", self.which_box(&window));
             if whole.contains(['\n', '\t']) {
                 let sheet = whole.contains('\t');
+                ensure!(!sheet || !form, ONE_BOX);
                 return self.type_block(&window, None, &whole, sheet).await;
             }
             let mut press = json!({"op":"press","windowId":window,"text":text});
@@ -3777,7 +3849,7 @@ impl Simple {
 }
 /// Where words in a picture were, as the engine wants it.
 fn point(c: &Control, at: &Spot) -> V {
-    let mut to = json!({"text":c.label,"x":at.x,"y":at.y});
+    let mut to = json!({"text":c.label,"row":c.by,"x":at.x,"y":at.y});
     if let Some(place) = c.place {
         to["place"] = json!(place);
     }
@@ -4005,8 +4077,9 @@ mod tests {
                             .filter(|c| string(&c["name"]).to_lowercase().contains(&q))
                             .cloned()
                             .collect();
-                        let app = wins.lock().unwrap()[0]["app"].clone();
-                        json!({"ok":true,"complete":q.is_empty(),"found":true,"app":app,"title":"T","controls":all})
+                        let win = wins.lock().unwrap()[0].clone();
+                        json!({"ok":true,"complete":q.is_empty(),"found":true,"app":win["app"],"title":"T","controls":all,
+                            "ownerInputRequired":win["private"] == true})
                     }
                     "visual" => {
                         log.lock().unwrap().push(r);
@@ -4719,7 +4792,7 @@ mod tests {
             .await;
         assert_eq!(
             last()["to"],
-            json!({"text":"Lamp","x":26,"y":147,"place":"after"})
+            json!({"text":"Lamp","row":"Lamp | 120","x":26,"y":147,"place":"after"})
         );
         // It says when only the picture changed.
         wins.lock().unwrap()[0]["picture"][2]["text"] = json!("Boat");
@@ -4738,6 +4811,59 @@ mod tests {
             .call("type_text", &json!({"control":"Lamp","text":"x"}))
             .await;
         assert!(failed && text.contains("Click it first"), "{text}");
+    }
+    #[tokio::test(start_paused = true)]
+    async fn a_part_of_something_longer_is_not_clicked() {
+        let (mut s, _, wins, log) = scene(json!([{"role":"button","name":"Help","ref":"@s:e1"}]));
+        let ask = |words: &[(&str, i64)]| {
+            let words: Vec<V> = words.iter().map(|(w, x)| json!([w, x, 40])).collect();
+            let text: Vec<_> = words.iter().map(|w| string(&w[0]).to_owned()).collect();
+            json!({"text":text.join(" "),"words":words,"x":10,"y":10,"w":90,"h":14})
+        };
+        wins.lock().unwrap()[0]["picture"] = json!([ask(&[("Don't", 10), ("Save", 54)])]);
+        s.call("read_window", &json!({})).await;
+        let (text, _, failed) = s.call("click", &json!({"control":"Save"})).await;
+        assert!(
+            failed && text.contains("Did you mean \"Don't Save\"?"),
+            "{text}"
+        );
+        assert!(log.lock().unwrap().iter().all(|r| r["op"] != "point"));
+        s.call("click", &json!({"control":"Don't Save"})).await;
+        let sent = log.lock().unwrap().last().cloned().unwrap();
+        assert_eq!((&sent["op"], &sent["x"]), (&json!("point"), &json!(55)));
+    }
+    #[tokio::test(start_paused = true)]
+    async fn a_private_page_is_not_read_from_its_picture() {
+        let (mut s, _, wins, _) = scene(json!([{"role":"button","name":"Pay","ref":"@s:e1"}]));
+        wins.lock().unwrap()[0]["picture"] = drawing(&[("4111 1111 1111 1111", 10, 10)]);
+        wins.lock().unwrap()[0]["private"] = json!(true);
+        let (text, _, _) = s.call("read_window", &json!({})).await;
+        assert!(
+            text.contains("private field") && !text.contains("4111"),
+            "{text}"
+        );
+        assert!(s.pictures.last.is_empty());
+    }
+    #[tokio::test(start_paused = true)]
+    async fn a_named_box_is_no_sheet() {
+        let (mut s, _, wins, log) = scene(json!([
+            {"role":"webarea","name":"Shop","ref":"@a:1","inside":2},
+            {"role":"textarea","name":"Notes","ref":"@a:2","states":["focused"],"value":"old"},
+            {"role":"textfield","name":"Phone","ref":"@a:3"}]));
+        wins.lock().unwrap()[0]["app"] = json!("Google Chrome");
+        s.call("read_window", &json!({})).await;
+        let ask = json!({"control":"Notes","text":"Item\tPrice\nTent\t120"});
+        s.call("type_text", &ask).await;
+        let sent = log.lock().unwrap().last().cloned().unwrap();
+        assert_eq!(
+            (&sent["op"], &sent["text"]),
+            (&json!("setValue"), &ask["text"])
+        );
+        // Without a name the cursor is what counts, and that is in a box too.
+        let before = log.lock().unwrap().len();
+        let (text, _, failed) = s.call("type_text", &json!({"text":"Item\tPrice"})).await;
+        assert!(failed && text.contains("Fill one box at a time"), "{text}");
+        assert_eq!(log.lock().unwrap().len(), before);
     }
     #[tokio::test]
     async fn a_first_look_never_clicks() {

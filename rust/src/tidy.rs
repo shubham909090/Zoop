@@ -115,6 +115,9 @@ struct Tabs {
     lost: bool,
     /// When the last step was over. A page behind other windows opens what was clicked late.
     late: Option<Instant>,
+    /// Whether the window was in front at the last look, and whether the user has brought it there.
+    front: Option<bool>,
+    used: bool,
 }
 const LATE: Duration = Duration::from_secs(5);
 static TABS: LazyLock<Mutex<HashMap<String, Tabs>>> = LazyLock::new(Default::default);
@@ -133,7 +136,14 @@ impl Tabs {
             blind: false,
             lost: false,
             late: None,
+            front: None,
+            used: false,
         }
+    }
+    /// A step of an agent leaves it in front only while nobody is there.
+    fn in_front(&mut self, now: bool, work: bool) {
+        self.used = now && (self.used || work && self.front == Some(false));
+        self.front = Some(now);
     }
     fn know(&mut self, now: Vec<i64>) {
         self.seen.extend(now);
@@ -182,6 +192,9 @@ impl Tabs {
         self.know(now);
         self.theirs || users
     }
+}
+fn used(id: &str) -> bool {
+    TABS.lock().unwrap().get(id).is_some_and(|t| t.used)
 }
 /// The agent opened this window, so what it does in there is in nobody's way.
 pub fn owns(who: &str, id: &str) -> bool {
@@ -490,8 +503,18 @@ impl Engine {
         };
         let (pid, wid) = (t.pid, number(id));
         let now = blocking(move || native::tab_ids(pid, wid)).await?;
+        let front =
+            blocking(move || native::front_app().0 == pid && native::main_window(pid) == wid)
+                .await?;
+        let lent = self.loan.lock().unwrap().is_some();
         if let Some(t) = TABS.lock().unwrap().get_mut(id) {
             let alone = person().is_none_or(|p| p > t.at.elapsed());
+            if !lent {
+                t.in_front(front, at_work());
+            }
+            // They are in this very window: a tab that came up in it can be from them.
+            let new = now.iter().flatten().any(|n| !t.seen.contains(n));
+            t.theirs |= new && t.used && !alone;
             return Ok(t.look(now, step, alone));
         }
         Ok(false)
@@ -723,7 +746,7 @@ impl Engine {
                         tokio::time::sleep(Duration::from_millis(150)).await;
                         wins = self.live_windows().await?;
                         gone
-                    } else if self.look_at_tabs(id, false).await? {
+                    } else if self.look_at_tabs(id, false).await? && !used(id) {
                         // The user opened more in it. Only the pages of the agent go.
                         let tabs = TABS.lock().unwrap().get(id).cloned();
                         let own = tabs.filter(|t| t.browser).map(|t| t.own);
@@ -737,6 +760,11 @@ impl Engine {
                         }
                         open.push(format!("{label}, as the user has more open in it"));
                         stays.insert(pid);
+                        continue;
+                    } else if used(id) {
+                        // They went to it, and can have begun something in it.
+                        stays.insert(pid);
+                        open.push(format!("{label}, as the user went to it"));
                         continue;
                     } else {
                         // A question from last time is still there: closing again adds nothing.
@@ -1154,6 +1182,17 @@ fn tabs_of_the_user_and_of_the_agent() {
     assert!(!t.look(Some(vec![1]), false, true));
     assert!(t.look(Some(vec![]), false, true));
     assert!(!t.look(Some(vec![1]), false, true));
+
+    // It was opened while nobody was there, and is still in front when they come back.
+    let mut t = Tabs::new(1, "Google Chrome");
+    t.in_front(true, false);
+    t.in_front(true, true);
+    assert!(!t.used);
+    // Opened behind their window, and they went to it. Then back to their own.
+    for (now, used) in [(false, false), (true, true), (true, true), (false, false)] {
+        t.in_front(now, true);
+        assert_eq!(t.used, used);
+    }
 
     // Safari shows no tab for a single page.
     let mut t = Tabs::new(1, "Safari");

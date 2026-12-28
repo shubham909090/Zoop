@@ -161,9 +161,6 @@ int zoop_window_filed(unsigned int pid, unsigned int wid) {
     }
 }
 
-// Chromium stops updating the accessibility tree of a covered or background
-// window, so a read after an action can show the page from before it. One
-// hit-test in the middle of the window (read-only) brings the tree up to date.
 // Chrome, and what is made from it, tells what is on a page only when asked to, and that starts
 // two seconds later. 1 when this was the first to ask. It costs the browser work: off again later.
 int zoop_ax_ask(unsigned int pid, int on) {
@@ -178,25 +175,6 @@ int zoop_ax_ask(unsigned int pid, int on) {
         return change;
     }
 }
-void zoop_ax_wake(unsigned int pid, unsigned int wid) {
-    @autoreleasepool {
-        if (!AXIsProcessTrusted() || !pid || !wid) return;
-        AXUIElementRef app = AXUIElementCreateApplication((pid_t)pid);
-        AXUIElementSetMessagingTimeout(app, 0.3);
-        id w = zoop_window(app, wid);
-        CGPoint at; CGSize size;
-        id p = w ? zoop_attr((__bridge AXUIElementRef)w,kAXPositionAttribute) : nil;
-        id z = w ? zoop_attr((__bridge AXUIElementRef)w,kAXSizeAttribute) : nil;
-        if (p && z && CFGetTypeID((__bridge CFTypeRef)p)==AXValueGetTypeID() && CFGetTypeID((__bridge CFTypeRef)z)==AXValueGetTypeID() &&
-            AXValueGetValue((__bridge AXValueRef)p,kAXValueCGPointType,&at) && AXValueGetValue((__bridge AXValueRef)z,kAXValueCGSizeType,&size) &&
-            size.width > 0 && size.height > 0) {
-            AXUIElementRef hit = NULL;
-            if (AXUIElementCopyElementAtPosition(app, at.x + size.width/2, at.y + size.height/2, &hit)==kAXErrorSuccess && hit) CFRelease(hit);
-        }
-        CFRelease(app);
-    }
-}
-
 // Save and Open panels, and the box for the path of a folder, are drawn by a process
 // of their own, and keys posted to the app itself never reach them. Whether the keyboard focus is in one.
 static BOOL zoop_in_panel(void) {
@@ -952,6 +930,21 @@ static id zoop_web_area(AXUIElementRef e, int depth, int *left) {
         if (found) return found;
     }
     return nil;
+}
+// A window with nothing of it on screen: Chrome keeps the page going there, and no longer tells what
+// changes on it. A request to the page itself makes it catch up: show what is showing already.
+void zoop_ax_wake(unsigned int pid, unsigned int wid) {
+    @autoreleasepool {
+        if (!AXIsProcessTrusted() || !pid || !wid) return;
+        AXUIElementRef app = AXUIElementCreateApplication((pid_t)pid);
+        AXUIElementSetMessagingTimeout(app, 0.3);
+        id w = zoop_window(app, wid);
+        CFRelease(app);
+        int left = 1500;
+        id page = w ? zoop_web_area((__bridge AXUIElementRef)w,0,&left) : nil;
+        if (!page) return;
+        AXUIElementPerformAction((__bridge AXUIElementRef)page,CFSTR("AXScrollToVisible"));
+    }
 }
 // All the text of the page in a window, as it reads from top to bottom. Release with free().
 char *zoop_page_text(unsigned int pid, unsigned int wid) {

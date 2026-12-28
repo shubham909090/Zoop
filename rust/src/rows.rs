@@ -273,6 +273,11 @@ pub fn has_page(tree: &V) -> bool {
     let inside = || tree["children"].as_array().into_iter().flatten();
     role(tree) == "webarea" || inside().any(has_page)
 }
+/// The same, on Windows too. There the text of an editor is a document as well.
+pub fn has_document(tree: &V) -> bool {
+    let inside = || tree["children"].as_array().into_iter().flatten();
+    matches!(role(tree).as_str(), "webarea" | "document") || inside().any(has_document)
+}
 fn role(n: &V) -> String {
     string(&n["role"]).to_lowercase()
 }
