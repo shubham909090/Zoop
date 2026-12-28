@@ -13,11 +13,16 @@ on:
         description: Branch or commit with rust/qa-real-apps.mjs
         required: true
         default: zoop/rust-release-candidate
+      computers:
+        description: Which ones
+        type: choice
+        options: [all, windows, mac]
+        default: all
 permissions:
   contents: write # only to see a draft release: a build that is still being tested
 jobs:
   windows:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && inputs.computers != 'mac'
     strategy:
       fail-fast: false
       matrix:
@@ -87,7 +92,7 @@ jobs:
             screen.png
             raw
   mac:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && inputs.computers != 'windows'
     runs-on: macos-latest
     timeout-minutes: 20
     steps:
