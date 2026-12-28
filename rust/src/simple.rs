@@ -2898,8 +2898,9 @@ impl Simple {
                     terminal,
                 );
                 ensure!(
-                    !validation::quit_shortcut(&key),
-                    "Nothing was pressed: {key} would quit the whole app, with what the user has open in it. clean_up closes what you opened. cmd+w closes only the window in front."
+                    !validation::quit_shortcut(&key) && key != "alt+f4",
+                    "Nothing was pressed: {key} would quit the whole app, with what the user has open in it. clean_up closes what you opened. {} closes only the window or tab in front.",
+                    if MAC { "cmd+w" } else { "ctrl+w" }
                 );
                 ensure!(
                     validation::valid_key(&key),
@@ -3185,10 +3186,18 @@ impl Simple {
                     "{app} is open, and another agent works in its windows.{page}"
                 ));
             }
-            let new = if MAC { "cmd+n" } else { "ctrl+n" };
             let theirs: Vec<_> = open.iter().map(|w| window_line(w)).collect();
+            let app = app.to_owned();
+            // One of its own, the way a person gets one more.
+            self.leave();
+            let ask = json!({"op":"launch","app":installed(name)?,"own":true});
+            let v = self.engine(ask).await?;
+            if v["windows"].as_array().is_some_and(|w| !w.is_empty()) {
+                let said = format!("a window of your own in {app}");
+                return self.opened(&said, &app, &v).await;
+            }
             return Ok(format!(
-                "{app} is open, and another agent works in its windows. For one of your own press {new} in one of these with press_key, and go on in the new window. Change nothing in theirs.\n{}",
+                "{app} is open, and another agent works in it. There is no second window to have. If your task needs this app, wait a moment, then use read_window with one of these, and leave what the other agent does there as it is.\n{}",
                 theirs.join("\n")
             ));
         }
@@ -5610,6 +5619,15 @@ mod tests {
         let (text, _, failed) = s.call("open_app", &json!({"name":"Chrome"})).await;
         assert!(!failed && text.contains("open_website"), "{text}");
         assert_eq!(s.window.as_deref(), Some("w-1"));
+        // Another app gives one more window, when it can.
+        let mut theirs = win("w-9", "Finder", "byAgent");
+        theirs["title"] = json!("Theirs");
+        wins.lock().unwrap().as_array_mut().unwrap().push(theirs);
+        let (text, _, failed) = s.call("open_app", &json!({"name":"Finder"})).await;
+        assert!(!failed && text.contains("no second window"), "{text}");
+        let own = |r: &V| r["op"] == "launch" && r["own"] == true;
+        assert!(log.lock().unwrap().iter().any(own));
+        assert_eq!(s.window, None);
     }
     #[tokio::test(start_paused = true)]
     async fn a_window_with_no_list_does_not_take_the_place_of_a_panel() {

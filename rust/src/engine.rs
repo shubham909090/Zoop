@@ -1719,7 +1719,7 @@ impl Engine {
                         && !crate::tidy::native::unframed(crate::tidy::number(string(
                             &w["windowId"],
                         )))
-                        && (w["focused"] == true
+                        && (w["focused"] == true && r["own"] != true
                             || before.iter().all(|b| b["windowId"] != w["windowId"]))
                 });
                 if !wins.is_empty() || started.elapsed() > Duration::from_secs(8) {
@@ -1770,6 +1770,18 @@ impl Engine {
                 "Several installations match. Ask the owner to open the intended copy."
             );
             let before = self.read_list().await?;
+            // One more window of an app that is open, beside those of another agent.
+            if r["own"] == true {
+                let of_it = |w: &&V| string(&w["app"]).eq_ignore_ascii_case(name);
+                let pid = before.iter().find(of_it).and_then(|w| w["pid"].as_u64());
+                let one = match pid.and_then(|p| u32::try_from(p).ok()) {
+                    Some(pid) => self.one_more(r, name, pid).await?,
+                    None => None,
+                };
+                return Ok(
+                    json!({"ok":true,"app":app,"windows":one.into_iter().collect::<Vec<_>>()}),
+                );
+            }
             // It opens behind what the person looks at, unless they asked to see it.
             let behind = r["show"] != true && crate::tidy::at_work();
             let open = |front: bool| {

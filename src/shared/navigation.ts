@@ -14,7 +14,7 @@ export type Navigation =
   | { op: 'window'; windowId: string; action: 'focus' | 'restore' | 'minimize' }
   | { op: 'window'; windowId: string; action:'quit'; expectedApp:string }
   // show: in front of the person, because they want to see it. for: the agent it is opened for.
-  | { op: 'launch'; app: string; browser?: string; show?: true; for?: string }
+  | { op: 'launch'; app: string; browser?: string; show?: true; own?: true; for?: string }
   // Closes what this agent opened. note: a window that came up with one of its steps.
   | { op: 'tidy'; action: 'close'; keep?: string; for?: string; skip?: string[]; shared?: string[] }
   // show: the user has it now.
@@ -68,7 +68,8 @@ export function navigation(r: Record<string, unknown>): Navigation {
       const app = field('app').trim();
       if (!/^[\p{L}\p{N}][\p{L}\p{N} ._+&()'-]{0,95}$/u.test(app) || /\.\.|\.(exe|com|lnk|bat|cmd|ps1|app)$|^(pairkite|windowharbor)$/i.test(app))
         throw new Error('Use an installed application name without a path or arguments, or a full web address starting with https://.');
-      return { op: 'launch', app, ...show, ...own };
+      // One more window of an app that is open, beside those of another agent.
+      return { op: 'launch', app, ...show, ...(r.own === true ? { own: true as const } : {}), ...own };
     }
     case 'tidy': {
       const own = r.for === undefined ? {} : { for: field('for') };

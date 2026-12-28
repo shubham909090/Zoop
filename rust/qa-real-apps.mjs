@@ -321,7 +321,7 @@ await job('drag a file into a folder', async () => {
   await call('drag', { window: 'Zoop files', from: letter, to: 'Box' });
   need(await until(() => existsSync(join(box, 'letter.txt'))), 'the file is not in the folder');
   need(existsSync(join(place, 'list.txt')), 'another file was moved too');
-  await call('press_key', { window: 'Zoop files', key: win ? 'alt+f4' : 'cmd+w' });
+  await call('press_key', { window: 'Zoop files', key: win ? 'ctrl+w' : 'cmd+w' });
 });
 
 await job('leave nothing behind', async () => {
@@ -349,13 +349,13 @@ await job('leave nothing behind', async () => {
   need(!win || !left.some((w) => /Of the person and \d+ more/.test(w)), 'pages of the agent are left next to the one of the person');
 });
 
-if (win) await job('a page and a link of it in the window of the person', async () => {
+if (win) await job('a page and a link of it next to the window of the person', async () => {
   let r = await call('open_website', { url: `${site}/play` });
   need(/Card/.test(r.text), 'the page is not shown');
   r = await call('click', { control: 'More' });
   need(!r.failed, 'the link was not opened');
   await pause(1500);
-  need(windows().some((w) => /Report and 2 more/.test(w.title)), 'the link opened no tab');
+  need(windows().some((w) => /Report and 1 more/.test(w.title)), 'the link opened no tab next to its page');
   await call('clean_up');
   await pause(1500);
   const left = windows().filter((w) => /edge/i.test(w.app)).map((w) => w.title);

@@ -303,6 +303,17 @@ pub fn forget_remote() {
     JOURNAL.lock().unwrap().retain(|who, _| here(who));
     UNSURE.lock().unwrap().retain(|who, _| here(who));
 }
+/// An app that another agent still works in is closed by that one, when it is done there too.
+fn hand_on(app: Opened) -> Option<Opened> {
+    let mut all = JOURNAL.lock().unwrap();
+    let there = |o: &Opened| o.pid == app.pid && !matches!(o.what, What::App(_));
+    let Some((next, theirs)) = all.iter_mut().find(|(_, l)| l.iter().any(there)) else {
+        return Some(app);
+    };
+    STARTED.lock().unwrap().insert(app.pid, next.clone());
+    theirs.push(app);
+    None
+}
 fn journal(who: &str, app: &str, pid: u32, what: What) {
     let ids = match &what {
         What::Window(id) => std::slice::from_ref(id),
@@ -740,6 +751,9 @@ impl Engine {
         if r["action"] == "note" {
             return self.note(r).await;
         }
+        // One at a time: the last agent in an app is the one that closes it.
+        static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+        let _one = ONE.lock().await;
         let who = string(&r["for"]).to_owned();
         let keep = string(&r["keep"]).trim().to_lowercase();
         let taken: Vec<&str> = r["skip"]
@@ -859,15 +873,19 @@ impl Engine {
                         tokio::time::sleep(Duration::from_millis(150)).await;
                         wins = self.live_windows().await?;
                         gone
-                    } else if self.look_at_tabs(id, false).await? && !used(id) {
-                        // The user opened more in it. Only the pages of the agent go.
+                    } else if self.look_at_tabs(id, false).await?
+                        && (!used(id) || validation::browser(&o.app))
+                    {
+                        // The user opened more in it. Only the pages of the agent go, and not the
+                        // one that they look at.
                         let tabs = TABS.lock().unwrap().get(id).cloned();
                         let own = tabs.filter(|t| t.browser).map(|t| t.own);
                         for tab in own.into_iter().flatten() {
                             let n = blocking(move || native::tab_by(pid, wid, tab)).await?;
-                            if let Some(n) = n
-                                && self.close_tab(pid, id, n).await
-                            {
+                            let Some(n) = n else { continue };
+                            if used(id) && blocking(move || native::tab_on(pid, wid, n)).await? {
+                                native::tab_forget(n);
+                            } else if self.close_tab(pid, id, n).await {
                                 closed.push(format!("a tab in {}", o.app));
                             }
                         }
@@ -920,11 +938,17 @@ impl Engine {
                         .iter()
                         .all(|w| old(w) && !(theirs && w["focused"] == true))
                     {
-                        if asks.iter().all(|a| a["app"] != o.app.as_str()) {
-                            open.push(label);
-                        }
                         // It can still go when its last window is gone.
-                        rest.push(o);
+                        let asked = asks.iter().any(|a| a["app"] == o.app.as_str());
+                        match hand_on(o) {
+                            Some(o) => {
+                                rest.push(o);
+                                if !asked {
+                                    open.push(label);
+                                }
+                            }
+                            None => open.push(format!("{label}, as another agent works in it")),
+                        }
                         continue;
                     }
                     // A browser can bring back its last windows, and the user went on in them.
@@ -1068,20 +1092,20 @@ impl Engine {
         }
         done >= 0
     }
-    /// A new window of this browser for an agent, and whether it goes to the page already. Else the
-    /// page has to be opened, and then comes up in there.
+    /// One more window of an app that runs, for this agent, the way a person gets one: File > New.
     #[cfg(target_os = "macos")]
-    pub async fn own_window(&self, r: &V, app: &str, pid: u32) -> Result<Option<(V, bool)>> {
+    pub async fn one_more(&self, r: &V, app: &str, pid: u32) -> Result<Option<V>> {
         let of = |wins: Vec<V>| -> Vec<V> {
             let mut wins = wins;
             wins.retain(|w| pid_of(w) == pid && w["accessible"] != false);
             wins
         };
         let (before, since) = (of(self.live_windows().await?), Instant::now());
-        if !blocking(move || native::new_window(pid)).await? {
+        let by_name = !validation::browser(app);
+        if !blocking(move || native::new_window(pid, by_name)).await? {
             return Ok(None);
         }
-        while since.elapsed() < Duration::from_secs(2) {
+        while since.elapsed() < Duration::from_secs(if by_name { 5 } else { 2 }) {
             tokio::time::sleep(Duration::from_millis(60)).await;
             let wins = of(self.live_windows().await?);
             let new = |w: &&V| before.iter().all(|b| b["windowId"] != w["windowId"]);
@@ -1089,18 +1113,27 @@ impl Engine {
                 continue;
             };
             self.came_up(r, app, &before, &wins, since, true);
-            let id = number(string(&w["windowId"]));
-            // Its address bar takes a moment to be there.
-            for _ in 0..8 {
-                let address = string(&r["app"]).to_owned();
-                if blocking(move || native::go_to(pid, id, &address)).await? {
-                    return Ok(Some((w, true)));
-                }
-                tokio::time::sleep(Duration::from_millis(100)).await;
-            }
-            return Ok(Some((w, false)));
+            return Ok(Some(w));
         }
         Ok(None)
+    }
+    /// A new window of this browser for an agent, and whether it goes to the page already. Else the
+    /// page has to be opened, and then comes up in there.
+    #[cfg(target_os = "macos")]
+    pub async fn own_window(&self, r: &V, app: &str, pid: u32) -> Result<Option<(V, bool)>> {
+        let Some(w) = self.one_more(r, app, pid).await? else {
+            return Ok(None);
+        };
+        let id = number(string(&w["windowId"]));
+        // Its address bar takes a moment to be there.
+        for _ in 0..8 {
+            let address = string(&r["app"]).to_owned();
+            if blocking(move || native::go_to(pid, id, &address)).await? {
+                return Ok(Some((w, true)));
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        Ok(Some((w, false)))
     }
     /// The browser window that shows the page just opened, and how it can be closed again.
     pub async fn page_opened(
@@ -1363,7 +1396,7 @@ pub mod native {
         fn zoop_page(pid: u32, wid: u32, buf: *mut c_char, n: usize) -> i32;
         fn zoop_default_browser(buf: *mut c_char, n: usize) -> i32;
         fn zoop_main_window(pid: u32) -> u32;
-        fn zoop_new_window(pid: u32) -> i32;
+        fn zoop_new_window(pid: u32, by_name: i32) -> i32;
         fn zoop_go_to(pid: u32, wid: u32, address: *const c_char) -> i32;
         fn zoop_page_text(pid: u32, wid: u32) -> *mut c_char;
         fn free(p: *mut std::ffi::c_void);
@@ -1448,8 +1481,8 @@ pub mod native {
         std::ffi::CString::new(address)
             .is_ok_and(|a| unsafe { zoop_go_to(pid, wid as u32, a.as_ptr()) } == 1)
     }
-    pub fn new_window(pid: u32) -> bool {
-        unsafe { zoop_new_window(pid) == 1 }
+    pub fn new_window(pid: u32, by_name: bool) -> bool {
+        unsafe { zoop_new_window(pid, by_name.into()) == 1 }
     }
     pub fn tab_title(_: usize, n: i64) -> Option<String> {
         let mut buf = [0 as c_char; 1024];
@@ -1576,4 +1609,26 @@ mod tests {
         assert_eq!(all.remove("test-a").unwrap().len(), 2);
         assert_eq!(all.remove("test-b").unwrap().len(), 1);
     }
+}
+#[test]
+fn an_app_goes_on_to_the_agent_that_is_still_in_it() {
+    let app = Opened {
+        app: "Handed".into(),
+        pid: 900_001,
+        what: What::App(vec!["w-90001".into()]),
+    };
+    // Nobody else is in it: it stays with the one that opened it.
+    let app = hand_on(app).unwrap();
+    journal(
+        "hand-ben",
+        "Handed",
+        900_001,
+        What::Window("w-90002".into()),
+    );
+    assert!(hand_on(app).is_none());
+    let has = |o: &Opened| matches!(o.what, What::App(_));
+    assert!(JOURNAL.lock().unwrap()["hand-ben"].iter().any(has));
+    assert_eq!(STARTED.lock().unwrap()[&900_001], "hand-ben");
+    JOURNAL.lock().unwrap().remove("hand-ben");
+    STARTED.lock().unwrap().remove(&900_001);
 }

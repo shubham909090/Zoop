@@ -932,7 +932,8 @@ int zoop_go_to(unsigned int pid, unsigned int wid, const char *address) {
     }
 }
 // File > New Window, by its shortcut cmd+N, so in any language. The app need not be in front.
-int zoop_new_window(unsigned int pid) {
+// In apps other than browsers cmd+N can also make an event or a note: there it goes by its name.
+int zoop_new_window(unsigned int pid, int by_name) {
     @autoreleasepool {
         if (!AXIsProcessTrusted()) return 0;
         AXUIElementRef app = AXUIElementCreateApplication((pid_t)pid);
@@ -945,8 +946,13 @@ int zoop_new_window(unsigned int pid) {
             for (id menu in zoop_children((__bridge AXUIElementRef)top))
                 for (id item in zoop_children((__bridge AXUIElementRef)menu))
                     if ([zoop_attr((__bridge AXUIElementRef)item,kAXMenuItemCmdCharAttribute) isEqual:@"N"] &&
-                        [zoop_attr((__bridge AXUIElementRef)item,kAXMenuItemCmdModifiersAttribute) isEqual:@0])
+                        [zoop_attr((__bridge AXUIElementRef)item,kAXMenuItemCmdModifiersAttribute) isEqual:@0]) {
+                        id name = zoop_attr((__bridge AXUIElementRef)item,kAXTitleAttribute);
+                        NSString *own = @"^New( (.* )?(Window|Document|File|Spreadsheet|Presentation|Workbook|Image))?(…|\\.{3})?$";
+                        if (by_name && !([name isKindOfClass:NSString.class] &&
+                            [name rangeOfString:own options:NSRegularExpressionSearch].length)) return 0;
                         return AXUIElementPerformAction((__bridge AXUIElementRef)item,kAXPressAction)==kAXErrorSuccess;
+                    }
         return 0;
     }
 }
