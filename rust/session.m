@@ -597,7 +597,12 @@ int zoop_window_close(unsigned int pid, unsigned int wid) {
         AXUIElementSetMessagingTimeout(app, 2);
         id w = zoop_window(app, wid);
         CFRelease(app);
-        return zoop_press_part(w, kAXCloseButtonAttribute);
+        if (zoop_press_part(w, kAXCloseButtonAttribute) || zoop_press_part(w, kAXCancelButtonAttribute)) return 1;
+        // Many apps start with an Open panel. It goes with Cancel, and nothing is opened.
+        int left = 1500;
+        NSMutableArray *cancel = [NSMutableArray new];
+        if (w) zoop_controls((__bridge AXUIElementRef)w,@[@"AXButton"],@"CancelButton",@"",0,&left,cancel);
+        return cancel.count == 1 && AXUIElementPerformAction((__bridge AXUIElementRef)cancel[0],kAXPressAction)==kAXErrorSuccess;
     }
 }
 // A question hangs in this window, or in one of its own that holds the whole app.
