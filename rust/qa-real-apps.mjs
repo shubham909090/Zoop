@@ -163,6 +163,13 @@ $h = (Get-Process notepad | ? { $_.MainWindowTitle -match 'in-front' } | select 
   for (const part of ['name=Ben Okri', 'country=Peru', 'news=on']) need(sent.includes(part), `missing ${part} in ${sent}`);
 });
 
+await job('an app that is already open', async () => {
+  const r = await call('open_app', { name: win ? 'Notepad' : 'TextEdit' });
+  need(!r.failed && /In front/.test(r.text), 'its text is not shown');
+  try { win ? execFileSync('taskkill', ['/f', '/im', 'notepad.exe'], { stdio: 'ignore' }) : execFileSync('pkill', ['-x', 'TextEdit']); } catch {}
+  await pause(1500);
+});
+
 const editor = win ? 'Notepad' : 'TextEdit', words = 'Milk, eggs and 2 lemons';
 await job(`write and save in ${editor}`, async () => {
   let r = await call('open_app', { name: editor });

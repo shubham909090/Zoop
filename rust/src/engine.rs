@@ -555,6 +555,11 @@ impl Engine {
                     .iter()
                     .find_map(|&name| w["state"][name].as_bool().or_else(|| w[name].as_bool()))
             };
+            // Windows keeps the menus and hints of an app in small windows of their own. What is in
+            // them reads as a part of the app's window.
+            if w["title"] == "PopupHost" && flag(["is_focused", "focused"]) != Some(true) {
+                continue;
+            }
             let minimized = flag(["minimized", "is_minimized"]);
             let mut readable = flag(["accessible", "is_accessible"]);
             // The app will come: until then there is nothing in this window to use.
@@ -2762,7 +2767,7 @@ async fn snapshot_scoping_and_single_delivery() -> Result<()> {
         &script,
         r#"#!/bin/sh
 case "$1" in
-list-windows) echo '{"ok":true,"data":[{"id":"w-1","app_name":"Fixture","pid":987654,"state":{"is_focused":true}},{"id":"w-2","app_name":"Other","pid":987655}]}' ;;
+list-windows) echo '{"ok":true,"data":[{"id":"w-1","app_name":"Fixture","pid":987654,"state":{"is_focused":true}},{"id":"w-2","app_name":"Other","pid":987655},{"id":"w-3","app_name":"Fixture","title":"PopupHost","pid":987654}]}' ;;
 snapshot)
   case "$2" in --window-id=w-1) n=1 ;; --window-id=w-2) n=2 ;; *) exit 1 ;; esac
   if test -e seen; then gen=B; else gen=A; fi
@@ -2787,6 +2792,8 @@ esac
     )?;
     fs::set_permissions(&script, fs::Permissions::from_mode(0o700))?;
     let e = Engine::new(script);
+    // The small window of an app's menu is not a window to work in.
+    assert_eq!(e.live_windows().await?.len(), 2);
     let r1 = json!({"op":"snapshot","windowId":"w-1"});
     let r2 = json!({"op":"snapshot","windowId":"w-2"});
     let (a, b) = tokio::try_join!(e.run(&r1), e.run(&r2))?;
