@@ -171,7 +171,7 @@ struct Control {
 }
 impl Control {
     fn key(&self) -> String {
-        format!("{}\n{}", self.name, self.row.to_lowercase())
+        format!("{}\n{}", self.name, loose(&self.row))
     }
     fn in_row(&self) -> String {
         if self.row.is_empty() {
@@ -375,7 +375,6 @@ fn host_of(address: &str) -> String {
 fn page_of(address: &str) -> String {
     let a = address.trim();
     let a = a.split_once("://").map_or(a, |(_, rest)| rest);
-    let a = a.split('#').next().unwrap_or_default();
     a.trim_start_matches("www.")
         .trim_end_matches('/')
         .to_owned()
@@ -1088,8 +1087,9 @@ impl Simple {
                 return Ok(one.clone());
             }
             // It was there, but on another page or outside the search: show it first.
-            let (label, called) = (one.label.clone(), one.called());
-            let now = self.read(&window, &label, 1).await?;
+            let called = one.called();
+            let find = [&one.label, &one.cell][usize::from(one.label.is_empty())].clone();
+            let now = self.read(&window, &find, 1).await?;
             bail!("{} {called}, use it as shown here:\n{now}", UNSEEN);
         }
         let mut now = self.read(&window, "", 1).await?;
@@ -1193,7 +1193,8 @@ impl Simple {
             .iter()
             .filter(|c| c.window == window && is_field(&c.role))
             .collect();
-        let which = if boxes.len() > 8 || boxes.iter().any(|c| c.number.is_some()) {
+        let unnamed = |c: &&Control| c.number.is_some() || c.called().is_empty();
+        let which = if boxes.len() > 8 || boxes.iter().any(unnamed) {
             "the text box you mean, as it is in this list:".to_owned()
         } else {
             let names: Vec<String> = boxes.iter().map(|c| c.called()).collect();
@@ -1487,8 +1488,8 @@ impl Simple {
         let host = host_of(&url);
         let mut maybe: Vec<V> = v["windows"].as_array().cloned().unwrap_or_default();
         // Another window may change its title at the same moment. The address decides: this very
-        // one, or after a moment, as sites send you on, the same site. Two such windows decide
-        // nothing.
+        // one. Sites send you on, so after a moment the same site will do too, but only when the
+        // browser has no other window. Otherwise it is for the model to say.
         for round in 0..6 {
             let (mut there, mut near) = (vec![], vec![]);
             for w in &maybe {
@@ -1513,8 +1514,14 @@ impl Simple {
                     }
                 }
             }
-            if there.is_empty() && round > 1 {
-                there = near;
+            if there.is_empty()
+                && round > 1
+                && let [one] = near.as_slice()
+            {
+                let wins = self.windows().await?;
+                if wins.iter().filter(|w| w["app"] == one["app"]).count() == 1 {
+                    there = near;
+                }
             }
             if let [one] = there.as_slice() {
                 self.expect(one).await?;
@@ -2313,6 +2320,54 @@ mod tests {
         assert_eq!(log.lock().unwrap().last().unwrap()["ref"], "@a:3");
     }
     #[tokio::test]
+    async fn a_cell_on_page_two_is_shown_when_asked_for() {
+        let all: Vec<V> = (1..200u32)
+            .map(|n| json!({"role":"cell","value":format!("v{n}"),"cell":format!("B{n}"),"ref":format!("@a:{n}")}))
+            .collect();
+        let (mut s, ..) = scene(json!(all));
+        s.call("read_window", &json!({})).await;
+        let call = json!({"control":"B180","text":"Paris"});
+        assert!(s.call("type_text", &call).await.0.contains("cell B180"));
+        assert!(!s.call("type_text", &call).await.2);
+    }
+    #[tokio::test]
+    async fn an_opened_site_is_never_mixed_up_with_another_window() {
+        let bar = |at: &str| {
+            json!([{"role":"textfield","name":"Address","value":at,"ref":"@a:1"},
+            {"role":"webarea","name":"Mail"},{"role":"button","name":"Delete","ref":"@a:2"}])
+        };
+        for (address, others, chosen) in [
+            ("mail.example.com/#inbox/a", 1, true),
+            ("mail.example.com/#inbox/b", 1, false),
+            ("mail.example.com/#inbox/b", 0, true),
+        ] {
+            let (mut s, _, wins, _) = scene(bar(address));
+            let mut open = vec![json!({"windowId":"w-1","app":"Chrome","title":"new"})];
+            if others > 0 {
+                open.push(json!({"windowId":"w-2","app":"Chrome","title":"T","accessible":false}));
+            }
+            // The first look is from before: this window had another title then.
+            *wins.lock().unwrap() = json!([{"windowId":"w-1","app":"Chrome","title":"old"},
+                {"windowId":"w-2","app":"Chrome","title":"T","accessible":false}]);
+            let later = wins.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                *later.lock().unwrap() = json!(open);
+            });
+            let (text, ..) = s
+                .call(
+                    "open_website",
+                    &json!({"url":"https://mail.example.com/#inbox/a"}),
+                )
+                .await;
+            assert_eq!(
+                text.contains("choose its browser window"),
+                !chosen,
+                "{text}"
+            );
+        }
+    }
+    #[tokio::test]
     async fn an_unnamed_box_is_asked_for_by_the_number_shown() {
         let (mut s, _, _, log) = scene(json!([{"role":"textfield","name":"","ref":"@a:1"}]));
         s.call("read_window", &json!({})).await;
@@ -2327,10 +2382,11 @@ mod tests {
     #[test]
     fn addresses_as_browsers_write_them() {
         assert_eq!(
-            page_of("https://www.example.com/orders/12#top"),
+            page_of("https://www.example.com/orders/12"),
             page_of("example.com/orders/12/")
         );
         assert_ne!(page_of("example.com/a"), page_of("example.com/b"));
+        assert_ne!(page_of("example.com/#a"), page_of("example.com/#b"));
     }
     #[test]
     fn a_page_on_windows_is_a_document_with_controls() {
