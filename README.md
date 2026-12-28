@@ -2,7 +2,7 @@
 
 **Your model can already think. Zoop gives it hands.** It opens, reads, clicks and types in the real apps on your Mac or Windows PC. The model needs no vision and no computer-use training: if it can call a tool, it can use Zoop, from a small open model in LM Studio to Claude Code and Codex.
 
-> **An 8B model running on a laptop did 6 of 6 desktop jobs it had never seen.** With our full tool set, made for big agents, the same model had managed 1 of 6. [See the test and run it yourself](docs/small-models.md).
+> **An 8B open model on a laptop: 18 of 18 jobs on our simulated desktop.** Six of them it met for the first time. With tools made for big agents, the same model managed 1 of 6. [See the test and run it yourself](docs/small-models.md).
 
 Instead of a screenshot, the model gets a short list, and answers with a name:
 
@@ -18,7 +18,7 @@ button "Submit"
 
 It's also **AnyDesk for AI agents**: with their permission, your agent can help on a friend's or customer's computer. They don't need an AI subscription.
 
-[Download](#downloads) · [Website](https://shubham909090.github.io/Zoop/) · [npm](https://www.npmjs.com/package/@zoophq/cli) · [Small-model test](docs/small-models.md) · [How it works](docs/guide.md)
+[Download](#downloads) · [Website](https://shubham909090.github.io/Zoop/) · [Small-model test](docs/small-models.md) · [How it works](docs/guide.md)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/zoop-home.png">
@@ -46,11 +46,11 @@ It's also **AnyDesk for AI agents**: with their permission, your agent can help 
 
 1. **Install Zoop** for [Mac (Apple silicon)](https://github.com/shubham909090/Zoop/releases/latest/download/Zoop-arm64.dmg) or [Windows x64](https://github.com/shubham909090/Zoop/releases/latest/download/Zoop-Setup-x64.exe).
 2. **Connect your AI app:**
-   - One click: [LM Studio](https://lmstudio.ai/install-mcp?name=zoop&config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsIkB6b29waHEvY2xpIiwibWNwIiwibG9jYWwiXX0%3D) · [Cursor](https://cursor.com/en/install-mcp?name=Zoop&config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsIkB6b29waHEvY2xpIiwibWNwIiwibG9jYWwiXX0%3D) · [VS Code](https://insiders.vscode.dev/redirect/mcp/install?name=zoop&config=%7B%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22%40zoophq%2Fcli%22%2C%22mcp%22%2C%22local%22%5D%7D) · [Goose](https://block.github.io/goose/extension?cmd=npx&arg=-y&arg=%40zoophq%2Fcli&arg=mcp&arg=local&id=zoop&name=Zoop&description=Use%20the%20apps%20on%20this%20computer) (needs Node 22+)
-   - Cline, Jan, Claude Desktop or any other MCP app: copy the settings from **Agent setup** in Zoop, or use
-     `{ "mcpServers": { "zoop": { "command": "npx", "args": ["-y", "@zoophq/cli", "mcp", "local"] } } }`
-   - Claude Code: `/plugin install zoop --marketplace shubham909090/Zoop`
-   - Codex: `npm i -g @zoophq/cli`, then `zoop skill install codex`
+   - **One click on a Mac:** [LM Studio](https://lmstudio.ai/install-mcp?name=zoop&config=eyJjb21tYW5kIjoiL0FwcGxpY2F0aW9ucy9ab29wLmFwcC9Db250ZW50cy9NYWNPUy96b29wLWNsaSIsImFyZ3MiOlsibWNwIiwibG9jYWwiXX0%3D) · [Cursor](https://cursor.com/en/install-mcp?name=Zoop&config=eyJjb21tYW5kIjoiL0FwcGxpY2F0aW9ucy9ab29wLmFwcC9Db250ZW50cy9NYWNPUy96b29wLWNsaSIsImFyZ3MiOlsibWNwIiwibG9jYWwiXX0%3D) · [VS Code](https://insiders.vscode.dev/redirect/mcp/install?name=zoop&config=%7B%22command%22%3A%22%2FApplications%2FZoop.app%2FContents%2FMacOS%2Fzoop-cli%22%2C%22args%22%3A%5B%22mcp%22%2C%22local%22%5D%7D) · [Goose](https://block.github.io/goose/extension?cmd=%2FApplications%2FZoop.app%2FContents%2FMacOS%2Fzoop-cli&arg=mcp&arg=local&id=zoop&name=Zoop&description=Use%20the%20apps%20on%20this%20computer)
+   - **Windows, or any other MCP app** (Cline, Jan, Claude Desktop...): open **Agent setup** in Zoop, choose "LM Studio, Cline, Goose and other AI apps" and copy the settings. They look like this:
+     `{ "mcpServers": { "zoop": { "command": "/Applications/Zoop.app/Contents/MacOS/zoop-cli", "args": ["mcp", "local"] } } }`
+   - **Claude Code:** `/plugin install zoop --marketplace shubham909090/Zoop`
+   - **Codex:** install the command line below, then run `zoop skill install codex`
 3. **Ask for something:** *"Open Notes and write down my shopping list."* The first time, choose **Always allow** once. That's it.
 
 ## Made for small and open models
@@ -111,7 +111,7 @@ Zoop is a small native app (Rust and Tauri) and updates itself. Coming from Zoop
 The [Node CLI](docs/cli.md) works with the desktop app, and on its own for joining another computer (`zoop join`) or testing this one (`zoop here`). The owner always approves access in a desktop app.
 
 ```sh
-npm i -g @zoophq/cli
+npm i -g https://github.com/shubham909090/Zoop/releases/latest/download/zoop-cli.tgz   # Node 22+
 zoop help
 ```
 

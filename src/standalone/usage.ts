@@ -2,7 +2,7 @@
 /** The npm package leaves these out: most people use the Zoop app, and they weigh 70 MB. */
 export const PARTS_HINT =
   'Running without the Zoop app needs three more parts. Install them once, then run this again:\n' +
-  'npm install -g @zoophq/cli @roamhq/wrtc@0.10.0 @number0/iroh@1.2.0 agent-desktop@1.4.1';
+  'npm install -g @roamhq/wrtc@0.10.0 @number0/iroh@1.2.0 agent-desktop@1.4.1';
 export const usage = `Standalone · no desktop install on this computer
   zoop space NAME join | peer ... | watch | archive ...   independent computer or VM
   zoop vm list | start UUID  open a local VirtualBox guest for a separate desktop

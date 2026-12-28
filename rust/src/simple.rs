@@ -24,6 +24,7 @@ const MAC: bool = cfg!(target_os = "macos");
 const CHANGED: &str = "The window changed, so nothing was done.";
 const SAME: &str = " Nothing in the window changed.";
 const CALM: &str = " The window looks the same, which is normal for many commands.";
+const UNSEEN: &str = "That was not in the list you saw, so nothing was done yet. If you want";
 const END: &str = " Nothing new came up: this is the end, or the list already has everything.";
 const NO_TEXT_BOX: &str = "This window has no text box yet, so nothing was typed.";
 
@@ -163,6 +164,10 @@ struct Control {
     row: String,
     /// Only for a control its name does not settle.
     number: Option<u64>,
+    /// What the list says after the label: (empty), on, disabled...
+    state: String,
+    /// The model has seen it in a list.
+    shown: bool,
 }
 impl Control {
     fn key(&self) -> String {
@@ -175,7 +180,20 @@ impl Control {
             format!(" in row \"{}\"", self.row)
         }
     }
-    /// Every way to write this control that counts, in the form of `loose`.
+    /// The label exactly as the list has it, whole or without its kind or state.
+    fn exact(&self) -> Vec<String> {
+        let mut ways = vec![];
+        if !self.name.is_empty() && !number_name(&self.name) {
+            ways.push(self.name.clone());
+        }
+        let own = plain(&self.called());
+        let whole = format!("{} {own}", kind_of(&self.role));
+        ways.push(format!("{whole}{}", plain(&self.state)));
+        ways.push(format!("{whole} {}", plain(&self.state)));
+        ways.extend([own, whole]);
+        ways
+    }
+    /// Every other way to write it that counts, in the form of `loose`.
     fn ways(&self) -> Vec<String> {
         let kind = kind_of(&self.role);
         let kinds: &[&str] = match kind {
@@ -253,8 +271,8 @@ pub struct Simple {
     seen: (String, u64),
     /// The last call, and how often it came in a row without any effect.
     tries: (String, u32),
-    /// A text box was clicked last, so the cursor is in it.
-    cursor: bool,
+    /// The window with the cursor in a text box, because it was clicked or typed into.
+    cursor: Option<String>,
 }
 
 /// The control a call means, as the model wrote it.
@@ -360,6 +378,19 @@ fn is_field(role: &str) -> bool {
         || ["field", "textarea", "textbox", "combobox", "document"]
             .iter()
             .any(|r| role.contains(r))
+}
+/// Where the web page starts. Windows calls it a document, like the text of an editor, but only
+/// a page has controls inside.
+fn page_at(all: &[V]) -> Option<usize> {
+    let depth = |c: &V| c["depth"].as_u64().unwrap_or(0);
+    all.iter().enumerate().position(|(i, c)| {
+        c["role"] == "webarea"
+            || c["role"] == "document"
+                && all[i + 1..]
+                    .iter()
+                    .take_while(|n| depth(n) > depth(c))
+                    .any(|n| n["ref"].is_string())
+    })
 }
 fn flag(args: &V, name: &str) -> bool {
     args[name] == true || string(&args[name]).eq_ignore_ascii_case("true")
@@ -494,7 +525,7 @@ impl Simple {
             typing: Typing::default(),
             seen: Default::default(),
             tries: Default::default(),
-            cursor: false,
+            cursor: None,
         }
     }
     /// One tool call. The text is the whole answer; the flag says it failed.
@@ -698,10 +729,13 @@ impl Simple {
             out +=
                 "This window has a private field (password or code). Ask the user to fill it in.\n";
         }
-        let empty = vec![];
-        let all = v["controls"].as_array().unwrap_or(&empty);
+        let mut all = v["controls"].as_array().cloned().unwrap_or_default();
+        let page_at = page_at(&all);
+        if let Some(at) = page_at {
+            all[at]["role"] = json!("webarea");
+        }
         // A browser lists its toolbar first. Show the page first, then the toolbar.
-        let page_at = all.iter().position(|c| c["role"] == "webarea").unwrap_or(0);
+        let (is_page, page_at) = (page_at.is_some(), page_at.unwrap_or(0));
         let address = all[..page_at]
             .iter()
             .filter(|c| c["role"] == "textfield" && c["ref"].is_string())
@@ -712,22 +746,25 @@ impl Simple {
         let mut lines: Vec<Line> = vec![];
         let mut typing = Typing {
             window: id.to_owned(),
-            page: all.iter().any(|c| c["role"] == "webarea"),
+            page: is_page,
             whole: v["complete"] == true,
             ..Typing::default()
         };
-        // The address bar is not where the text of a page goes.
-        for c in all[page_at..].iter().filter(|c| c["ref"].is_string()) {
-            if !is_field(string(&c["role"])) {
+        for (i, c) in all.iter().enumerate() {
+            if !c["ref"].is_string() || !is_field(string(&c["role"])) {
                 continue;
             }
-            typing.fields += 1;
             let has = |s: &str| {
                 c["states"]
                     .as_array()
                     .is_some_and(|a| a.iter().any(|x| x == s))
             };
             typing.focused |= has("focused");
+            // The address bar is not where the text of a page goes.
+            if i < page_at {
+                continue;
+            }
+            typing.fields += 1;
             typing.only =
                 (typing.fields == 1 && string(&c["value"]).is_empty() && !has("disabled"))
                     .then(|| string(&c["ref"]).to_owned());
@@ -817,6 +854,8 @@ impl Simple {
                     cell,
                     row: short(string(&c["row"]), 60),
                     number: None,
+                    state: line.clone(),
+                    shown: false,
                 }),
                 heading: false,
                 text: line,
@@ -846,7 +885,7 @@ impl Simple {
         // Everything that was read, also what is too long to show.
         let mut look = std::hash::DefaultHasher::new();
         title.hash(&mut look);
-        for c in all {
+        for c in &all {
             for k in ["role", "name", "description", "value", "cell", "row"] {
                 string(&c[k]).hash(&mut look);
             }
@@ -909,6 +948,7 @@ impl Simple {
                 self.next += 1;
             }
             if here {
+                c.shown = true;
                 out += kind_of(&c.role);
                 if !c.cell.is_empty() {
                     out += &format!(" {}", c.cell);
@@ -994,11 +1034,28 @@ impl Simple {
             !name.is_empty(),
             "Say which control: its name as shown, e.g. Save."
         );
-        let window = self.target(&window_of(args)).await?;
+        let mut window = self.target(&window_of(args)).await?;
+        // A number is given once, so it says its own window too.
+        let number = loose(&name);
+        if window_of(args).is_empty()
+            && number_name(&number)
+            && let Some(c) = self
+                .controls
+                .iter()
+                .find(|c| c.number.is_some_and(|n| number == format!("#{n}")))
+        {
+            window = c.window.clone();
+        }
         self.on(&window);
         let found = self.named(&window, &name, kind);
         if let [one] = found.as_slice() {
-            return Ok(one.clone());
+            if one.shown {
+                return Ok(one.clone());
+            }
+            // It was there, but on another page or outside the search: show it first.
+            let (label, called) = (one.label.clone(), one.called());
+            let now = self.read(&window, &label, 1).await?;
+            bail!("{} {called}, use it as shown here:\n{now}", UNSEEN);
         }
         let mut now = self.read(&window, "", 1).await?;
         if found.is_empty() {
@@ -1021,7 +1078,7 @@ impl Simple {
             }
             if here {
                 bail!(
-                    "{} was not in the list you saw, so nothing was done yet. It is here now. If it is the right one, make the same call again:\n{now}",
+                    "{UNSEEN} {}, use it as shown here:\n{now}",
                     short(&name, 80)
                 );
             }
@@ -1096,14 +1153,18 @@ impl Simple {
     /// The controls whose whole label this is: `Save`, `button "Save"`, `Save button`, `#12`,
     /// `"Delete" in row "Pay rent"`. Anything else is nothing, so it cannot be a wrong one.
     fn named(&self, window: &str, raw: &str, kind: Kind) -> Vec<Control> {
+        let here = || self.controls.iter().filter(|c| c.window == window);
         let pick = |said: &str| -> Vec<&Control> {
-            self.controls
-                .iter()
-                .filter(|c| c.window == window && c.ways().iter().any(|w| w == said))
+            here()
+                .filter(|c| c.ways().iter().any(|w| w == said))
                 .collect()
         };
-        let said = loose(raw);
-        let mut all = pick(&said);
+        // The very label first: "Report (1)" is not "Report 1".
+        let (whole, said) = (plain(raw), loose(raw));
+        let mut all: Vec<&Control> = here().filter(|c| c.exact().contains(&whole)).collect();
+        if all.is_empty() {
+            all = pick(&said);
+        }
         if all.is_empty() && said.parse::<u64>().is_ok() {
             all = pick(&format!("#{said}"));
         }
@@ -1165,7 +1226,7 @@ impl Simple {
                 let right = arg(args, &["button"]).eq_ignore_ascii_case("right");
                 let op = if right { "rightClick" } else { "click" };
                 self.act(&c, json!({"op":op,"ref":c.reference})).await?;
-                self.cursor = !right && is_field(&c.role);
+                self.cursor = (!right && is_field(&c.role)).then(|| c.window.clone());
                 let wait = if c.role == "link" { 1200 } else { 450 };
                 self.after(&format!("Clicked {}.", c.called()), wait)
                     .await?
@@ -1196,9 +1257,13 @@ impl Simple {
                 );
                 self.engine(json!({"op":"press","windowId":id,"key":key}))
                     .await?;
-                self.cursor |= key == "tab";
+                if key == "tab" {
+                    self.cursor = Some(id);
+                }
                 let wait = if key == "return" { 1200 } else { 450 };
                 let shown = self.after(&format!("Pressed {key}."), wait).await?;
+                // A shortcut may have moved the cursor: the empty box is no longer a safe guess.
+                self.typing.only = None;
                 if key.contains('+') {
                     shown.replacen(SAME, CALM, 1)
                 } else {
@@ -1278,7 +1343,7 @@ impl Simple {
                 self.engine(json!({"op":"visual","action":"point","frame":frame,"x":x,"y":y}))
                     .await?;
                 self.typing = Typing::default();
-                self.cursor = true;
+                self.cursor = window.clone();
                 if let Some(w) = window {
                     self.on(&w);
                 } else {
@@ -1377,8 +1442,7 @@ impl Simple {
                     continue;
                 };
                 let all = v["controls"].as_array().cloned().unwrap_or_default();
-                let page = all.iter().position(|c| c["role"] == "webarea");
-                let at = all[..page.unwrap_or(0)]
+                let at = all[..page_at(&all).unwrap_or(0)]
                     .iter()
                     .filter(|c| is_field(string(&c["role"])))
                     .any(|c| {
@@ -1390,7 +1454,7 @@ impl Simple {
                 }
             }
             if let [one] = there.as_slice() {
-                self.expect(one);
+                self.expect(one).await?;
                 return self.after(&format!("Opened {url}."), 900).await;
             }
             tokio::time::sleep(Duration::from_millis(700)).await;
@@ -1408,11 +1472,14 @@ impl Simple {
             listing(&wins)
         ))
     }
-    /// The window that was asked for is not news.
-    fn expect(&mut self, w: &V) {
+    /// The window that was asked for. Others that came up with it are not to be followed.
+    async fn expect(&mut self, w: &V) -> Result<()> {
+        let wins = self.windows().await?;
+        self.remember(&wins);
         let id = string(&w["windowId"]).to_owned();
         self.known.insert(id.clone(), string(&w["app"]).to_owned());
         self.on(&id);
+        Ok(())
     }
     /// Reads the window a launch reported, waiting a little for a slow one.
     async fn opened(&mut self, what: &str, v: &V) -> Result<String> {
@@ -1446,7 +1513,7 @@ impl Simple {
                 listing(&wins)
             ));
         };
-        self.expect(&own);
+        self.expect(&own).await?;
         self.after(&format!("Opened {what}."), 900).await
     }
     async fn type_text(&mut self, args: &V) -> Result<String> {
@@ -1509,7 +1576,7 @@ impl Simple {
                 Err(e) => return Err(e),
             }
             done = format!("Typed into {}.", c.called());
-            self.cursor = true;
+            self.cursor = Some(c.window.clone());
             c.window
         } else {
             let window = self.target(&window_of(args)).await?;
@@ -1517,7 +1584,7 @@ impl Simple {
                 self.read(&window, "", 1).await?;
             }
             let t = self.typing.clone();
-            let ready = self.cursor || t.focused;
+            let ready = self.cursor.as_ref() == Some(&window) || t.focused;
             ensure!(
                 ready || t.whole,
                 "Zoop could not read all of this window, so nothing was typed. Call type_text again with control set to the name of the text box."
@@ -1533,6 +1600,10 @@ impl Simple {
                 "This window has {} text boxes, so nothing was typed. Call type_text again with control set to the name of the right one.",
                 t.fields
             );
+            ensure!(
+                ready || t.fields == 0 || t.only.is_some(),
+                "It is not clear where the cursor is, so nothing was typed. Call type_text again with control set to the name of the text box."
+            );
             if let Some(only) = t.only.filter(|_| !ready) {
                 self.engine(json!({"op":"setValue","ref":only,"text":text}))
                     .await?;
@@ -1545,7 +1616,7 @@ impl Simple {
                     .await?;
             }
             self.on(&window);
-            self.cursor = true;
+            self.cursor = Some(window.clone());
             window
         };
         if enter {
@@ -2019,10 +2090,7 @@ mod tests {
             .unwrap()
             .push(json!({"role":"button","name":"Delete","ref":"@a:2"}));
         let (text, _, failed) = s.call("click", &json!({"control":"Delete"})).await;
-        assert!(
-            failed && text.contains("was not in the list you saw"),
-            "{text}"
-        );
+        assert!(failed && text.contains(UNSEEN), "{text}");
         assert!(log.lock().unwrap().is_empty());
         let (text, _, failed) = s.call("click", &json!({"control":"Delete"})).await;
         assert!(!failed, "{text}");
@@ -2119,14 +2187,76 @@ mod tests {
         assert_eq!(log.lock().unwrap().last().unwrap()["ref"], "@a:6");
     }
     #[tokio::test]
+    async fn the_very_label_wins_and_unseen_ones_are_shown_first() {
+        let b = |name: &str, n: usize| json!({"role":"button","name":name,"ref":format!("@a:{n}")});
+        let mut all = vec![b("(#1)", 1), b("Report (1)", 2), b("Report 1", 3)];
+        all.extend((4..64).map(|n| b(&format!("Item {n}"), n)));
+        all.extend([b("Delete", 90), b("Delete", 91)]);
+        let (mut s, _, _, log) = scene(json!(all));
+        let last = || log.lock().unwrap().last().map(|r| r["ref"].clone());
+        for (control, reference) in [
+            ("button \"Report (1)\"", "@a:2"),
+            ("button \"Report 1\"", "@a:3"),
+        ] {
+            s.call("read_window", &json!({})).await;
+            s.call("click", &json!({"control":control})).await;
+            assert_eq!(last(), Some(json!(reference)), "{control}");
+        }
+        // The twins further down have numbers already, but nobody has seen them.
+        let sent = log.lock().unwrap().len();
+        let twin = s.controls.iter().find(|c| c.reference == "@a:90");
+        let number = format!("#{}", twin.unwrap().number.unwrap());
+        let (text, _, failed) = s.call("click", &json!({"control":number})).await;
+        assert!(failed && text.contains(UNSEEN), "{text}");
+        assert_eq!(log.lock().unwrap().len(), sent);
+        let line = text.lines().rfind(|l| l.contains("\"Delete\"")).unwrap();
+        s.call("click", &json!({"control":line})).await;
+        assert_eq!(last(), Some(json!("@a:91")));
+    }
+    #[tokio::test]
+    async fn a_number_knows_its_window_and_the_cursor_too() {
+        let (mut s, _, wins, log) = scene(json!([
+            {"role":"button","name":"Go","ref":"@a:1"},
+            {"role":"button","name":"Go","ref":"@a:2"},
+            {"role":"textfield","name":"Name","ref":"@a:3"}]));
+        *wins.lock().unwrap() = json!([{"windowId":"w-1","app":"Notes","title":"T"},
+            {"windowId":"w-2","app":"Mail","title":"M"}]);
+        s.call("read_window", &json!({"window":"w-1"})).await;
+        s.call("read_window", &json!({"window":"w-2"})).await;
+        let call = json!({"control":"#1","window":"w-2"});
+        assert!(s.call("click", &call).await.2);
+        assert!(!s.call("click", &json!({"control":"#1"})).await.2);
+        assert_eq!(s.window.as_deref(), Some("w-1"));
+        // After a shortcut nobody knows where the cursor is, so the empty box is no guess.
+        s.call("press_key", &json!({"key":"cmd+k"})).await;
+        let sent = log.lock().unwrap().len();
+        assert!(s.call("type_text", &json!({"text":"x"})).await.2);
+        assert_eq!(log.lock().unwrap().len(), sent);
+    }
+    #[test]
+    fn a_page_on_windows_is_a_document_with_controls() {
+        let d = |role: &str, depth: u64, r: bool| {
+            let mut c = json!({"role":role,"depth":depth});
+            if r {
+                c["ref"] = json!("@a:1");
+            }
+            c
+        };
+        let page = [
+            d("edit", 2, true),
+            d("document", 2, true),
+            d("link", 4, true),
+        ];
+        assert_eq!(page_at(&page), Some(1));
+        let editor = [d("document", 2, true), d("button", 2, true)];
+        assert_eq!(page_at(&editor), None);
+    }
+    #[tokio::test]
     async fn a_first_look_never_clicks() {
         let (mut s, _, _, log) = scene(json!([{"role":"button","name":"Delete","ref":"@a:1"}]));
         let call = json!({"control":"Delete","window":"w-1"});
         let (text, _, failed) = s.call("click", &call).await;
-        assert!(
-            failed && text.contains("make the same call again"),
-            "{text}"
-        );
+        assert!(failed && text.contains(UNSEEN), "{text}");
         assert!(log.lock().unwrap().is_empty());
         assert!(!s.call("click", &call).await.2);
     }

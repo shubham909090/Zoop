@@ -2,7 +2,7 @@
 
 **Your model can already think. Zoop gives it hands.** It opens, reads, clicks and types in the real apps on your Mac or Windows PC. No vision and no computer-use training needed: if a model can call a tool, it can use Zoop, including small open models running on your own machine.
 
-An 8B model on a laptop did 6 of 6 desktop jobs it had never seen ([the test](https://github.com/shubham909090/Zoop/blob/main/docs/small-models.md)).
+An 8B open model on a laptop did 18 of 18 jobs on our simulated desktop ([the test, and how to run it](https://github.com/shubham909090/Zoop/blob/main/docs/small-models.md)).
 
 Instead of a screenshot, the model gets a short list:
 

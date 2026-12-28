@@ -1,13 +1,13 @@
 # How small models do with Zoop
 
-**Short answer:** an 8B open model did all 18 of our desktop jobs with Zoop's small-model tools, including six it saw for the first time after the tools were finished. With Zoop's full tool set, made for large agents, the same model did 1 of 6. A 3B model manages simple jobs only.
+**Short answer:** an 8B open model did all 18 jobs on our simulated desktop. Six of them were new: written after the tools were finished, and all six worked on the first try. With Zoop's full tool set, made for large agents, the same model did 1 of the first 6. A 3B model manages simple jobs only.
 
-| Model (Ollama, text only) | Jobs used while building | Second set | New jobs, first try | Full tool set, first 6 jobs |
+| Model (Ollama, text only) | Set 1 | Set 2 | New jobs, first try | Full tool set, set 1 |
 | --- | --- | --- | --- | --- |
-| **Qwen3 8B** (thinking off) | 6 of 6 | 6 of 6 (4 of 6 before fixes) | **6 of 6** | 1 of 6 |
-| Llama 3.2 3B | 5 of 6 | 1 of 6 | 2 of 6 | 0 of 6 |
+| **Qwen3 8B** (thinking off) | 6 of 6 | 6 of 6 | **6 of 6** | 1 of 6 |
+| Llama 3.2 3B | 5 of 6 | 2 of 6 | 2 of 6 | 0 of 6 |
 
-The third column is the fair one: nothing was changed for those jobs before they ran. The first two sets are where we found and fixed problems.
+The new jobs are the fair number. Sets 1 and 2 are where we found and fixed problems: on its first try at set 2, Qwen3 8B did 4 of 6. All 18 were run again on the 0.8.0 client.
 
 **What to pick:** a tool-calling model of about 8B or larger. It ran on a 16 GB Apple silicon Mac at 10 to 45 seconds a job with six jobs sharing the machine. Turn thinking off if you can: Qwen3 4B with thinking on wrote so much between steps that a job took minutes. With Qwen3 8B, no job needed more than about 2,000 tokens of context.
 
@@ -19,7 +19,7 @@ The third column is the fair one: nothing was changed for those jobs before they
 
 ## What the test is, and is not
 
-The model talks to the real Zoop client. Behind it is a pretend desktop with small, tidy apps, so nothing on a real screen moves and every run starts the same. Each job counts only if the right thing happened (and nothing else, for deletes and switches). Each model ran each set once, at temperature 0.
+The model talks to the real Zoop client. Behind it is a pretend desktop with small, tidy apps, so nothing on a real screen moves and every run starts the same. Each job counts only if the right thing happened (and nothing else, for deletes and switches). Temperature 0, one run per job.
 
 Real apps are larger and messier, so expect lower numbers there. Apps that show their controls to screen readers work best. Games and custom-drawn canvases often show nothing, and need a model with vision (`--vision`).
 

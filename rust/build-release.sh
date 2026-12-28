@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds the Mac app and the Windows installer on a Mac: bash rust/build-release.sh OUT
+# Builds the Mac app, the Windows installer and the command line package on a Mac: bash rust/build-release.sh OUT
 # Tools live in ZOOP_TOOLS (Rust with the x86_64-pc-windows-gnullvm target, and llvm-mingw);
 # makensis and 7zz come from Homebrew. ZOOP_SIGN_IDENTITY is the signing identity: keep the
 # same one, or macOS asks every user for permissions again.
@@ -25,5 +25,9 @@ export CC_x86_64_pc_windows_gnullvm=x86_64-w64-mingw32-clang AR_x86_64_pc_window
 bash rust/package-windows.sh > /dev/null
 rm -rf "$out/win32-x64"
 cp -R release/zoop-lab/{Zoop-arm64.zip,Zoop-arm64.dmg,Zoop-Setup-x64.exe,win32-x64} "$out/"
-(cd "$out" && shasum -a 256 Zoop-arm64.dmg Zoop-arm64.zip Zoop-Setup-x64.exe > SHA256SUMS)
+# The command line as npm would have it, to install from the release: npm i -g .../zoop-cli.tgz
+cli=$(mktemp -d); trap 'rm -rf "$cli"' EXIT
+ZOOP_CLI_OUT=$cli node scripts/build-cli.mjs
+(cd "$cli" && npm pack --silent > /dev/null && mv zoophq-cli-*.tgz "$out/zoop-cli.tgz")
+(cd "$out" && shasum -a 256 Zoop-arm64.dmg Zoop-arm64.zip Zoop-Setup-x64.exe zoop-cli.tgz > SHA256SUMS)
 echo BUILD-OK

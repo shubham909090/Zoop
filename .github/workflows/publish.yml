@@ -38,11 +38,17 @@ jobs:
           test "$(node -p "require('./server.json').packages[0].version")" = "$version"
       - name: Publish to npm
         run: |
+          # npm lets a workflow publish only a package that exists: the first time is by hand.
+          if ! npm view @zoophq/cli name >/dev/null 2>&1; then
+            echo "::notice::@zoophq/cli is not on npm yet, so nothing was published."
+            echo "LIVE=no" >> "$GITHUB_ENV"; exit 0
+          fi
           version=$(node -p "require('./out/package.json').version")
           if npm view "@zoophq/cli@$version" version >/dev/null 2>&1; then echo "already on npm"; exit 0; fi
           tag=latest; case "$version" in *-*) tag=next;; esac
           npm publish ./out --provenance --access public --tag "$tag"
       - name: Publish to the MCP Registry
+        if: env.LIVE != 'no'
         run: |
           curl -sL "https://github.com/modelcontextprotocol/registry/releases/latest/download/mcp-publisher_linux_amd64.tar.gz" | tar xz mcp-publisher
           ./mcp-publisher login github-oidc
