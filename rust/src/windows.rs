@@ -208,9 +208,9 @@ pub fn type_text(text: &str) -> bool {
 pub fn real_key(front: usize, combo: &str) -> Option<bool> {
     use ::windows::Win32::UI::{
         Input::KeyboardAndMouse::{
-            GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT,
-            KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, MapVirtualKeyW, SendInput,
-            VIRTUAL_KEY, VkKeyScanW,
+            GetAsyncKeyState, GetLastInputInfo, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS,
+            KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, LASTINPUTINFO, MAPVK_VK_TO_VSC,
+            MapVirtualKeyW, SendInput, VIRTUAL_KEY, VkKeyScanW,
         },
         WindowsAndMessaging::{GUITHREADINFO, GetForegroundWindow, GetGUIThreadInfo},
     };
@@ -252,8 +252,17 @@ pub fn real_key(front: usize, combo: &str) -> Option<bool> {
     };
     let in_front = || unsafe { GetForegroundWindow() }.0 as usize == front;
     let down = |code: &u16| unsafe { GetAsyncKeyState((*code).into()) } < 0;
+    let input = || {
+        let mut last = LASTINPUTINFO {
+            cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
+            ..Default::default()
+        };
+        let _ = unsafe { GetLastInputInfo(&mut last) };
+        last.dwTime
+    };
     for _ in 0..4 {
         let (mut place, mut same) = (focus(), 0);
+        let (first, before) = (place, input());
         for _ in 0..50 {
             pause(20);
             let now = focus();
@@ -262,6 +271,10 @@ pub fn real_key(front: usize, combo: &str) -> Option<bool> {
             if same == 4 {
                 break;
             }
+        }
+        // The app moves the cursor by itself, and the shortcut follows it. Not when the person did.
+        if place != first && input() != before {
+            return Some(false);
         }
         let mut ready = held.iter().all(|code| send(*code, false));
         if !held.is_empty() {
@@ -962,6 +975,15 @@ pub mod beside {
             s == QUNS_BUSY || s == QUNS_RUNNING_D3D_FULL_SCREEN || s == QUNS_PRESENTATION_MODE
         })
     }
+    fn class_of(wid: usize) -> String {
+        let mut class = [0u16; 64];
+        let n = unsafe { GetClassNameW(hwnd(wid), &mut class) }.max(0) as usize;
+        String::from_utf16_lossy(&class[..n])
+    }
+    /// What a Store app shows while it starts. A moment later it is inside the window that stays.
+    pub fn unframed(wid: usize) -> bool {
+        class_of(wid) == "Windows.UI.Core.CoreWindow"
+    }
     /// A window with a question of its own open takes no input until that is answered.
     pub fn window_asks(_: u32, wid: usize) -> bool {
         let w = hwnd(wid);
@@ -1016,28 +1038,51 @@ pub mod beside {
         depth: usize,
         left: &mut usize,
         see: &mut dyn FnMut(&IUIAutomationElement, UIA_CONTROLTYPE_ID, usize) -> bool,
-    ) {
+    ) -> bool {
+        let mut whole = true;
         let mut next = unsafe { walker.GetFirstChildElement(e) };
-        while let Ok(kid) = next {
-            if *left == 0 || depth > 20 {
-                return;
+        while let Ok(kid) = &next {
+            if depth > 20 {
+                return whole;
+            }
+            if *left == 0 {
+                return false;
             }
             *left -= 1;
-            let kind = unsafe { kid.CurrentControlType() }.unwrap_or_default();
-            if see(&kid, kind, depth) {
-                walk(walker, &kid, depth + 1, left, see);
+            let kind = unsafe { kid.CurrentControlType() };
+            whole &= kind.is_ok();
+            if see(kid, kind.unwrap_or_default(), depth) {
+                whole &= walk(walker, kid, depth + 1, left, see);
             }
-            next = unsafe { walker.GetNextSiblingElement(&kid) };
+            next = unsafe { walker.GetNextSiblingElement(kid) };
         }
+        // After the last one there is none, which is no failure.
+        whole && next.is_err_and(|e| e.code().is_ok())
     }
-    fn tabs(ui: &IUIAutomation, wid: usize) -> Vec<Tab> {
+    /// The tabs of a window, and whether these are all of them. A busy app does not answer to the
+    /// end, so it is asked again.
+    fn tabs(ui: &IUIAutomation, wid: usize) -> (Vec<Tab>, bool) {
+        let mut left = 800;
+        let mut all = tabs_now(ui, wid, &mut left);
+        for _ in 0..2 {
+            if all.1 || left == 0 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(150));
+            left = 800;
+            all = tabs_now(ui, wid, &mut left);
+        }
+        all
+    }
+    fn tabs_now(ui: &IUIAutomation, wid: usize, left: &mut usize) -> (Vec<Tab>, bool) {
         let mut found: Vec<(usize, Tab)> = vec![];
+        let (mut whole, mut known) = (true, true);
         unsafe {
             let (Ok(root), Ok(walker)) = (ui.ElementFromHandle(hwnd(wid)), ui.ControlViewWalker())
             else {
-                return vec![];
+                return (vec![], false);
             };
-            walk(&walker, &root, 0, &mut 800, &mut |e, kind, depth| {
+            whole &= walk(&walker, &root, 0, left, &mut |e, kind, depth| {
                 if kind == UIA_TabItemControlTypeId {
                     let on = e
                         .GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(
@@ -1048,6 +1093,8 @@ pub mod beside {
                     if let Some(id) = id_of(e) {
                         let element = e.clone();
                         found.push((depth, Tab { id, on, element }));
+                    } else {
+                        known = false;
                     }
                     return false;
                 }
@@ -1055,13 +1102,12 @@ pub mod beside {
             });
         }
         // What the Explorer shows has tabs too ("Recent", "Favorites"), further inside.
-        let mut class = [0u16; 32];
-        let n = unsafe { GetClassNameW(hwnd(wid), &mut class) }.max(0) as usize;
-        if String::from_utf16_lossy(&class[..n]) == "CabinetWClass" {
+        if class_of(wid) == "CabinetWClass" {
             let outside = found.iter().map(|(depth, _)| *depth).min();
             found.retain(|(depth, _)| Some(*depth) == outside);
         }
-        found.into_iter().map(|(_, tab)| tab).collect()
+        let found = found.into_iter().map(|(_, tab)| tab).collect();
+        (found, whole && known)
     }
     fn windows_of(pid: u32) -> Vec<usize> {
         unsafe extern "system" fn each(w: HWND, all: LPARAM) -> ::windows::core::BOOL {
@@ -1081,26 +1127,35 @@ pub mod beside {
     type Open = (Vec<usize>, Vec<Id>);
     static BEFORE: Mutex<Option<HashMap<u32, Open>>> = Mutex::new(None);
     static OURS: Mutex<(i64, Vec<(i64, Id)>)> = Mutex::new((0, Vec::new()));
+    /// A window that does not tell of them all is left out: nothing in it can be called new.
     pub fn tabs_remember(pid: u32) {
-        let wins = windows_of(pid);
         let all = with(|ui| {
-            let ids = wins.iter().flat_map(|w| tabs(ui, *w)).map(|t| t.id);
-            Some(ids.collect())
+            let (mut wins, mut ids) = (vec![], vec![]);
+            for w in windows_of(pid) {
+                let (tabs, whole) = tabs(ui, w);
+                if whole && !tabs.is_empty() {
+                    wins.push(w);
+                    ids.extend(tabs.into_iter().map(|t| t.id));
+                }
+            }
+            Some((wins, ids))
         });
         BEFORE
             .lock()
             .unwrap()
             .get_or_insert_default()
-            .insert(pid, (wins, all.unwrap_or_default()));
+            .insert(pid, all.unwrap_or_default());
     }
     pub fn tab_opened(pid: u32) -> Option<(usize, i64)> {
         let (wins, old) = BEFORE.lock().unwrap().as_ref()?.get(&pid)?.clone();
         let mut new = with(|ui| {
             let mut new = vec![];
             for w in wins {
-                let fresh = tabs(ui, w)
-                    .into_iter()
-                    .filter(|t| t.on && !old.contains(&t.id));
+                let (all, whole) = tabs(ui, w);
+                if !whole {
+                    return None;
+                }
+                let fresh = all.into_iter().filter(|t| t.on && !old.contains(&t.id));
                 new.extend(fresh.map(|t| (w, t.id)));
             }
             Some(new)
@@ -1115,7 +1170,7 @@ pub mod beside {
         Some((wid, n))
     }
     pub fn tab_shown(_: u32, wid: usize) -> Option<i64> {
-        let id = with(|ui| tabs(ui, wid).into_iter().find(|t| t.on).map(|t| t.id))?;
+        let id = with(|ui| tabs(ui, wid).0.into_iter().find(|t| t.on).map(|t| t.id))?;
         let mut ours = OURS.lock().unwrap();
         ours.0 += 1;
         let n = ours.0;
@@ -1132,6 +1187,7 @@ pub mod beside {
     pub fn tab_by(_: u32, wid: usize, tab: i64) -> Option<i64> {
         let id = with(|ui| {
             tabs(ui, wid)
+                .0
                 .into_iter()
                 .map(|t| t.id)
                 .find(|id| number(id) == tab)
@@ -1170,7 +1226,7 @@ pub mod beside {
     pub fn tab_title(wid: usize, n: i64) -> Option<String> {
         let id = ours(n)?;
         let name = with(|ui| {
-            let tab = tabs(ui, wid).into_iter().find(|t| t.id == id)?;
+            let tab = tabs(ui, wid).0.into_iter().find(|t| t.id == id)?;
             unsafe { tab.element.CurrentName() }.ok()
         })?;
         let name = name.to_string();
@@ -1189,7 +1245,11 @@ pub mod beside {
     }
     pub fn tab_there(_: u32, wid: usize, n: i64) -> bool {
         let Some(id) = ours(n) else { return false };
-        with(|ui| Some(tabs(ui, wid).iter().any(|t| t.id == id))).unwrap_or(false)
+        with(|ui| {
+            let (all, whole) = tabs(ui, wid);
+            Some(!whole || all.iter().any(|t| t.id == id))
+        })
+        .unwrap_or(true)
     }
     /// The last button on a tab. Before it there can be one for its sound.
     fn close_button(
@@ -1211,16 +1271,17 @@ pub mod beside {
         let Some(id) = ours(n) else { return 0 };
         with(|ui| {
             for _ in 0..2 {
-                let all = tabs(ui, wid);
+                let (all, whole) = tabs(ui, wid);
                 let Some(tab) = all.into_iter().find(|t| t.id == id) else {
-                    return Some(0);
+                    return Some(if whole { 0 } else { -2 });
                 };
                 // Its own button closes this very tab. A key closes the one that is shown.
                 if let Some(button) = close_button(ui, &tab.element) {
                     unsafe { button.Invoke() }.ok()?;
                     for _ in 0..15 {
                         std::thread::sleep(Duration::from_millis(100));
-                        if tabs(ui, wid).iter().all(|t| t.id != id) {
+                        let (all, whole) = tabs_now(ui, wid, &mut 800);
+                        if whole && all.iter().all(|t| t.id != id) {
                             return Some(1);
                         }
                     }
@@ -1246,11 +1307,15 @@ pub mod beside {
     /// It is the one shown.
     pub fn tab_on(_: u32, wid: usize, n: i64) -> bool {
         let Some(id) = ours(n) else { return false };
-        with(|ui| Some(tabs(ui, wid).iter().any(|t| t.on && t.id == id))).unwrap_or(false)
+        with(|ui| Some(tabs(ui, wid).0.iter().any(|t| t.on && t.id == id))).unwrap_or(false)
     }
-    /// The tabs of a window, each by a number that stays the same as long as it is open.
-    pub fn tab_ids(_: u32, wid: usize) -> Vec<i64> {
-        with(|ui| Some(tabs(ui, wid).iter().map(|t| number(&t.id)).collect())).unwrap_or_default()
+    /// The tabs of a window, each by a number that stays the same as long as it is open. None when
+    /// they could not all be read.
+    pub fn tab_ids(_: u32, wid: usize) -> Option<Vec<i64>> {
+        with(|ui| {
+            let (all, whole) = tabs(ui, wid);
+            whole.then(|| all.iter().map(|t| number(&t.id)).collect())
+        })
     }
     /// All the text of the page in a window, as it reads from top to bottom.
     pub fn page_text(_: u32, wid: usize) -> Option<String> {

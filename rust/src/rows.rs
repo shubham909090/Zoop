@@ -202,8 +202,9 @@ pub fn block<'a>(
     );
     Ok(out)
 }
-/// How deep the list of files is in the Save or Open panel in front of a window.
-pub fn crowd(tree: &V) -> Option<u64> {
+/// How deep the list of files is in the Save or Open panel in front of a window, and what is chosen
+/// in its dropdowns: one of them is the folder.
+pub fn crowd(tree: &V) -> Option<(u64, String)> {
     fn list(n: &V, depth: u64) -> Option<u64> {
         // The places at the side come first.
         n["children"]
@@ -215,10 +216,21 @@ pub fn crowd(tree: &V) -> Option<u64> {
                 _ => list(c, depth + 1),
             })
     }
+    fn chosen(n: &V, all: &mut String) {
+        for c in n["children"].as_array().into_iter().flatten() {
+            if role(c) == "combobox" {
+                *all += c["value"].as_str().unwrap_or_default();
+                all.push('\n');
+            }
+            chosen(c, all);
+        }
+    }
     let sheet = tree["children"].as_array()?.iter().rev();
-    sheet
-        .filter(|c| role(c) == "sheet")
-        .find_map(|c| list(c, 1))
+    sheet.filter(|c| role(c) == "sheet").find_map(|c| {
+        let mut all = String::new();
+        chosen(c, &mut all);
+        list(c, 1).map(|depth| (depth, all))
+    })
 }
 /// The first and smallest part with this text (in lower case) that has a ref.
 pub fn with_text<'a>(n: &'a V, text: &str, hidden: &dyn Fn(&V) -> bool) -> Option<&'a str> {

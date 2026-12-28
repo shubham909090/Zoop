@@ -96,10 +96,11 @@ static UNSURE: LazyLock<Mutex<Unsure>> = LazyLock::new(Default::default);
 struct Tabs {
     pid: u32,
     browser: bool,
+    /// It shows its tabs also when there is only one.
+    strip: bool,
     /// A window of the user, in which an agent opened a page.
     theirs: bool,
-    /// All that were ever there, and when the last look was. A browser that does not answer for a
-    /// moment tells of none, or of a few: what was there before is not new when it is back.
+    /// All that were ever there, and when they were read last.
     seen: Vec<i64>,
     at: Instant,
     /// Those that came up in steps of an agent.
@@ -108,6 +109,10 @@ struct Tabs {
     links: Vec<i64>,
     /// A step of an agent since that look.
     step: bool,
+    /// The tabs could not be read since then.
+    blind: bool,
+    /// Nor could they when a page was opened for the user, so that the next new one is theirs.
+    lost: bool,
     /// When the last step was over. A page behind other windows opens what was clicked late.
     late: Option<Instant>,
 }
@@ -118,12 +123,15 @@ impl Tabs {
         Self {
             pid,
             browser: validation::browser(app),
+            strip: validation::browser(app) && !matches!(app, "Safari" | "Arc"),
             theirs: false,
             seen: vec![],
             at: Instant::now(),
             own: vec![],
             links: vec![],
             step: true,
+            blind: false,
+            lost: false,
             late: None,
         }
     }
@@ -132,17 +140,34 @@ impl Tabs {
         self.seen.sort_unstable();
         self.seen.dedup();
         self.at = Instant::now();
+        (self.blind, self.lost) = (false, false);
     }
-    /// True when one of them is the user's. `alone`: they did nothing since the last look. In a
-    /// window of theirs only what came up then is surely not theirs.
-    fn look(&mut self, now: Vec<i64>, step: bool, alone: bool) -> bool {
-        if now.is_empty() && !self.seen.is_empty() {
-            self.step |= step;
-            return self.theirs || self.seen.iter().any(|t| !self.own.contains(t));
-        }
+    /// True when one of them is the user's, or that cannot be told. `alone`: they did nothing since
+    /// the tabs were read last. In a window of theirs only what came up then is surely not theirs.
+    fn look(&mut self, now: Option<Vec<i64>>, step: bool, alone: bool) -> bool {
         let late = alone && self.late.is_some_and(|l| l.elapsed() < LATE);
-        self.late = (self.step && !step).then(Instant::now);
-        if late || self.step && (alone || !self.theirs) {
+        if self.step || now.is_some() {
+            self.late = (self.step && !step).then(Instant::now);
+        }
+        let stepped = std::mem::replace(&mut self.step, step);
+        let unread = now.is_none();
+        let Some(now) = now.filter(|n| !n.is_empty() || self.seen.is_empty() && !self.strip) else {
+            // Nothing is learned from an app that is busy. And with one tab left some show none.
+            if unread || self.strip {
+                self.blind = true;
+            } else {
+                self.know(vec![]);
+            }
+            return self.theirs
+                || unread && self.browser
+                || self.seen.iter().any(|t| !self.own.contains(t));
+        };
+        let agents = if self.blind {
+            alone && !self.lost
+        } else {
+            late || stepped && (alone || !self.theirs)
+        };
+        if agents {
             let new = now.iter().filter(|t| !self.seen.contains(t)).copied();
             let new: Vec<_> = new.collect();
             if !self.seen.is_empty() && alone {
@@ -154,7 +179,6 @@ impl Tabs {
         self.links.retain(|t| now.contains(t));
         let users = now.iter().any(|t| !self.own.contains(t));
         self.know(now);
-        self.step = step;
         self.theirs || users
     }
 }
@@ -264,7 +288,7 @@ fn same_program(w: &V, pid: u32, app: &str) -> bool {
     let frame = |app: &str| app.eq_ignore_ascii_case("ApplicationFrameHost.exe");
     pid_of(w) == pid || frame(app) || frame(string(&w["app"]))
 }
-fn number(id: &str) -> usize {
+pub fn number(id: &str) -> usize {
     id.strip_prefix("w-")
         .and_then(|n| n.parse().ok())
         .unwrap_or(0)
@@ -468,11 +492,15 @@ impl Engine {
                 continue;
             };
             if let Some(t) = TABS.lock().unwrap().get_mut(&id) {
-                if t.seen.is_empty() {
-                    t.look(now, false, true);
-                } else {
-                    t.know(now);
-                    t.late = None;
+                match now {
+                    Some(now) if t.seen.is_empty() => {
+                        t.look(Some(now), false, true);
+                    }
+                    Some(now) => {
+                        t.know(now);
+                        t.late = None;
+                    }
+                    None => (t.blind, t.lost) = (true, true),
                 }
             }
         }
@@ -482,8 +510,12 @@ impl Engine {
         journal(who, app, pid, What::Tab(id.clone(), n));
         let wid = number(&id);
         let seen = blocking(move || native::tab_ids(pid, wid)).await;
+        let seen = seen.ok().flatten();
         let mut t = Tabs::new(pid, app);
-        (t.theirs, t.step, t.seen) = (true, false, seen.unwrap_or_default());
+        (t.theirs, t.step) = (true, false);
+        // Without them all in it would be new at the next look.
+        (t.blind, t.lost) = (seen.is_none(), seen.is_none());
+        t.seen = seen.unwrap_or_default();
         TABS.lock().unwrap().entry(id).or_insert(t);
     }
 
@@ -894,7 +926,8 @@ impl Engine {
                 let id = string(&one["windowId"]).to_owned();
                 let (pid, wid) = (pid_of(one), number(&id));
                 // With one page in it, nothing came back from the last time.
-                let sure = !first || blocking(move || native::tab_ids(pid, wid)).await?.len() == 1;
+                let tabs = blocking(move || native::tab_ids(pid, wid)).await?;
+                let sure = !first || tabs.is_some_and(|t| t.len() == 1);
                 self.came_up(r, string(&one["app"]), before, wins, since, sure);
                 self.look_at_tabs(&id, false).await?;
             }
@@ -946,7 +979,7 @@ impl Engine {
                         let (pid, wid) = (pid_of(one), number(&id));
                         // It can be a new tab in a window that was brought back.
                         let tab = blocking(move || {
-                            let more = native::tab_ids(pid, wid).len() > 1;
+                            let more = native::tab_ids(pid, wid).is_none_or(|t| t.len() > 1);
                             more.then(|| native::tab_shown(pid, wid))
                         });
                         let app = string(&one["app"]);
@@ -1029,29 +1062,43 @@ fn a_store_app_is_the_same_one_before_and_after_it_started() {
 #[test]
 fn tabs_of_the_user_and_of_the_agent() {
     let mut t = Tabs::new(1, "Notepad.exe");
-    assert!(!t.look(vec![1], true, false)); // It came up with one.
-    assert!(!t.look(vec![1, 2], false, true)); // A link opened the second one.
+    assert!(!t.look(Some(vec![1]), true, false)); // It came up with one.
+    assert!(!t.look(Some(vec![1, 2]), false, true)); // A link opened the second one.
     assert_eq!(t.links, [2]);
-    assert!(t.look(vec![1, 2, 3], true, false)); // The user opened a file.
-    assert!(t.look(vec![2, 3], false, false)); // The agent closed one of its own.
-    assert!(!t.look(vec![2], false, false));
+    assert!(t.look(Some(vec![1, 2, 3]), true, false)); // The user opened a file.
+    assert!(t.look(Some(vec![2, 3]), false, false)); // The agent closed one of its own.
+    assert!(!t.look(Some(vec![2]), false, false));
     // The user closed that one, and has a tab of theirs in the window now.
-    assert!(t.look(vec![4], false, false));
+    assert!(t.look(Some(vec![4]), false, false));
 
     let mut t = Tabs::new(1, "Google Chrome");
     (t.theirs, t.step, t.seen) = (true, false, vec![1, 2]);
-    assert!(t.look(vec![1, 2, 3], true, true)); // Opened by the user between two steps.
-    assert!(t.look(vec![1, 2, 3, 4], true, true)); // By a link, while nobody was there.
-    assert!(t.look(vec![1, 2, 3, 4, 5], false, false)); // The user did something then.
+    assert!(t.look(Some(vec![1, 2, 3]), true, true)); // Opened by the user between two steps.
+    assert!(t.look(Some(vec![1, 2, 3, 4]), true, true)); // By a link, while nobody was there.
+    assert!(t.look(Some(vec![1, 2, 3, 4, 5]), false, false)); // The user did something then.
     assert_eq!(t.links, [4]);
-    assert!(t.look(vec![1, 2, 3, 4, 5, 6], false, true)); // The page was slow to open it.
-    assert!(t.look(vec![1, 2, 3, 4, 5, 6, 7], false, true)); // Nothing was clicked before this.
+    assert!(t.look(Some(vec![1, 2, 3, 4, 5, 6]), false, true)); // The page was slow to open it.
+    assert!(t.look(Some(vec![1, 2, 3, 4, 5, 6, 7]), false, true)); // Nothing was clicked before this.
     assert_eq!(t.links, [4, 6]);
-    // The browser did not answer, and then told of one only: the others are not new after that.
-    assert!(t.look(vec![], true, true));
-    assert!(t.look(vec![4], true, true));
-    assert!(t.look(vec![1, 2, 3, 4, 5, 6, 7], false, true));
-    assert_eq!(t.links, [4]);
+    // The browser did not answer: all that is known is still true after that.
+    assert!(t.look(None, true, true));
+    assert!(t.look(Some(vec![1, 2, 3, 4, 5, 6, 7]), false, true));
+    assert_eq!(t.links, [4, 6]);
+
+    // It is busy while it starts, and a window that cannot be read stays open.
+    let mut t = Tabs::new(1, "Google Chrome");
+    assert!(t.look(None, false, true));
+    assert!(!t.look(Some(vec![1]), true, true)); // Nobody else was there since.
+    assert!(!t.look(Some(vec![1, 2]), false, false)); // A link opened the second one.
+    assert!(t.look(None, false, true));
+    assert!(t.look(Some(vec![1, 2, 3]), false, false)); // The user can have opened this one.
+
+    // Safari shows no tab for a single page.
+    let mut t = Tabs::new(1, "Safari");
+    assert!(!t.look(Some(vec![]), true, false));
+    assert!(!t.look(Some(vec![1, 2]), false, false));
+    assert!(!t.look(Some(vec![]), true, false));
+    assert!(!t.look(Some(vec![1, 3]), false, false));
 }
 
 #[cfg(target_os = "macos")]
@@ -1170,11 +1217,12 @@ pub mod native {
         unsafe { zoop_tab_close(pid, wid as u32, n) }
     }
     /// The tabs of a window, each by a number that stays the same as long as it is open.
-    pub fn tab_ids(pid: u32, wid: usize) -> Vec<i64> {
+    /// None when they could not all be read.
+    pub fn tab_ids(pid: u32, wid: usize) -> Option<Vec<i64>> {
         let mut all = vec![0; 256];
         let n = unsafe { zoop_tab_ids(pid, wid as u32, all.as_mut_ptr(), all.len()) };
-        all.truncate(n.max(0) as usize);
-        all
+        all.truncate(usize::try_from(n).ok()?);
+        Some(all)
     }
     pub fn page_text(pid: u32, wid: usize) -> Option<String> {
         let raw = unsafe { zoop_page_text(pid, wid as u32) };

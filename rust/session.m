@@ -620,22 +620,37 @@ int zoop_passing(unsigned int pid) {
 
 // The tabs of a browser window, each the very element, so that a tab is never taken for another
 // one with the same page. The pages themselves are not looked into: sites have tabs of their own.
-static void zoop_window_tabs(AXUIElementRef e, int depth, int *left, NSMutableArray *found) {
-    if (depth > 14 || --*left < 0) return;
-    id role = zoop_attr(e,kAXRoleAttribute);
+static id zoop_told(AXUIElementRef e, CFStringRef name, BOOL *cut) {
+    CFTypeRef result = NULL;
+    AXError error = AXUIElementCopyAttributeValue(e, name, &result);
+    if (error == kAXErrorCannotComplete || error == kAXErrorInvalidUIElement) *cut = YES;
+    return error == kAXErrorSuccess ? CFBridgingRelease(result) : nil;
+}
+static void zoop_window_tabs(AXUIElementRef e, int depth, int *left, NSMutableArray *found, BOOL *cut) {
+    if (depth > 14 || *cut) return;
+    if (--*left < 0) { *cut = YES; return; }
+    id role = zoop_told(e,kAXRoleAttribute,cut);
     if ([role isEqual:@"AXWebArea"] || [role isEqual:(id)kAXMenuRole]) return;
     if ([role isEqual:(id)kAXRadioButtonRole] && [zoop_attr(e,kAXSubroleAttribute) isEqual:@"AXTabButton"]) {
         [found addObject:(__bridge id)e];
         return;
     }
-    for (id kid in zoop_children(e)) zoop_window_tabs((__bridge AXUIElementRef)kid,depth+1,left,found);
+    id kids = zoop_told(e,kAXChildrenAttribute,cut);
+    if (![kids isKindOfClass:NSArray.class]) return;
+    for (id kid in kids) zoop_window_tabs((__bridge AXUIElementRef)kid,depth+1,left,found,cut);
 }
-static NSArray *zoop_tabs_of(id window) {
-    NSMutableArray *found = [NSMutableArray new];
-    int left = 1500;
-    if (window) zoop_window_tabs((__bridge AXUIElementRef)window,0,&left,found);
-    return found;
+// `cut`: an app that is busy did not answer to the end, so there can be more of them.
+static NSArray *zoop_tabs_try(id window, int tries, BOOL *cut) {
+    for (int i = 1;; i++) {
+        NSMutableArray *found = [NSMutableArray new];
+        int left = 1500;
+        *cut = !window;
+        if (window) zoop_window_tabs((__bridge AXUIElementRef)window,0,&left,found,cut);
+        if (!*cut || !window || left < 0 || i >= tries) return found;
+        usleep(150000);
+    }
 }
+static NSArray *zoop_tabs_of(id window, BOOL *cut) { return zoop_tabs_try(window,3,cut); }
 static BOOL zoop_tab_on(id tab) {
     id on = zoop_attr((__bridge AXUIElementRef)tab,kAXValueAttribute);
     return [on isKindOfClass:NSNumber.class] && [on boolValue];
@@ -655,14 +670,23 @@ static NSArray *zoop_app_windows(AXUIElementRef app) {
     NSArray *wins = zoop_attr(app,kAXWindowsAttribute);
     return [wins isKindOfClass:NSArray.class] ? wins : @[];
 }
-// Remembers which tabs a browser has, before a page is opened in it.
+// Remembers which tabs a browser has, before a page is opened in it. A window that does not tell
+// of them all is left out: nothing in it can be called new. Safari shows no tab for a single page.
 void zoop_tabs_remember(unsigned int pid) {
     @autoreleasepool {
         if (!AXIsProcessTrusted()) return;
         AXUIElementRef app = AXUIElementCreateApplication((pid_t)pid);
         AXUIElementSetMessagingTimeout(app, 1);
         NSMutableArray *all = [NSMutableArray new];
-        for (id w in zoop_app_windows(app)) { [all addObject:w]; [all addObjectsFromArray:zoop_tabs_of(w)]; }
+        NSString *bundle = [NSRunningApplication runningApplicationWithProcessIdentifier:(pid_t)pid].bundleIdentifier;
+        BOOL safari = [bundle hasPrefix:@"com.apple.Safari"];
+        for (id w in zoop_app_windows(app)) {
+            BOOL cut;
+            NSArray *tabs = zoop_tabs_of(w,&cut);
+            if (cut || (!tabs.count && !safari)) continue;
+            [all addObject:w];
+            [all addObjectsFromArray:tabs];
+        }
         CFRelease(app);
         [zoop_tab_lock() lock];
         if (!zoop_tabs_before) zoop_tabs_before = [NSMutableDictionary new];
@@ -695,7 +719,9 @@ long zoop_tab_opened(unsigned int pid, unsigned int *wid) {
             CGWindowID own = 0;
             // In a new window everything is new, and the window itself is what was opened.
             if (!zoop_holds(before,w) || _AXUIElementGetWindow((__bridge AXUIElementRef)w,&own)!=kAXErrorSuccess) continue;
-            for (id t in zoop_tabs_of(w)) if (zoop_tab_on(t) && !zoop_holds(before,t)) { tab = t; *wid = own; fits++; }
+            BOOL cut;
+            for (id t in zoop_tabs_of(w,&cut)) if (zoop_tab_on(t) && !zoop_holds(before,t)) { tab = t; *wid = own; fits++; }
+            if (cut) fits = 2;
         }
         CFRelease(app);
         return fits == 1 ? zoop_tab_keep(tab) : -1;
@@ -709,7 +735,8 @@ long zoop_tab_shown(unsigned int pid, unsigned int wid) {
         AXUIElementSetMessagingTimeout(app, 1);
         id w = zoop_window(app, wid);
         CFRelease(app);
-        for (id t in zoop_tabs_of(w)) if (zoop_tab_on(t)) return zoop_tab_keep(t);
+        BOOL cut;
+        for (id t in zoop_tabs_of(w,&cut)) if (zoop_tab_on(t)) return zoop_tab_keep(t);
         return -1;
     }
 }
@@ -731,7 +758,8 @@ int zoop_tab_close(unsigned int pid, unsigned int wid, long number) {
         AXUIElementSetMessagingTimeout(app, 1);
         id w = zoop_window(app, wid);
         CFRelease(app);
-        if (!w || !zoop_holds(zoop_tabs_of(w),tab)) return 0;
+        BOOL cut;
+        if (!zoop_holds(zoop_tabs_of(w,&cut),tab)) return cut ? -2 : 0;
         for (int round = 0; round < 2; round++) {
             for (id kid in zoop_children((__bridge AXUIElementRef)tab)) {
                 AXUIElementRef b = (__bridge AXUIElementRef)kid;
@@ -742,7 +770,7 @@ int zoop_tab_close(unsigned int pid, unsigned int wid, long number) {
                 if (AXUIElementPerformAction(b,kAXPressAction)!=kAXErrorSuccess) continue;
                 for (int i = 0; i < 15; i++) {
                     usleep(100000);
-                    if (!zoop_holds(zoop_tabs_of(w),tab)) return 1;
+                    if (!zoop_holds(zoop_tabs_try(w,1,&cut),tab) && !cut) return 1;
                 }
                 return -2;
             }
@@ -764,8 +792,11 @@ int zoop_tab_there(unsigned int pid, unsigned int wid, long number) {
         AXUIElementSetMessagingTimeout(app, 1);
         id w = zoop_window(app, wid);
         CFRelease(app);
+        BOOL cut;
+        if (!tab) return 0;
+        if (!zoop_holds(zoop_tabs_of(w,&cut),tab)) return cut ? 1 : 0;
         // 2 when it is the one shown.
-        return !tab || !w || !zoop_holds(zoop_tabs_of(w),tab) ? 0 : zoop_tab_on(tab) ? 2 : 1;
+        return zoop_tab_on(tab) ? 2 : 1;
     }
 }
 int zoop_tab_title(long number, char *buffer, size_t capacity) {
@@ -787,7 +818,8 @@ long zoop_tab_by(unsigned int pid, unsigned int wid, long hash) {
         AXUIElementSetMessagingTimeout(app, 1);
         id w = zoop_window(app, wid);
         CFRelease(app);
-        for (id tab in zoop_tabs_of(w)) if ((long)CFHash((__bridge CFTypeRef)tab) == hash) return zoop_tab_keep(tab);
+        BOOL cut;
+        for (id tab in zoop_tabs_of(w,&cut)) if ((long)CFHash((__bridge CFTypeRef)tab) == hash) return zoop_tab_keep(tab);
         return -1;
     }
 }
@@ -800,16 +832,18 @@ int zoop_default_browser(char *buffer, size_t capacity) {
         return name.length > 0;
     }
 }
+// -1 when they could not all be read.
 int zoop_tab_ids(unsigned int pid, unsigned int wid, long *all, size_t most) {
     @autoreleasepool {
-        if (!AXIsProcessTrusted()) return 0;
+        if (!AXIsProcessTrusted()) return -1;
         AXUIElementRef app = AXUIElementCreateApplication((pid_t)pid);
         AXUIElementSetMessagingTimeout(app, 1);
         id w = zoop_window(app, wid);
         CFRelease(app);
         size_t n = 0;
-        for (id tab in zoop_tabs_of(w)) if (n < most) all[n++] = (long)CFHash((__bridge CFTypeRef)tab);
-        return (int)n;
+        BOOL cut;
+        for (id tab in zoop_tabs_of(w,&cut)) if (n < most) all[n++] = (long)CFHash((__bridge CFTypeRef)tab);
+        return cut ? -1 : (int)n;
     }
 }
 static id zoop_web_area(AXUIElementRef e, int depth, int *left) {

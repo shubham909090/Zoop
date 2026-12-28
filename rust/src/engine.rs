@@ -362,8 +362,9 @@ struct Window {
     webkit: bool,
     /// The title it had when it was too long to be read in one go.
     long: Option<String>,
-    /// How deep the files are in the panel in front, when they are too many to read.
-    crowd: Option<u64>,
+    /// How deep the files are in the panel in front, when they are too many to read, and what was
+    /// chosen in it then: another folder can have only a few.
+    crowd: Option<(u64, Option<String>)>,
     owner: Option<(u64, String)>,
 }
 impl Engine {
@@ -938,10 +939,16 @@ impl Engine {
         };
         self.check()?;
         let open = ["click", reference, "--timeout-ms=4000", "--headed"];
-        if self.desktop(home, &open, "").await.is_err() {
-            self.bring_into_view(home, reference, true).await;
-            self.check()?;
-            self.desktop(home, &open, "").await?;
+        let mut unsure = None;
+        match self.desktop(home, &open, "").await {
+            Ok(_) => {}
+            Err(e) if not_begun(&e) => {
+                self.bring_into_view(home, reference, true).await;
+                self.check()?;
+                self.desktop(home, &open, "").await?;
+            }
+            // It can have been clicked all the same, and once more would close it again.
+            Err(e) => unsure = Some(e),
         }
         let mut has: Vec<(String, String)> = vec![];
         for _ in 0..10 {
@@ -980,7 +987,7 @@ impl Engine {
         let [(name, item)] = fits.as_slice() else {
             key("escape").await?;
             if has.len() < 2 {
-                return Ok(None);
+                return unsure.map_or(Ok(None), Err);
             }
             let all: Vec<_> = has.iter().take(40).map(|(n, _)| clip(&json!(n))).collect();
             let all = all.join(", ");
@@ -1237,6 +1244,9 @@ impl Engine {
                 wins.retain(|w| {
                     w["accessible"] != false
                         && crate::validation::is_app(w, &app)
+                        && !crate::tidy::native::unframed(crate::tidy::number(string(
+                            &w["windowId"],
+                        )))
                         && (w["focused"] == true
                             || before.iter().all(|b| b["windowId"] != w["windowId"]))
                 });
@@ -1614,9 +1624,11 @@ impl Engine {
             let started = Instant::now();
             let mut retried = false;
             let mut shallow = false;
+            let mut again = false;
             loop {
                 // Web pages nest deeply (a Trello card title sits ~40 levels down).
-                let deepest = w.crowd.unwrap_or(if shallow { 30 } else { 60 });
+                let crowd = w.crowd.as_ref().map(|(depth, _)| *depth);
+                let deepest = crowd.unwrap_or(if shallow { 30 } else { 60 });
                 let deepest = format!("--max-depth={deepest}");
                 let mut args = vec!["snapshot", &selector, &deepest];
                 if menu {
@@ -1733,14 +1745,20 @@ impl Engine {
                     prune_menu(&mut d["tree"], &owner.1);
                 } else if !popover && cfg!(target_os = "macos") {
                     // The buttons of a Save panel come after all the files in the folder.
-                    let files = rows::crowd(&d["tree"]);
-                    if w.crowd.is_some() && files.is_none() {
-                        w.crowd = None;
-                        continue;
-                    }
-                    if w.crowd.is_none() && files.is_some() && d["truncated"] == true {
-                        w.crowd = files;
-                        continue;
+                    match (&mut w.crowd, rows::crowd(&d["tree"])) {
+                        (Some((_, at @ None)), Some((_, now))) => *at = Some(now),
+                        (Some((_, Some(at))), Some((_, now))) if *at == now => {}
+                        // Another folder, or no panel any more.
+                        (Some(_), _) if !again => {
+                            again = true;
+                            w.crowd = None;
+                            continue;
+                        }
+                        (None, Some((depth, _))) if d["truncated"] == true => {
+                            w.crowd = Some((depth, None));
+                            continue;
+                        }
+                        _ => {}
                     }
                 }
                 let cut = rows::cut(&d["tree"]);
@@ -2319,7 +2337,7 @@ impl Engine {
                     {
                         ensure!(
                             sent,
-                            "This key cannot be sent here, or another window came to the front. No key sent."
+                            "This key cannot be sent here, or the cursor went somewhere else just now. No key sent."
                         );
                         return Ok(input_result(
                             &json!({"disposition":{"delivery":"delivered_unverified"}}),

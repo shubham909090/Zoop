@@ -290,7 +290,7 @@ struct Typing {
     whole: bool,
     /// A sheet is in front, and only what is in it was counted.
     panel: bool,
-    /// The one cell of a spreadsheet that is selected.
+    /// The one cell of a spreadsheet that is selected, by its ref: each table has an A1.
     cell: Option<String>,
 }
 pub struct Simple {
@@ -806,6 +806,50 @@ fn stale(e: &anyhow::Error) -> bool {
         .any(|c| t.contains(c))
 }
 
+/// How a text is typed: a part of a line at a time, with the keys that are between them.
+#[derive(Debug, PartialEq)]
+enum Stroke {
+    Key(&'static str),
+    Text(String),
+}
+fn keystrokes(text: &str) -> Vec<Stroke> {
+    let mut all = vec![];
+    let mut part = String::new();
+    let end = |part: &mut String, all: &mut Vec<Stroke>| {
+        if !part.is_empty() {
+            all.push(Stroke::Text(std::mem::take(part)));
+        }
+    };
+    for (i, c) in text.replace("\r\n", "\n").chars().enumerate() {
+        if matches!(c, '\n' | '\t') {
+            end(&mut part, &mut all);
+            all.push(Stroke::Key(if c == '\n' { "return" } else { "tab" }));
+        } else {
+            part.push(c);
+            if (i + 1) % 1500 == 0 {
+                end(&mut part, &mut all);
+            }
+        }
+    }
+    end(&mut part, &mut all);
+    all
+}
+#[test]
+fn several_lines_are_typed_one_by_one() {
+    let text = |t: &str| Stroke::Text(t.into());
+    assert_eq!(
+        keystrokes("Tomatoes\r\n\nin\tMay"),
+        [
+            text("Tomatoes"),
+            Stroke::Key("return"),
+            Stroke::Key("return"),
+            text("in"),
+            Stroke::Key("tab"),
+            text("May"),
+        ]
+    );
+    assert_eq!(keystrokes(&"é".repeat(3100)).len(), 3);
+}
 impl Simple {
     pub fn new(backend: Backend, agent: String) -> Self {
         Self {
@@ -1291,7 +1335,7 @@ impl Simple {
             }
             let mut on = cells().filter(|c| is(c, "selected"));
             if let (Some(one), None) = (on.next(), on.next()) {
-                chosen = one["cell"].as_str().map(str::to_owned);
+                chosen = one["ref"].as_str().map(str::to_owned);
             }
         }
         if !panel
@@ -2852,7 +2896,7 @@ impl Simple {
             .filter(|c| c.window == window && !c.cell.is_empty())
             .peekable();
         let any = cells.peek().is_some();
-        let found = cells.find(|c| Some(&c.cell) == at.as_ref()).cloned();
+        let found = cells.find(|c| Some(&c.reference) == at.as_ref()).cloned();
         ensure!(
             found.is_some() || !any || !block,
             "Nothing was typed: say which cell the first one goes in, e.g. control \"A1\"."
@@ -2909,12 +2953,17 @@ impl Simple {
             tokio::time::sleep(Duration::from_millis(250)).await;
             self.engine(all).await?;
         }
-        let press = if text.is_empty() {
-            key("backspace")
-        } else {
-            json!({"op":"press","windowId":c.window,"text":text})
-        };
-        self.engine(press).await.map(|_| ())
+        if text.is_empty() {
+            self.engine(key("backspace")).await?;
+        }
+        for press in keystrokes(text) {
+            self.engine(match press {
+                Stroke::Key(k) => key(k),
+                Stroke::Text(t) => json!({"op":"press","windowId":c.window,"text":t}),
+            })
+            .await?;
+        }
+        Ok(())
     }
     /// Where a text box is among those of its window, to find it again after the next look.
     fn place_of(&self, c: &Control) -> Boxed {
