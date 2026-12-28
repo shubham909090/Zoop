@@ -841,6 +841,58 @@ long zoop_tab_by(unsigned int pid, unsigned int wid, long hash) {
     }
 }
 // The name of the app that opens web pages.
+// The window of a browser that was used last. A page that is opened goes there.
+unsigned int zoop_main_window(unsigned int pid) {
+    @autoreleasepool {
+        if (!AXIsProcessTrusted()) return 0;
+        AXUIElementRef app = AXUIElementCreateApplication((pid_t)pid);
+        AXUIElementSetMessagingTimeout(app, 1);
+        id w = zoop_attr(app,kAXMainWindowAttribute);
+        CFRelease(app);
+        CGWindowID own = 0;
+        if (w && CFGetTypeID((__bridge CFTypeRef)w)==AXUIElementGetTypeID()) _AXUIElementGetWindow((__bridge AXUIElementRef)w,&own);
+        return own;
+    }
+}
+// Goes to an address in this very window of Safari, by its address bar. A page that is opened the
+// usual way goes to the window that has it already. The app need not be in front.
+int zoop_go_to(unsigned int pid, unsigned int wid, const char *address) {
+    @autoreleasepool {
+        if (!AXIsProcessTrusted()) return 0;
+        AXUIElementRef app = AXUIElementCreateApplication((pid_t)pid);
+        AXUIElementSetMessagingTimeout(app, 2);
+        id w = zoop_window(app, wid);
+        CFRelease(app);
+        if (!w) return 0;
+        int left = 600; NSMutableArray *found = [NSMutableArray new];
+        zoop_controls((__bridge AXUIElementRef)w,@[@"AXTextField"],@"WEB_BROWSER_ADDRESS_AND_SEARCH_FIELD",nil,0,&left,found);
+        if (found.count != 1) return 0;
+        AXUIElementRef bar = (__bridge AXUIElementRef)found[0];
+        AXUIElementSetAttributeValue(bar,kAXFocusedAttribute,kCFBooleanTrue);
+        NSString *to = [NSString stringWithUTF8String:address ?: ""];
+        if (AXUIElementSetAttributeValue(bar,kAXValueAttribute,(__bridge CFTypeRef)to)!=kAXErrorSuccess) return 0;
+        return AXUIElementPerformAction(bar,kAXConfirmAction)==kAXErrorSuccess;
+    }
+}
+// File > New Window, by its shortcut cmd+N, so in any language. The app need not be in front.
+int zoop_new_window(unsigned int pid) {
+    @autoreleasepool {
+        if (!AXIsProcessTrusted()) return 0;
+        AXUIElementRef app = AXUIElementCreateApplication((pid_t)pid);
+        AXUIElementSetMessagingTimeout(app, 2);
+        id bar = zoop_attr(app,kAXMenuBarAttribute);
+        CFRelease(app);
+        if (!bar || CFGetTypeID((__bridge CFTypeRef)bar)!=AXUIElementGetTypeID()) return 0;
+        NSArray *tops = zoop_children((__bridge AXUIElementRef)bar);
+        for (id top in [tops subarrayWithRange:NSMakeRange(0,MIN(tops.count,(NSUInteger)4))])
+            for (id menu in zoop_children((__bridge AXUIElementRef)top))
+                for (id item in zoop_children((__bridge AXUIElementRef)menu))
+                    if ([zoop_attr((__bridge AXUIElementRef)item,kAXMenuItemCmdCharAttribute) isEqual:@"N"] &&
+                        [zoop_attr((__bridge AXUIElementRef)item,kAXMenuItemCmdModifiersAttribute) isEqual:@0])
+                        return AXUIElementPerformAction((__bridge AXUIElementRef)item,kAXPressAction)==kAXErrorSuccess;
+        return 0;
+    }
+}
 int zoop_default_browser(char *buffer, size_t capacity) {
     @autoreleasepool {
         NSURL *app = [NSWorkspace.sharedWorkspace URLForApplicationToOpenURL:[NSURL URLWithString:@"http://localhost"]];

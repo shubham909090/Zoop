@@ -18,7 +18,7 @@ export const NO_GRANTS: Grants = { view: false, interact: false, terminal: false
 
 type SingleRequest = WebRequest | Navigation | ShellRequest | VisualRequest | FilesRequest
   | { op: 'status' }
-  | { op: 'windows' }
+  | { op: 'windows'; for?: string }
   | { op: 'snapshot'; windowId: string; query?:string; deep?:boolean; role?:string; interactive?:boolean; menu?:boolean; popover?:boolean; observe?:boolean; nested?:boolean }
   | { op: 'click'; ref: string; double?: true }
   | { op: 'setValue'; ref: string; text: string }

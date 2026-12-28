@@ -66,13 +66,13 @@ pub fn tools(vision: bool) -> Vec<V> {
         || text("Window id like w-12, or part of its app name or title. Default: the last window.");
     let control =
         || text("Its name as shown, e.g. Save. If it has a number like #12, use the number.");
-    let show = || json!({"type":"boolean","description":"true if the user wants to look at it. It then comes to the front and stays open."});
+    let show = || json!({"type":"boolean","description":"Leave this out, unless the user asked you to open it for them to keep using. It then stays open."});
     let mut list = vec![
         (
             "open_app",
             "Open an app and show its window.",
             schema(
-                json!({"name":text("App name, e.g. Notes"),"for_user":show()}),
+                json!({"name":text("App name, e.g. Notes"),"keep_open":show()}),
                 &["name"],
             ),
         ),
@@ -80,7 +80,7 @@ pub fn tools(vision: bool) -> Vec<V> {
             "open_website",
             "Open a web page in the browser and show it.",
             schema(
-                json!({"url":text("Web address, e.g. https://example.com"),"browser":text("Only if the user named one, e.g. Safari"),"for_user":show()}),
+                json!({"url":text("Web address, e.g. https://example.com"),"browser":text("Only if the user named one, e.g. Safari"),"keep_open":show()}),
                 &["url"],
             ),
         ),
@@ -351,7 +351,7 @@ fn arg(args: &V, names: &[&str]) -> String {
 }
 /// The user asked to have it open, to look at it.
 fn for_user(args: &V) -> bool {
-    ["for_user", "show"]
+    ["keep_open", "for_user", "show"]
         .iter()
         .any(|k| args[*k] == true || string(&args[*k]).eq_ignore_ascii_case("true"))
 }
@@ -1877,11 +1877,24 @@ impl Simple {
         if find.is_empty() {
             let (away, kept): (Vec<_>, Vec<_>) = lines.into_iter().partition(|l| l.aside);
             lines = kept;
-            for mut c in away.into_iter().filter_map(|l| l.control) {
+            let mut away: Vec<Control> = away.into_iter().filter_map(|l| l.control).collect();
+            // The other tabs first. Of the buttons a few will do.
+            let tab = |c: &Control| matches!(kind_of(&c.role), "tab" | "radio button");
+            away.sort_by_key(|c| !tab(c));
+            // A lone tab has the name of the page.
+            if away.iter().filter(|c| tab(c)).count() == 1 {
+                self.controls.push(away.remove(0));
+            }
+            let room = away
+                .iter()
+                .filter(|c| tab(c))
+                .map(|c| c.label.chars().count() + 4);
+            let room = room.sum::<usize>().min(300) + 100;
+            for mut c in away {
                 let told = format!("\"{}\"", c.label);
                 let useful = !c.name.is_empty() && !numbered(&c) && !c.state.contains(" disabled");
                 if one_line(&c.role) && useful && !own.contains(&told) {
-                    if own.chars().count() < 300 {
+                    if own.chars().count() < room {
                         own += if own.is_empty() { "" } else { ", " };
                         own += &told;
                         c.shown = true;
@@ -3229,10 +3242,14 @@ impl Simple {
             .filter(|path| path.last().is_some_and(|n| plain(n) == wanted))
             .take(5)
             .collect();
-        // "Export" for Export as PDF…: named as a suggestion, never chosen for the model.
-        let close =
-            |p: &&Vec<String>| p.len() > 1 && p.last().is_some_and(|n| plain(n).contains(&wanted));
-        let hits = if hits.is_empty() && wanted.chars().count() > 3 {
+        // "Export" for Export as PDF…: named as a suggestion, never chosen for the model. The menus
+        // of a browser are full of pages the user keeps there, with every word in them.
+        let whole = |n: &String| format!(" {} ", loose(n)).contains(&format!(" {} ", loose(name)));
+        let close = |p: &&Vec<String>| p.len() > 1 && p.last().is_some_and(whole);
+        let hits = if hits.is_empty()
+            && wanted.chars().count() > 3
+            && !crate::validation::browser(&self.app)
+        {
             items.iter().map(|(p, _)| p).filter(close).take(5).collect()
         } else {
             hits

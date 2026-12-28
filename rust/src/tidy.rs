@@ -183,6 +183,22 @@ impl Tabs {
         self.theirs || users
     }
 }
+/// The agent opened this window, so what it does in there is in nobody's way.
+pub fn owns(who: &str, id: &str) -> bool {
+    let all = JOURNAL.lock().unwrap();
+    let mut mine = all.get(who).into_iter().flatten();
+    mine.any(|o| matches!(&o.what, What::Window(w) if w == id))
+}
+/// Another agent opened this window.
+pub fn of_another(who: &str, id: &str) -> bool {
+    let all = JOURNAL.lock().unwrap();
+    let mut others = all.iter().filter(|(k, _)| *k != who).flat_map(|(_, o)| o);
+    others.any(|o| match &o.what {
+        What::Window(w) => w == id,
+        What::App(first) => first.iter().any(|w| w == id),
+        What::Tab(..) => false,
+    })
+}
 /// What agents on another computer opened here is nobody's any more when they are gone.
 pub fn forget_remote() {
     let here = |who: &String| !who.starts_with("remote ");
@@ -847,6 +863,7 @@ impl Engine {
             .filter(|w| {
                 seen.iter()
                     .any(|(id, pid)| w["windowId"] == id.as_str() && pid_of(w) == *pid)
+                    && !of_another(&who, string(&w["windowId"]))
             })
             .map(|w| json!({"windowId":w["windowId"],"app":w["app"],"title":w["title"]}))
             .collect();
@@ -899,6 +916,40 @@ impl Engine {
             native::tab_forget(n);
         }
         done >= 0
+    }
+    /// A new window of this browser for an agent, and whether it goes to the page already. Else the
+    /// page has to be opened, and then comes up in there.
+    #[cfg(target_os = "macos")]
+    pub async fn own_window(&self, r: &V, app: &str, pid: u32) -> Result<Option<(V, bool)>> {
+        let of = |wins: Vec<V>| -> Vec<V> {
+            let mut wins = wins;
+            wins.retain(|w| pid_of(w) == pid && w["accessible"] != false);
+            wins
+        };
+        let (before, since) = (of(self.live_windows().await?), Instant::now());
+        if !blocking(move || native::new_window(pid)).await? {
+            return Ok(None);
+        }
+        while since.elapsed() < Duration::from_secs(2) {
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            let wins = of(self.live_windows().await?);
+            let new = |w: &&V| before.iter().all(|b| b["windowId"] != w["windowId"]);
+            let Some(w) = wins.iter().find(new).cloned() else {
+                continue;
+            };
+            self.came_up(r, app, &before, &wins, since, true);
+            let id = number(string(&w["windowId"]));
+            // Its address bar takes a moment to be there.
+            for _ in 0..8 {
+                let address = string(&r["app"]).to_owned();
+                if blocking(move || native::go_to(pid, id, &address)).await? {
+                    return Ok(Some((w, true)));
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            return Ok(Some((w, false)));
+        }
+        Ok(None)
     }
     /// The browser window that shows the page just opened, and how it can be closed again.
     pub async fn page_opened(
@@ -1134,6 +1185,9 @@ pub mod native {
         fn zoop_tab_ids(pid: u32, wid: u32, all: *mut i64, n: usize) -> i32;
         fn zoop_page(pid: u32, wid: u32, buf: *mut c_char, n: usize) -> i32;
         fn zoop_default_browser(buf: *mut c_char, n: usize) -> i32;
+        fn zoop_main_window(pid: u32) -> u32;
+        fn zoop_new_window(pid: u32) -> i32;
+        fn zoop_go_to(pid: u32, wid: u32, address: *const c_char) -> i32;
         fn zoop_page_text(pid: u32, wid: u32) -> *mut c_char;
         fn free(p: *mut std::ffi::c_void);
     }
@@ -1205,6 +1259,17 @@ pub mod native {
         let mut buf = [0 as c_char; 256];
         unsafe { zoop_default_browser(buf.as_mut_ptr(), buf.len()) };
         text(&buf)
+    }
+    /// The window of a browser that a page would open in.
+    pub fn main_window(pid: u32) -> usize {
+        unsafe { zoop_main_window(pid) as usize }
+    }
+    pub fn go_to(pid: u32, wid: usize, address: &str) -> bool {
+        std::ffi::CString::new(address)
+            .is_ok_and(|a| unsafe { zoop_go_to(pid, wid as u32, a.as_ptr()) } == 1)
+    }
+    pub fn new_window(pid: u32) -> bool {
+        unsafe { zoop_new_window(pid) == 1 }
     }
     pub fn tab_title(_: usize, n: i64) -> Option<String> {
         let mut buf = [0 as c_char; 1024];

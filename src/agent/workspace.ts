@@ -316,7 +316,7 @@ export class AgentWorkspace {
         }
         guard(parsed);
         // What an agent opened is written down under its name, and only it closes that again.
-        if(parsed.op==='launch'||parsed.op==='tidy'){
+        if(parsed.op==='launch'||parsed.op==='tidy'||parsed.op==='windows'){
           if(agent)parsed.for=agent;
           else delete parsed.for;
         }

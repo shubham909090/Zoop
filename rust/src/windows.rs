@@ -1226,6 +1226,10 @@ pub mod beside {
         let path = String::from_utf16_lossy(&path[..end]);
         path.rsplit('\\').next().unwrap_or_default().to_owned()
     }
+    /// The window of a browser that a page would open in: the one furthest in front.
+    pub fn main_window(pid: u32) -> usize {
+        windows_of(pid).first().copied().unwrap_or(0)
+    }
     pub fn tab_title(wid: usize, n: i64) -> Option<String> {
         let id = ours(n)?;
         let name = with(|ui| {

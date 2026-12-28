@@ -1104,6 +1104,14 @@ impl Engine {
             "disposition": {"delivery": if seen { "delivered_verified" } else { "delivered_unverified" }},
         })))
     }
+    /// The window a page was opened in, once the page is there.
+    async fn page_shown(&self, address: &str, w: &V) -> Result<V> {
+        let (url, loaded) = self.page_ready(w).await?;
+        Ok(
+            json!({"ok":true,"app":address,"windows":[w],"window":w,"url":url,"loaded":loaded,
+            "next":if loaded {"The page is open in this browser window. Read it."} else {"The page opened in this browser window and is still loading."}}),
+        )
+    }
     async fn open_address(&self, address: &str, within: &str, r: &V) -> Result<V> {
         ensure!(
             within.is_empty() || browser(within),
@@ -1119,7 +1127,8 @@ impl Engine {
         };
         let theirs = r["show"] != true && crate::tidy::at_work();
         let all = self.read_list().await?;
-        let before = browsers().await?;
+        #[cfg_attr(windows, allow(unused_mut))]
+        let mut before = browsers().await?;
         // The one it will open in, and its tabs of now, so that the new one is known for sure.
         let target = if within.is_empty() {
             tokio::task::spawn_blocking(crate::tidy::native::default_browser).await?
@@ -1133,6 +1142,35 @@ impl Engine {
             .collect();
         pids.sort_unstable();
         pids.dedup();
+        // An agent works in a window of its own: the tabs of the person stay as they are, and two
+        // agents are never in the same one. Its next pages open in there too.
+        let mut own = false;
+        if r["show"] != true
+            && let [pid] = pids.as_slice()
+            && !target.is_empty()
+            // A new window takes the person out of what fills their screen.
+            && !(cfg!(target_os = "macos") && theirs && crate::tidy::native::full_screen())
+        {
+            let (pid, who) = (*pid, string(&r["for"]).to_owned());
+            own = tokio::task::spawn_blocking(move || {
+                let last = crate::tidy::native::main_window(pid);
+                !crate::tidy::owns(&who, &format!("w-{last}"))
+            })
+            .await?;
+            if own && theirs {
+                self.pause().await?;
+            }
+        }
+        #[cfg(target_os = "macos")]
+        if own && !system::chromium(&target) {
+            // These take no wish for a window with the page.
+            own = false;
+            match self.own_window(r, &target, pids[0]).await? {
+                Some((w, true)) => return self.page_shown(address, &w).await,
+                Some((_, false)) => before = browsers().await?,
+                None => {}
+            }
+        }
         let of = pids.clone();
         tokio::task::spawn_blocking(move || {
             of.into_iter().for_each(crate::tidy::native::tabs_remember)
@@ -1144,7 +1182,7 @@ impl Engine {
         {
             windows::awake::all();
             // Windows finds the program of a browser by this name wherever it is installed.
-            let program = match within.to_lowercase().trim_end_matches(".exe") {
+            let program = match target.to_lowercase().trim_end_matches(".exe") {
                 "google chrome" | "chrome" => "chrome.exe",
                 "microsoft edge" | "msedge" => "msedge.exe",
                 "firefox" => "firefox.exe",
@@ -1152,8 +1190,14 @@ impl Engine {
                 _ => "",
             };
             let address = address.to_owned();
+            let page = match program {
+                _ if !own => address.clone(),
+                "firefox.exe" => format!("-new-window {address}"),
+                _ => format!("--new-window {address}"),
+            };
+            let named = own || !within.is_empty();
             tokio::task::spawn_blocking(move || {
-                if !program.is_empty() && windows::open(program, &address).is_ok() {
+                if named && !program.is_empty() && windows::open(program, &page).is_ok() {
                     return Ok(());
                 }
                 windows::open(&address, "")
@@ -1166,7 +1210,10 @@ impl Engine {
             if r["show"] != true {
                 c.arg("-g");
             }
-            if !within.is_empty() {
+            if own {
+                // It hands the page to the browser that is open, and ends.
+                c.args(["-n", "-a", &target, "--args", "--new-window"]);
+            } else if !within.is_empty() {
                 c.args(["-a", within]);
             }
             c.arg(address).env_clear().envs(environment());
@@ -1181,7 +1228,7 @@ impl Engine {
         let starts = pids.is_empty();
         let wait = if starts { 8000 } else { 2500 };
         while started.elapsed() < Duration::from_millis(wait) {
-            tokio::time::sleep(Duration::from_millis(150)).await;
+            tokio::time::sleep(Duration::from_millis(if own { 60 } else { 150 })).await;
             wins = browsers().await?;
             for w in &wins {
                 let pid = w["pid"].as_u64().and_then(|p| u32::try_from(p).ok());
@@ -1196,13 +1243,11 @@ impl Engine {
             }
             if let Some(w) = self.page_opened(r, &before, &wins, &pids, since).await? {
                 if theirs {
+                    // They go on where they were, also while the page still loads.
                     self.lend(&all, &w);
+                    self.give_back().await;
                 }
-                let (url, loaded) = self.page_ready(&w).await?;
-                return Ok(
-                    json!({"ok":true,"app":address,"windows":[w],"window":w,"url":url,"loaded":loaded,
-                    "next":if loaded {"The page is open in this browser window. Read it."} else {"The page opened in this browser window and is still loading."}}),
-                );
+                return self.page_shown(address, &w).await;
             }
             wins.retain(|w| {
                 before
@@ -1453,7 +1498,8 @@ impl Engine {
                     {
                         w["profile"] = json!(profile);
                     }
-                    if self.by_itself(string(&w["windowId"])) {
+                    let id = string(&w["windowId"]);
+                    if self.by_itself(id) || crate::tidy::of_another(string(&r["for"]), id) {
                         w["byUser"] = json!(true);
                     }
                 }

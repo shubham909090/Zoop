@@ -37,7 +37,7 @@ test('parent assigns work over MCP, CLI sees ownership and waits without a netwo
   const inventory=await run('web','windows') as any;
   assert.equal(inventory.windows[0].claim.agent,'mail');
   assert.equal(inventory.windows[1].claim,undefined);
-  assert.deepEqual(sent,[{op:'windows'}]);
+  assert.deepEqual(sent,[{op:'windows',for:'web'}]);
 });
 test('target resolution, automatic ownership, old refs and pointer handoff',async()=>{
   const {ws,run,sent}=setup();
