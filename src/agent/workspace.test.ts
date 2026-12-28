@@ -408,6 +408,7 @@ test('tidy closes only for the agent that asks, leaves what others use, and free
   assert.equal(tidy.for, 'ann');
   assert.equal(tidy.keep, 'Trip');
   assert.ok((tidy.skip as string[]).includes('w-2') && !(tidy.skip as string[]).includes('w-1'));
+  assert.deepEqual(tidy.shared, ['w-2']);
   await as('bob', { op: 'window', windowId: 'w-1', action: 'minimize' });
 });
 

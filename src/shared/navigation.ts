@@ -11,7 +11,7 @@ export type Navigation =
   // show: in front of the person, because they want to see it. for: the agent it is opened for.
   | { op: 'launch'; app: string; browser?: string; show?: true; for?: string }
   // Closes what this agent opened. note: a window that came up with one of its steps.
-  | { op: 'tidy'; action: 'close'; keep?: string; for?: string; skip?: string[] }
+  | { op: 'tidy'; action: 'close'; keep?: string; for?: string; skip?: string[]; shared?: string[] }
   // show: the user has it now.
   | { op: 'tidy'; action: 'note'; windowId: string; maybe?: true; show?: true; for?: string }
   | { op: 'surface'; surface: string }
@@ -60,7 +60,8 @@ export function navigation(r: Record<string, unknown>): Navigation {
       const own = r.for === undefined ? {} : { for: field('for') };
       if (r.action === 'note') return { op: 'tidy', action: 'note', windowId: field('windowId'), ...(r.maybe === true ? { maybe: true as const } : {}), ...(r.show === true ? { show: true as const } : {}), ...own };
       // Windows other agents use. What else they hold means nothing here.
-      const skip = Array.isArray(r.skip) ? { skip: r.skip.filter((w): w is string => typeof w === 'string' && /^w-\d{1,20}$/.test(w)).slice(0, 64) } : {};
+      const list = (v: unknown[]) => v.filter((w): w is string => typeof w === 'string' && /^w-\d{1,20}$/.test(w)).slice(0, 64);
+      const skip = { ...(Array.isArray(r.skip) ? { skip: list(r.skip) } : {}), ...(Array.isArray(r.shared) ? { shared: list(r.shared) } : {}) };
       return { op: 'tidy', action: 'close', ...(r.keep === undefined ? {} : { keep: field('keep') }), ...skip, ...own };
     }
     case 'surface': {

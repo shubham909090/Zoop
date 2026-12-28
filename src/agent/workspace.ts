@@ -320,7 +320,10 @@ export class AgentWorkspace {
           if(agent)parsed.for=agent;
           else delete parsed.for;
         }
-        if(parsed.op==='tidy'&&parsed.action==='close')parsed.skip=this.team.others(agent);
+        if(parsed.op==='tidy'&&parsed.action==='close'){
+          parsed.skip=this.team.others(agent);
+          parsed.shared=this.team.shared(agent);
+        }
         if(parsed.op==='web'){
           const owner=this.browsers.get(parsed.slot);
           if(owner!==undefined && owner!==agent)throw refusal('FOREIGN_BROWSER','Use your own test browser.',{owner,delivered:false});

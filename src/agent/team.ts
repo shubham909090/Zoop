@@ -13,12 +13,15 @@ export function worker(value: unknown): string {
 export class TeamBusy extends Error {}
 export class Team {
   private leases = new Map<string,Lease>();
+  /** When each agent last used a window. */
+  private used = new Map<string,Map<string,number>>();
   private waiting = new Set<()=>void>();
   private epoch = 0;
   constructor(private now = ()=>performance.now()) {}
   reset(){
     this.epoch++;
     this.leases.clear();
+    this.used.clear();
     this.notify();
   }
   private notify(){ for(const wake of [...this.waiting]) wake(); }
@@ -48,8 +51,14 @@ export class Team {
     this.expire();
     return [...this.leases].filter(([,l])=>l.agent!==agent).map(([k])=>k);
   }
+  /** Windows another agent used a while ago. Pages in them can be of its work. */
+  shared(agent:string){
+    const since=this.now()-600_000;
+    return [...this.used].filter(([,by])=>[...by].some(([a,at])=>a!==agent&&at>since)).map(([k])=>k);
+  }
   /** Lets go of everything this agent does not use this very moment. */
   free(agent:string){
+    for(const [k,by] of this.used)if(by.delete(agent)&&!by.size)this.used.delete(k);
     for(const [k,l] of this.leases)if(l.agent===agent&&!l.active)this.leases.delete(k);
     this.notify();
   }
@@ -87,6 +96,12 @@ export class Team {
         if(!fresh.length)return;
         if(fresh.some(k=>k!=='screen'&&!WINDOW.test(k)))throw Error('Invalid window ID.');
         this.reserve(agent,fresh,false).forEach((l,i)=>held.set(fresh[i],l));
+        for(const k of fresh){
+          const by=this.used.get(k)??new Map<string,number>();
+          this.used.delete(k);
+          this.used.set(k,by.set(agent,this.now()));
+        }
+        while(this.used.size>64)this.used.delete(this.used.keys().next().value!);
       },
       done:()=>{
         if(this.epoch!==epoch)return;

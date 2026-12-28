@@ -1059,7 +1059,11 @@ impl Engine {
     async fn launch(&self, r: &V) -> Result<V> {
         let app = string(&r["app"]);
         if crate::validation::web_address(app) {
-            return Box::pin(self.open_address(app, string(&r["browser"]), r)).await;
+            let done = Box::pin(self.open_address(app, string(&r["browser"]), r)).await;
+            if r["show"] == true || done.as_ref().is_ok_and(|d| d["window"].is_object()) {
+                self.pages_known().await;
+            }
+            return done;
         }
         ensure!(
             Regex::new(r"^[\pL\pN][\pL\pN ._+&()'-]{0,95}$")?.is_match(app) && !app.contains("..")
