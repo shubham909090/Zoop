@@ -1765,6 +1765,25 @@ impl Engine {
             } else {
                 match self.desktop(&home, &args, "").await {
                     Ok(data) => return Ok(data),
+                    // Further up or down the page than what is on screen, something else is there.
+                    Err(error)
+                        if browser(&owner.1)
+                            && error.downcast_ref::<InputRefusal>().is_some_and(|e| {
+                                e.0["disposition"]["delivery"] == "not_delivered"
+                                    && string(&e.0["message"]).contains("occluded by")
+                            }) =>
+                    {
+                        let there = ["scroll-to", reference, "--timeout-ms=3000"];
+                        if self.desktop(&home, &there, "").await.is_err() {
+                            return Err(error);
+                        }
+                        tokio::time::sleep(Duration::from_millis(300)).await;
+                        self.check()?;
+                        match self.desktop(&home, &args, "").await {
+                            Ok(data) => return Ok(data),
+                            Err(error) => error,
+                        }
+                    }
                     Err(error) => error,
                 }
             };

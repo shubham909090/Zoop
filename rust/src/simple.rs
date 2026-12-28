@@ -1281,6 +1281,15 @@ impl Simple {
                         && parts.any(|c| c["name"] == all[i]["name"]));
                 if !own {
                     skip.insert(i);
+                } else if page_at.is_none() {
+                    // A list with one column says every name twice.
+                    let end = (i + 1 + inside).min(all.len());
+                    let mut cells = (i + 1..end).filter(|j| all[*j]["role"] == "cell");
+                    if let (Some(one), None) = (cells.next(), cells.next())
+                        && all[one]["name"] == all[i]["name"]
+                    {
+                        skip.insert(one);
+                    }
                 }
             }
         }
@@ -3596,6 +3605,23 @@ mod tests {
             assert!(s.call("type_text", &json!({"text":"x"})).await.2);
         }
         assert_eq!(log.lock().unwrap().len(), sent);
+    }
+    #[tokio::test]
+    async fn a_list_with_one_column_names_each_once() {
+        let mut all = vec![];
+        for (n, name) in ["Recents", "Basic"].iter().enumerate() {
+            all.push(json!({"role":"row","name":name,"ref":format!("@a:{n}1"),"inside":1}));
+            all.push(json!({"role":"cell","name":name,"cell":format!("A{}", n + 1),"ref":format!("@a:{n}2")}));
+        }
+        let (mut s, _, _, log) = scene(json!(all));
+        let (text, ..) = s.call("read_window", &json!({})).await;
+        assert!(
+            text.contains("row \"Basic\"") && !text.contains("cell"),
+            "{text}"
+        );
+        let (text, _, failed) = s.call("click", &json!({"control":"Basic"})).await;
+        assert!(!failed, "{text}");
+        assert_eq!(log.lock().unwrap().last().unwrap()["ref"], "@a:11");
     }
     #[tokio::test]
     async fn an_empty_cell_works_by_its_name() {
