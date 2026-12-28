@@ -38,9 +38,9 @@ fn batch(args: &[&str]) -> Result<V> {
                     }
                     step
                 }
-                "click" | "right-click" => {
-                    json!({"op":if op=="click"{"click"}else{"rightClick"},"ref":take()?})
-                }
+                "click" => json!({"op":"click","ref":take()?}),
+                "double-click" => json!({"op":"click","ref":take()?,"double":true}),
+                "right-click" => json!({"op":"rightClick","ref":take()?}),
                 "set-value" => json!({"op":"setValue","ref":take()?,"text":take()?}),
                 "scroll" => {
                     json!({"op":"scroll","ref":take()?,"direction":take()?,"amount":take()?.parse::<u32>()?})
@@ -295,7 +295,7 @@ fn parse_command(args: &[String]) -> Result<V> {
         "wait" | "session" | "status" | "windows" => a.is_empty(),
         "photo" => a.len() <= 1,
         "history" | "clip" => a.len() <= 1,
-        "click" | "right-click" | "record" | "surface" => a.len() == 1,
+        "click" | "double-click" | "right-click" | "record" | "surface" => a.len() == 1,
         "window" if a.first() == Some(&"quit") => {
             a.len() == 3 && !a[2].starts_with("--") && !a[2].trim().is_empty()
         }
@@ -394,7 +394,7 @@ fn parse_command(args: &[String]) -> Result<V> {
             );
             "control"
         }
-        "click" | "right-click" | "set-value" | "scroll" => {
+        "click" | "double-click" | "right-click" | "set-value" | "scroll" => {
             r["ref"] = json!(get(0)?);
             match cmd.as_str() {
                 "set-value" => {
@@ -403,6 +403,10 @@ fn parse_command(args: &[String]) -> Result<V> {
                     "setValue"
                 }
                 "right-click" => "rightClick",
+                "double-click" => {
+                    r["double"] = json!(true);
+                    "click"
+                }
                 "scroll" => {
                     ensure!(
                         matches!(get(1)?, "down" | "up" | "left" | "right"),

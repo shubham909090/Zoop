@@ -20,7 +20,7 @@ type SingleRequest = WebRequest | Navigation | ShellRequest | VisualRequest | Fi
   | { op: 'status' }
   | { op: 'windows' }
   | { op: 'snapshot'; windowId: string; query?:string; deep?:boolean; role?:string; interactive?:boolean; menu?:boolean; popover?:boolean; observe?:boolean; nested?:boolean }
-  | { op: 'click'; ref: string }
+  | { op: 'click'; ref: string; double?: true }
   | { op: 'setValue'; ref: string; text: string }
   | { op: 'terminal'; command: string };
 
@@ -111,7 +111,7 @@ export function parseEngineRequest(input: unknown): EngineRequest {
         // Says of each control how many of the next ones are inside it.
         ...(r.nested===true ? {nested:true}:{}) };
     case 'click':
-      return { op: 'click', ref: str(r.ref, 'ref', LIMITS.id) };
+      return { op: 'click', ref: str(r.ref, 'ref', LIMITS.id), ...(r.double===true ? {double:true}:{}) };
     case 'setValue':
       return { op: 'setValue', ref: str(r.ref, 'ref', LIMITS.id), text: str(r.text, 'text', LIMITS.text, true) };
     case 'terminal':

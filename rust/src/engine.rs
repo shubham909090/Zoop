@@ -122,6 +122,11 @@ fn window_number(id: &str) -> Option<usize> {
 }
 fn foreground_needed(e: &V, action: &str) -> bool {
     let d = &e["details"];
+    // A web page's dropdown took the option and did not change. Opening it is how a person
+    // chooses, and choosing the same option again does no harm.
+    if action == "select" && d["kind"] == "selected_value_not_observed" {
+        return true;
+    }
     if e["disposition"]["delivery"] != "not_delivered"
         || e["disposition"]["retry"] != "safe"
         || string(&e["message"]).contains("--force")
@@ -249,6 +254,8 @@ struct Window {
     /// The rows of equal buttons, by ref.
     #[cfg_attr(not(windows), allow(dead_code))]
     twins: HashMap<String, rows::Twin>,
+    /// Files in a list on a Mac: only the pointer selects one without opening it.
+    files: HashSet<String>,
     owner: Option<(u64, String)>,
 }
 impl Engine {
@@ -612,6 +619,135 @@ impl Engine {
     }
     /// Opens a web address in the default browser without raising it, then reports
     /// the browser window whose title changed (or the new one).
+    /// Brings one window to the front, and proves that it is this one that is there now.
+    async fn to_front(
+        &self,
+        home: &Path,
+        selector: &str,
+        id: &str,
+        owner: &(u64, String),
+    ) -> Result<()> {
+        self.check()?;
+        self.desktop(home, &["focus-window", selector, "--headed"], "")
+            .await?;
+        let after = self.list(home).await?;
+        let target = unique(&after, id)?;
+        ensure!(
+            target["pid"] == owner.0
+                && target["app"] == owner.1
+                && focused(&after, target)
+                && !protected(target),
+            "Target changed during focus. No key sent."
+        );
+        Ok(())
+    }
+    /// The dropdown of a web page is a menu of the Mac around a list in the page. Only the list
+    /// can be told what to choose, and only return in the menu keeps the choice. None when this
+    /// is no such dropdown, and nothing was done but opening and closing it.
+    #[cfg(target_os = "macos")]
+    async fn choose(
+        &self,
+        home: &Path,
+        selector: &str,
+        reference: &str,
+        option: &str,
+        owner: &(u64, String),
+    ) -> Result<Option<V>> {
+        let root = format!("--root={reference}");
+        let look = async || -> Result<V> {
+            let args = ["snapshot", selector, &root, "--timeout-ms=2500"];
+            Ok(self.desktop(home, &args, "").await?["tree"].take())
+        };
+        let says = |n: &V| {
+            ["value", "name"]
+                .iter()
+                .map(|k| string(&n[*k]).trim().to_owned())
+                .find(|s| !s.is_empty())
+                .unwrap_or_default()
+        };
+        let pid = u32::try_from(owner.0)?;
+        // A menu takes the keyboard of the app in front, and nothing is sent when none is open.
+        let key = async |k: &'static str| -> Result<()> {
+            self.check()?;
+            tokio::task::spawn_blocking(move || {
+                system::in_front(pid) && system::real_key(pid, k) == Some(true)
+            })
+            .await?;
+            Ok(())
+        };
+        self.check()?;
+        self.desktop(
+            home,
+            &["click", reference, "--timeout-ms=4000", "--headed"],
+            "",
+        )
+        .await?;
+        let mut has: Vec<(String, String)> = vec![];
+        for _ in 0..10 {
+            tokio::time::sleep(Duration::from_millis(120)).await;
+            fn items(n: &V, says: &dyn Fn(&V) -> String, out: &mut Vec<(String, String)>) {
+                for c in n["children"].as_array().into_iter().flatten() {
+                    if matches!(string(&c["role"]), "menuitem" | "option")
+                        && let Some(r) = c["ref_id"].as_str()
+                    {
+                        out.push((says(c), r.into()));
+                    }
+                    items(c, says, out);
+                }
+            }
+            has.clear();
+            items(&look().await?, &says, &mut has);
+            // A closed one has only its choice in it.
+            if has.len() > 1 {
+                break;
+            }
+        }
+        let same = |a: &str, b: &str| a.to_lowercase() == b.to_lowercase();
+        let mut fits: Vec<_> = has
+            .iter()
+            .filter(|(name, _)| name == option.trim())
+            .collect();
+        if fits.is_empty() {
+            fits = has
+                .iter()
+                .filter(|(name, _)| same(name, option.trim()))
+                .collect();
+        }
+        let [(name, item)] = fits.as_slice() else {
+            key("escape").await?;
+            if has.len() < 2 {
+                return Ok(None);
+            }
+            let all: Vec<_> = has.iter().take(40).map(|(n, _)| clip(&json!(n))).collect();
+            let all = all.join(", ");
+            return Err(InputRefusal(json!({
+                "code": "ELEMENT_NOT_FOUND",
+                "message": format!("It has no such option, or more than one. It has: {all}."),
+                "disposition": {"delivery": "not_delivered", "retry": "safe"},
+            }))
+            .into());
+        };
+        self.check()?;
+        self.desktop(home, &["click", item, "--timeout-ms=3000"], "")
+            .await?;
+        key("return").await?;
+        let mut seen = false;
+        for _ in 0..8 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let now = look().await?;
+            let open = now["states"]
+                .as_array()
+                .is_some_and(|a| a.iter().any(|s| s == "expanded"));
+            seen = !open && same(&says(&now), name);
+            if seen {
+                break;
+            }
+        }
+        Ok(Some(json!({
+            "steps": [{"mechanism":"semantic_api","outcome":"succeeded","label":"menu choice"}],
+            "disposition": {"delivery": if seen { "delivered_verified" } else { "delivered_unverified" }},
+        })))
+    }
     async fn open_address(&self, address: &str) -> Result<V> {
         let browsers = async || -> Result<Vec<V>> {
             Ok(self
@@ -637,7 +773,9 @@ impl Engine {
         }
         let started = Instant::now();
         let mut wins = vec![];
-        while started.elapsed() < Duration::from_secs(8) {
+        // A page with the same title as the one before changes nothing here.
+        let wait = if before.is_empty() { 8 } else { 2 };
+        while started.elapsed() < Duration::from_secs(wait) {
             tokio::time::sleep(Duration::from_millis(400)).await;
             wins = browsers().await?;
             wins.retain(|w| {
@@ -939,9 +1077,10 @@ impl Engine {
         if sensitive_search {
             self.fallback.lock().unwrap().observe(&id, true, false);
         }
-        if by_ref {
+        let into = string(&r["into"]);
+        if by_ref || op == "press" && !into.is_empty() {
             ensure!(
-                w.refs.contains(reference),
+                w.refs.contains(if by_ref { reference } else { into }),
                 "Take a fresh snapshot (STALE_REF)"
             )
         }
@@ -1187,6 +1326,11 @@ impl Engine {
                     );
                 }
                 if !observe {
+                    w.files = if cfg!(target_os = "macos") && !browser(&owner.1) {
+                        rows::files(&d["tree"])
+                    } else {
+                        Default::default()
+                    };
                     w.twins.clear();
                     let mut scopes = self.scopes.lock().unwrap();
                     ensure!(
@@ -1323,15 +1467,23 @@ impl Engine {
         }
         // Retain the input and window locks across the foreground check. A
         // missing mechanism is not authority to repeat a possibly delivered action.
+        let by_hand = op == "click" && (r["double"] == true || w.files.contains(reference));
         let pointer = async |mut args: Vec<&str>| -> Result<V> {
-            let error = match self.desktop(&home, &args, "").await {
-                Ok(data) => return Ok(data),
-                Err(error) => error,
+            let error = if by_hand {
+                anyhow!(
+                    "Only the mouse pointer can do this, and Zoop may not move it now. Nothing was clicked."
+                )
+            } else {
+                match self.desktop(&home, &args, "").await {
+                    Ok(data) => return Ok(data),
+                    Err(error) => error,
+                }
             };
             if panel.is_some()
-                || !error
-                    .downcast_ref::<InputRefusal>()
-                    .is_some_and(|e| foreground_needed(&e.0, args[0]))
+                || !by_hand
+                    && !error
+                        .downcast_ref::<InputRefusal>()
+                        .is_some_and(|e| foreground_needed(&e.0, args[0]))
             {
                 return Err(error);
             }
@@ -1473,19 +1625,17 @@ impl Engine {
                             && foreground.next().is_none(),
                         "Foreground ambiguous or protected. No key sent."
                     );
-                    self.check()?;
                     w.refs.clear();
-                    self.desktop(&home, &["focus-window", &selector, "--headed"], "")
-                        .await?;
-                    let after = self.list(&home).await?;
-                    let target = unique(&after, &id)?;
-                    ensure!(
-                        target["pid"] == owner.0
-                            && target["app"] == owner.1
-                            && focused(&after, target)
-                            && !protected(target),
-                        "Target changed during focus. No key sent."
-                    );
+                    self.to_front(&home, &selector, &id, &owner).await?;
+                }
+                // Text can be written into a box without the cursor going there. A key or more
+                // text for that box needs the cursor in it, and nowhere else will do.
+                if !into.is_empty() {
+                    self.check()?;
+                    let there = ["focus", into, "--headed", "--timeout-ms=2000"];
+                    if self.desktop(&home, &there, "").await.is_err() {
+                        bail!("The cursor did not go to that text box. No key sent.");
+                    }
                 }
                 let pid = u32::try_from(owner.0)?;
                 let wid = id
@@ -1588,6 +1738,20 @@ impl Engine {
                 }
                 self.check()?;
                 w.refs.clear();
+                #[cfg(target_os = "macos")]
+                if !cfg!(test) {
+                    let k = key.to_owned();
+                    if let Some(sent) =
+                        tokio::task::spawn_blocking(move || system::real_key(pid, &k)).await?
+                    {
+                        ensure!(sent, "This key cannot be sent here. No key sent.");
+                        return Ok(input_result(
+                            &json!({"disposition":{"delivery":"delivered_unverified"}}),
+                            &id,
+                            "",
+                        ));
+                    }
+                }
                 // With a popover in front, naming the window makes the backend raise it,
                 // which closes the popover. Naming the app sends the key to its focus
                 // (verified above to sit in this window) and lets Escape close the popover.
@@ -1612,7 +1776,22 @@ impl Engine {
                 // Popups (a Save panel's Where:, a font menu) must open in front:
                 // same guarded foreground retry as a click.
                 #[cfg(not(windows))]
-                let done = Box::pin(pointer(args)).await;
+                let done = {
+                    let mut done = None;
+                    #[cfg(target_os = "macos")]
+                    if r["action"] == "select" && browser(&owner.1) && !cfg!(test) {
+                        if !focused(&wins, win) {
+                            self.to_front(&home, &selector, &id, &owner).await?;
+                        }
+                        let wanted = string(&r["option"]);
+                        done = Box::pin(self.choose(&home, &selector, reference, wanted, &owner))
+                            .await?;
+                    }
+                    match done {
+                        Some(done) => Ok(done),
+                        None => Box::pin(pointer(args)).await,
+                    }
+                };
                 #[cfg(windows)]
                 let done = {
                     let act = string(&r["action"]);
@@ -1655,17 +1834,17 @@ impl Engine {
             }
             "click" | "rightClick" => {
                 let done = Box::pin(pointer(vec![
-                    if op == "click" {
-                        "click"
-                    } else {
-                        "right-click"
+                    match op {
+                        "click" if r["double"] == true => "double-click",
+                        "click" => "click",
+                        _ => "right-click",
                     },
                     reference,
                     ref_timeout,
                 ]))
                 .await;
                 #[cfg(windows)]
-                let done = if op == "click" {
+                let done = if op == "click" && r["double"] != true {
                     in_its_row(
                         done,
                         &w.twins,
@@ -2052,10 +2231,13 @@ fn menu_paths(n: &V, path: &mut Vec<String>, out: &mut HashMap<String, Vec<Strin
 /// Windows has a "System" menu bar with only "System" in it.
 fn drop_clutter(node: &mut V) {
     if let Some(children) = node["children"].as_array_mut() {
+        let rows = children.iter().any(|c| c["role"] == "row");
         children.retain(|c| {
             let role = string(&c["role"]).to_lowercase();
             let only = c["children"].as_array().map_or(&[][..], |a| a.as_slice());
             role != "scrollbar"
+                // The cells of a web table once more, by column.
+                && !(role == "column" && rows)
                 && !(matches!(role.as_str(), "menubar" | "menu")
                     && !string(&c["name"]).is_empty()
                     && matches!(only, [one] if one["name"] == c["name"] && one["role"] == "menuitem"))

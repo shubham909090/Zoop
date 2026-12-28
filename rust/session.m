@@ -1,5 +1,6 @@
 #import <Cocoa/Cocoa.h>
 #import <ApplicationServices/ApplicationServices.h>
+#import <Carbon/Carbon.h>
 
 // Notify Rust synchronously on lock, fast user switch, sleep or display changes.
 // Only report the kind of physical event. Never collect keystrokes.
@@ -165,6 +166,21 @@ void zoop_ax_wake(unsigned int pid, unsigned int wid) {
     }
 }
 
+// Save and Open panels are drawn by a process of their own, and keys posted to
+// the app itself never reach them. Whether the keyboard focus is in one.
+static BOOL zoop_in_panel(void) {
+    AXUIElementRef sys = AXUIElementCreateSystemWide();
+    AXUIElementSetMessagingTimeout(sys, 0.4);
+    id at = zoop_attr(sys,kAXFocusedUIElementAttribute);
+    CFRelease(sys);
+    for (int i = 0; i < 40 && at && CFGetTypeID((__bridge CFTypeRef)at)==AXUIElementGetTypeID(); i++) {
+        id name = zoop_attr((__bridge AXUIElementRef)at,kAXIdentifierAttribute);
+        if ([name isEqual:@"save-panel"] || [name isEqual:@"open-panel"]) return YES;
+        at = zoop_attr((__bridge AXUIElementRef)at,kAXParentAttribute);
+    }
+    return NO;
+}
+
 // Post one short piece of text (at most 20 UTF-16 units) to the keyboard focus
 // of one process as a Unicode keyboard event: no key codes, so any layout and
 // any character. The caller checks focus before every piece. 0 on failure.
@@ -174,13 +190,93 @@ int zoop_type_text(unsigned int pid, const char *utf8) {
         if (!text || !text.length || text.length > 20 || !pid || !AXIsProcessTrusted()) return 0;
         unichar buf[20];
         [text getCharacters:buf range:NSMakeRange(0, text.length)];
+        BOOL panel = zoop_in_panel();
         for (int down = 1; down >= 0; down--) {
             CGEventRef e = CGEventCreateKeyboardEvent(NULL, 0, down);
             if (!e) return 0;
             CGEventKeyboardSetUnicodeString(e, text.length, buf);
-            CGEventPostToPid((pid_t)pid, e);
+            CGEventSetFlags(e, 0);
+            if (panel) CGEventPost(kCGSessionEventTap, e); else CGEventPostToPid((pid_t)pid, e);
             CFRelease(e);
         }
+        return 1;
+    }
+}
+
+// The key that types this character without modifiers, on the keyboard in use.
+// The layout may only be read on the main thread; the US position otherwise.
+static CGKeyCode zoop_key_for(unichar c) {
+    static const char us[] = "asdfhgzxcv\0bqweryt123465=97-80]ou[ip\0lj'k;\\,/nm.\0\0`";
+    __block int code = -1;
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    dispatch_block_t find = ^{
+        TISInputSourceRef source = TISCopyCurrentKeyboardLayoutInputSource();
+        CFDataRef data = source ? TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) : NULL;
+        for (int k = 0; data && k < 51 && code < 0; k++) {
+            UniChar out[4]; UniCharCount n = 0; UInt32 dead = 0;
+            if (UCKeyTranslate((const UCKeyboardLayout *)CFDataGetBytePtr(data), k, kUCKeyActionDown, 0, LMGetKbdType(),
+                               kUCKeyTranslateNoDeadKeysMask, &dead, 4, &n, out)==noErr && n==1 && out[0]==c) code = k;
+        }
+        if (source) CFRelease(source);
+        dispatch_semaphore_signal(done);
+    };
+    if (NSThread.isMainThread) find(); else dispatch_async(dispatch_get_main_queue(), find);
+    if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC)) || code < 0)
+        for (int k = 0; k < (int)sizeof us - 1; k++) if (us[k]==c) return (CGKeyCode)k;
+    return code < 0 ? UINT16_MAX : (CGKeyCode)code;
+}
+int zoop_front(unsigned int pid) {
+    @autoreleasepool { return NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier==(pid_t)pid; }
+}
+// Whether this app has a menu open: the list of a dropdown or a context menu.
+// It takes only real keys, and calls a request to close itself done without closing.
+static BOOL zoop_menu_open(unsigned int pid) {
+    NSArray *rows = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly|kCGWindowListExcludeDesktopElements,kCGNullWindowID));
+    for (NSDictionary *item in rows)
+        if ([item[(id)kCGWindowOwnerPID] unsignedIntValue]==pid && [item[(id)kCGWindowLayer] intValue]==NSPopUpMenuWindowLevel) return YES;
+    return NO;
+}
+// Send one shortcut ("cmd+shift+g", "return") as the keyboard would, to the Save
+// or Open panel or the open menu of the app in front. 0: neither, 1: sent, -1: failed.
+int zoop_real_key(unsigned int pid, const char *combo) {
+    @autoreleasepool {
+        if (!AXIsProcessTrusted() || !(zoop_in_panel() || zoop_menu_open(pid))) return 0;
+        NSArray<NSString *> *parts = [[NSString stringWithUTF8String:combo ?: ""] componentsSeparatedByString:@"+"];
+        NSDictionary *held = @{@"cmd":@[@55,@(kCGEventFlagMaskCommand)],@"shift":@[@56,@(kCGEventFlagMaskShift)],
+            @"ctrl":@[@59,@(kCGEventFlagMaskControl)],@"alt":@[@58,@(kCGEventFlagMaskAlternate)],@"option":@[@58,@(kCGEventFlagMaskAlternate)]};
+        NSDictionary *named = @{@"return":@36,@"tab":@48,@"space":@49,@"backspace":@51,@"escape":@53,@"delete":@117,@"home":@115,@"end":@119,
+            @"pageup":@116,@"pagedown":@121,@"left":@123,@"right":@124,@"down":@125,@"up":@126,@"f1":@122,@"f2":@120,@"f3":@99,@"f4":@118,
+            @"f5":@96,@"f6":@97,@"f7":@98,@"f8":@100,@"f9":@101,@"f10":@109,@"f11":@103,@"f12":@111};
+        NSArray<NSString *> *mods = [parts subarrayWithRange:NSMakeRange(0, parts.count-1)];
+        for (NSString *m in mods) if (!held[m]) return -1;
+        NSString *key = parts.lastObject;
+        if (!named[key] && key.length != 1) return -1;
+        CGKeyCode code = named[key] ? [named[key] unsignedShortValue] : zoop_key_for([key characterAtIndex:0]);
+        if (code == UINT16_MAX) return -1;
+        // Every key goes down and comes up again, as on a real keyboard: nothing
+        // stays held for what is typed next.
+        CGEventSourceRef own = CGEventSourceCreate(kCGEventSourceStatePrivate);
+        __block CGEventFlags flags = 0;
+        void (^send)(CGKeyCode, BOOL, CGEventFlags) = ^(CGKeyCode k, BOOL down, CGEventFlags extra) {
+            CGEventRef e = CGEventCreateKeyboardEvent(own, k, down);
+            if (!e) return;
+            CGEventSetFlags(e, flags | extra);
+            CGEventPost(kCGSessionEventTap, e);
+            CFRelease(e);
+        };
+        for (NSString *m in mods) {
+            flags |= [held[m][1] unsignedLongLongValue];
+            send([held[m][0] unsignedShortValue], YES, 0);
+        }
+        // Arrows and the like carry the "function key" mark.
+        CGEventFlags extra = code >= 96 && code <= 126 ? kCGEventFlagMaskSecondaryFn : 0;
+        send(code, YES, extra);
+        send(code, NO, extra);
+        for (NSString *m in mods.reverseObjectEnumerator) {
+            flags &= ~[held[m][1] unsignedLongLongValue];
+            send([held[m][0] unsignedShortValue], NO, 0);
+        }
+        if (own) CFRelease(own);
         return 1;
     }
 }
@@ -229,7 +325,7 @@ const char *zoop_focused_input(void) {
             snprintf(zoop_labels, sizeof zoop_labels, "password");
             return zoop_labels;
         }
-        if (![@[@"AXTextField",@"AXTextArea",@"AXComboBox"] containsObject:role ?: @""]) return NULL;
+        if (![@[@"AXTextField",@"AXTextArea",@"AXComboBox",@"AXIncrementor"] containsObject:role ?: @""]) return NULL;
         NSMutableArray *labels = [NSMutableArray new];
         for (NSString *name in @[(id)kAXTitleAttribute,(id)kAXPlaceholderValueAttribute,(id)kAXIdentifierAttribute,(id)kAXDescriptionAttribute]) {
             id v = zoop_attr(elem,(__bridge CFStringRef)name);

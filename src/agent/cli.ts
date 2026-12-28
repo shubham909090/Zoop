@@ -23,7 +23,7 @@ export const LOCAL_HELP = `Zoop · use the apps on this computer
   zoop local type w-1 "text"              type where the cursor is
   zoop local press w-1 cmd+s              key or shortcut: return, escape, tab, ctrl+c...
   zoop local control select REF "Option"  dropdowns; also check, uncheck, expand
-  zoop local right-click REF | scroll REF down
+  zoop local right-click REF | double-click REF | scroll REF down
   zoop local wait-for w-1 "Done" 60       wait until text appears
   zoop local photo                        picture of the screen
   zoop local permissions                  what macOS still needs
@@ -66,7 +66,7 @@ export const CLI_USAGE = `Zoop agent CLI
   --cli press <windowId> <combo>    send a shortcut to one app instance
   --cli type <windowId> <text>      type into the focused field (rename boxes, fields set-value can't fill)
   --cli scroll <ref> <direction> [amount]   up/down/left/right, 1–30
-  --cli control toggle|check|uncheck|expand|collapse|select REF [OPTION]   native control\n  --cli right-click <ref>           open a control's context menu
+  --cli control toggle|check|uncheck|expand|collapse|select REF [OPTION]   native control\n  --cli right-click <ref>           open a control's context menu\n  --cli double-click <ref>          open a file or folder
   --cli guide                       how to use this computer's apps (one page; offline)
   --cli guide more                  the full guide: another computer, teams, recording, flows
   --cli wait                       wait up to 25 seconds for handback
@@ -176,8 +176,8 @@ function shortBatch(args: string[]): LocalRequest {
         steps.push({op,action,ref,...(action==='select'?{option:take()}:{})});
         break;
       }
-      case 'click': case 'right-click':
-        steps.push({op:op === 'click' ? op : 'rightClick', ref:take()}); break;
+      case 'click': case 'right-click': case 'double-click':
+        steps.push({op:op === 'right-click' ? 'rightClick' : 'click', ref:take(), ...(op === 'double-click' ? {double:true} : {})}); break;
       case 'set-value': steps.push({op:'setValue', ref:take(), text:take()}); break;
       case 'scroll': steps.push({op, ref:take(), direction:take(), amount:Number(take())}); break;
       case 'windows': steps.push({op}); break;
@@ -320,6 +320,9 @@ function parseCommand(args:string[]):CliCommand {
     case 'right-click':
       need(1);
       return {kind:'engine',request:{op:'rightClick',ref:rest[0]}};
+    case 'double-click':
+      need(1);
+      return {kind:'engine',request:{op:'click',ref:rest[0],double:true}};
     case 'scroll':
       need(2);
       return {kind:'engine',request:{op:'scroll',ref:rest[0],direction:rest[1],amount:Number(rest[2] ?? 3)}};

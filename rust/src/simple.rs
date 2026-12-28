@@ -23,6 +23,12 @@ const MAC: bool = cfg!(target_os = "macos");
 
 const CHANGED: &str = "The window changed, so nothing was done.";
 const SAME: &str = " Nothing in the window changed.";
+const NAMING: &str = " In Finder, return changes the name of the selected item: type_text the new name (without a control) and press return, or press escape. To open an item, click it with button double.";
+/// The way to any folder in a Mac's Save and Open panels.
+const FOLDER: &str =
+    "For another folder or file: press cmd+shift+g, type its full path, press return.\n";
+/// A web page's box for a number. It takes keys, and a direct write empties it.
+const NUMBER: &str = "numberfield";
 const CALM: &str = " The window looks the same, which is normal for many commands.";
 const UNSEEN: &str = "That was not in the list you saw, so nothing was done yet. If you want";
 const END: &str = " Nothing new came up: this is the end, or the list already has everything.";
@@ -83,7 +89,7 @@ pub fn tools(vision: bool) -> Vec<V> {
                 "Click a button, link, checkbox, tab or menu."
             },
             schema(
-                json!({"control":control(),"button":{"type":"string","enum":["left","right"],"description":"Default left. right opens its context menu."}}),
+                json!({"control":control(),"button":{"type":"string","enum":["left","right","double"],"description":"Default left. right opens its context menu. double opens a file or folder."}}),
                 &["control"],
             ),
         ),
@@ -278,6 +284,15 @@ pub struct Simple {
     tries: (String, u32),
     /// The window with the cursor in a text box, because it was clicked or typed into.
     cursor: Option<String>,
+    /// The text box written to last. Writing does not move the cursor there, so what is typed
+    /// or entered next names it.
+    boxed: Option<Boxed>,
+}
+struct Boxed {
+    window: String,
+    called: (String, String),
+    at: Option<usize>,
+    of: usize,
 }
 
 /// The control a call means, as the model wrote it.
@@ -383,12 +398,104 @@ fn name_of_parts(all: &[V], at: usize) -> Option<String> {
     (others > 0 && !texts.is_empty() && whole == tight(string(&all[at]["name"])))
         .then(|| texts.join(" "))
 }
+/// On a Mac a file in a list is a row with a cell for each column, each with a text and an icon
+/// in it, and only the row can be used. Makes it one row with the name of the file, and says
+/// what to leave out.
+fn tidy_rows(all: &mut [V]) -> std::collections::HashSet<usize> {
+    let mut skip = std::collections::HashSet::new();
+    for i in 0..all.len() {
+        if all[i]["role"] != "treeitem" || !all[i]["ref"].is_string() {
+            continue;
+        }
+        let inside = all[i]["inside"].as_u64().unwrap_or(0) as usize;
+        // Rows can hold rows: this one ends where the next begins.
+        let end = (i + 1..(i + 1 + inside).min(all.len()))
+            .find(|j| all[*j]["role"] == "treeitem")
+            .unwrap_or((i + 1 + inside).min(all.len()));
+        let parts: Vec<usize> = (i + 1..end).collect();
+        if !parts.iter().any(|j| all[*j]["role"] == "cell") {
+            continue;
+        }
+        // The triangle that opens a folder in place comes in the middle of its row.
+        let row = &mut all[i + 1..end];
+        if let Some(at) = row
+            .iter()
+            .position(|c| c["role"] == "disclosure" && c["inside"].as_u64().unwrap_or(0) == 0)
+        {
+            row[at..].rotate_left(1);
+        }
+        let words = |c: &V| match string(&c["name"]) {
+            "" => string(&c["value"]).to_owned(),
+            name => name.to_owned(),
+        };
+        // What the row is called, and the box that says so.
+        let column = parts
+            .iter()
+            .filter(|j| all[**j]["role"] == "cell")
+            .nth(1)
+            .copied()
+            .unwrap_or(end);
+        let first = parts.iter().copied().find(|j| {
+            *j < column
+                && matches!(
+                    string(&all[*j]["role"]),
+                    "statictext" | "textfield" | "heading"
+                )
+                && !words(&all[*j]).trim().is_empty()
+        });
+        let states = all[i]["states"].clone();
+        let selected = states
+            .as_array()
+            .is_some_and(|a| a.iter().any(|s| s == "selected"));
+        for j in &parts {
+            match string(&all[*j]["role"]) {
+                "cell" | "image" => {
+                    skip.insert(*j);
+                }
+                // System Settings: a button that fills its row.
+                "button" if selected && first.is_none() => {
+                    all[*j]["states"] = json!(["selected"]);
+                }
+                _ => {}
+            }
+        }
+        match first {
+            Some(j) => {
+                let name = words(&all[j]);
+                let typing = all[j]["states"]
+                    .as_array()
+                    .is_some_and(|a| a.iter().any(|s| s == "focused"));
+                let open = all[end - 1]["value"] == "1";
+                if all[end - 1]["role"] == "disclosure" && string(&all[end - 1]["name"]).is_empty()
+                {
+                    let verb = if open { "Collapse" } else { "Expand" };
+                    all[end - 1]["name"] = json!(format!("{verb} {name}"));
+                    all[end - 1]["value"] = V::Null;
+                }
+                all[i]["name"] = json!(name);
+                all[i]["description"] = V::Null;
+                // The box stays while its name is being changed.
+                if !(typing && all[j]["role"] == "textfield") {
+                    skip.insert(j);
+                }
+            }
+            // The button in it is the row.
+            None if column == end => {
+                skip.insert(i);
+            }
+            // Finder shows the box for a new name in a window of its own.
+            None => all[i]["description"] = json!("(being renamed)"),
+        }
+    }
+    skip
+}
 /// Everyday words for the roles that need them.
 fn kind_of(role: &str) -> &str {
     match role {
         "combobox" | "popupbutton" => "dropdown",
         "radiobutton" => "radio button",
         "menuitem" => "menu item",
+        "treeitem" => "item",
         r if is_field(r) => "text box",
         r => r,
     }
@@ -397,7 +504,7 @@ fn kind_of(role: &str) -> &str {
 fn one_line(role: &str) -> bool {
     matches!(
         role,
-        "button" | "menubutton" | "menuitem" | "tab" | "option" | "link"
+        "button" | "menubutton" | "menuitem" | "tab" | "option" | "link" | "treeitem"
     ) || ticks(role)
 }
 /// "#12" as a name would read as a number of ours.
@@ -433,6 +540,23 @@ fn is_field(role: &str) -> bool {
         || ["field", "textarea", "textbox", "combobox", "document"]
             .iter()
             .any(|r| role.contains(r))
+}
+/// The sheet in front of everything else in a window, with what is in it. A sheet can hang on
+/// another one: the last with anything to use in it is the top one.
+fn top_sheet(all: &[V]) -> Option<(String, Vec<V>)> {
+    all.iter().enumerate().rev().find_map(|(i, c)| {
+        let inside = c["inside"].as_u64().unwrap_or(0) as usize;
+        let own = all.get(i + 1..i + 1 + inside)?;
+        (c["role"] == "sheet" && own.iter().any(|n| n["ref"].is_string())).then(|| {
+            let name = short(string(&c["name"]), 60);
+            let name = if name.is_empty() {
+                "A panel".to_owned()
+            } else {
+                format!("The panel \"{name}\"")
+            };
+            (name, own.to_vec())
+        })
+    })
 }
 /// Where the web page starts. Windows calls it a document, like the text of an editor, but only
 /// a page has controls inside.
@@ -580,6 +704,7 @@ impl Simple {
             seen: Default::default(),
             tries: Default::default(),
             cursor: None,
+            boxed: None,
         }
     }
     /// One tool call. The text is the whole answer; the flag says it failed.
@@ -785,6 +910,11 @@ impl Simple {
         out
     }
     fn show(&mut self, v: &V, id: &str, find: &str, page: usize) -> String {
+        // KEEP=folder saves what was read, for show_raw below. Test builds only.
+        #[cfg(debug_assertions)]
+        if let Ok(to) = std::env::var("KEEP") {
+            let _ = std::fs::write(format!("{to}/{id}.json"), v.to_string());
+        }
         self.window = Some(id.to_owned());
         // The engine drops this window's old refs on every read.
         self.controls.retain(|c| c.window != id);
@@ -798,6 +928,19 @@ impl Simple {
                 "This window has a private field (password or code). Ask the user to fill it in.\n";
         }
         let mut all = v["controls"].as_array().cloned().unwrap_or_default();
+        // A sheet (a Save panel, a question) blocks the window it hangs on: show only the sheet,
+        // or what is behind it reads as if it could be used.
+        if let Some((name, on_top)) = top_sheet(&all) {
+            out += &format!(
+                "{name} is open on top. The rest of this window waits behind it until it is closed.\n"
+            );
+            all = on_top;
+            if MAC && matches!(name.as_str(), "The panel \"save\"" | "The panel \"open\"") {
+                out += FOLDER;
+            }
+        } else if MAC && matches!(title, "Open" | "Save") {
+            out += FOLDER;
+        }
         let page_at = page_at(&all);
         if let Some(at) = page_at {
             all[at]["role"] = json!("webarea");
@@ -807,6 +950,70 @@ impl Simple {
                 && let Some(name) = name_of_parts(&all, i)
             {
                 all[i]["name"] = json!(name);
+            }
+        }
+        let mut skip = tidy_rows(&mut all);
+        for i in 0..all.len() {
+            let role = string(&all[i]["role"]).to_owned();
+            // A box for a number on a web page. In an app these are only two arrows.
+            if role == "incrementor" && page_at.is_some_and(|p| i > p) {
+                all[i]["role"] = json!(NUMBER);
+            }
+            // What a closed dropdown shows is said as its value.
+            if i > 0
+                && role == "menuitem"
+                && kind_of(string(&all[i - 1]["role"])) == "dropdown"
+                && all[i - 1]["inside"].as_u64() == Some(1)
+                && all[i]["value"] == all[i - 1]["value"]
+            {
+                skip.insert(i);
+            }
+            // A row of a web table is named by all that is in it.
+            if role == "row" && !all[i]["ref"].is_string() && all[i]["inside"].as_u64() > Some(0) {
+                skip.insert(i);
+            }
+        }
+        // Finder's columns: every folder on the way here is one, most of them scrolled away.
+        for i in 0..all.len() {
+            let inside = all[i]["inside"].as_u64().unwrap_or(0) as usize;
+            let is = |c: &V, s: &str| {
+                c["states"]
+                    .as_array()
+                    .is_some_and(|a| a.iter().any(|x| x == s))
+            };
+            if all[i]["role"] != "browser" || inside == 0 {
+                continue;
+            }
+            let end = (i + 1 + inside).min(all.len());
+            let mut j = i + 1;
+            while j < end {
+                let c = &mut all[j];
+                if c["role"] == "scrollarea" && is(c, "offscreen") {
+                    let away = c["inside"].as_u64().unwrap_or(0) as usize;
+                    skip.extend(j..=j + away);
+                    j += away;
+                } else if c["role"] == "textfield" && !is(c, "focused") {
+                    // The name of a file, which changes only after return.
+                    c["role"] = json!("treeitem");
+                    c["name"] = std::mem::take(&mut c["value"]);
+                }
+                j += 1;
+            }
+        }
+        // The search box of a Mac toolbar has its name on the magnifying glass in it.
+        for i in 1..all.len() {
+            let (before, on) = all.split_at_mut(i);
+            let (field, button) = (&mut before[i - 1], &on[0]);
+            if is_field(string(&field["role"]))
+                && field["inside"].as_u64() == Some(1)
+                && field["ref"].is_string()
+                && button["role"] == "button"
+                && !string(&button["name"]).is_empty()
+                && [string(&button["name"]), ""].contains(&string(&field["name"]))
+                && string(&field["description"]).is_empty()
+            {
+                field["name"] = button["name"].clone();
+                skip.insert(i);
             }
         }
         // A browser lists its toolbar first. Show the page first, then the toolbar.
@@ -886,6 +1093,9 @@ impl Simple {
         let mut last = 0;
         let mut spoken: Option<(usize, String)> = None;
         for i in address.chain(page_at..all.len()).chain(bar) {
+            if skip.contains(&i) {
+                continue;
+            }
             let c = &all[i];
             let aside = aside(i);
             let role = string(&c["role"]);
@@ -894,7 +1104,13 @@ impl Simple {
                 .map(|v| short(string(v), 160))
                 .find(|s| !s.is_empty())
                 .unwrap_or_default();
-            let value = short(string(&c["value"]), 300);
+            let value = match string(&c["value"]) {
+                // The order of a column, on its button.
+                "AXAscendingSortDirection" => "sorted, first to last".to_owned(),
+                "AXDescendingSortDirection" => "sorted, last to first".to_owned(),
+                "AXUnknownSortDirection" => String::new(),
+                v => short(v, 300),
+            };
             let reference = c["ref"].as_str();
             let field = is_field(role);
             let cell = string(&c["cell"]).to_owned();
@@ -908,7 +1124,8 @@ impl Simple {
             }
             if name.is_empty() && value.is_empty() && !(field && reference.is_some()) {
                 // A sheet has hundreds of empty cells. They work by name, without a line each.
-                if let Some(reference) = reference.filter(|_| !cell.is_empty()) {
+                let empty = c["inside"].as_u64().unwrap_or(0) == 0;
+                if let Some(reference) = reference.filter(|_| !cell.is_empty() && empty) {
                     blank.push(Control {
                         reference: reference.to_owned(),
                         role: role.to_owned(),
@@ -922,6 +1139,10 @@ impl Simple {
                 continue;
             }
             let Some(reference) = reference else {
+                // Where a ruler's marks and a divider are: numbers nobody can use.
+                if matches!(role, "rulermarker" | "splitter" | "valueindicator") {
+                    continue;
+                }
                 let words = if name.is_empty() || detail {
                     &value
                 } else {
@@ -1306,6 +1527,7 @@ impl Simple {
                 Some(w) if new.is_none() => format!(" Another window opened: {}.", window_line(w)),
                 _ => String::new(),
             };
+            let back = open.then(|| id.clone());
             let (note, next) = match new {
                 Some(w) => (" A new window opened.", string(&w["windowId"]).to_owned()),
                 None if open => (other.as_str(), id),
@@ -1320,7 +1542,16 @@ impl Simple {
             };
             self.remember(&wins);
             let before = std::mem::take(&mut self.seen);
-            let now = self.read(&next, "", 1).await?;
+            let now = match self.read(&next, "", 1).await {
+                Ok(now) => now,
+                // Finder's box for a new name is a window too, with nothing to read in it.
+                Err(_) if new.is_some() && back.is_some() => {
+                    let old = back.unwrap_or_default();
+                    let now = self.read(&old, "", 1).await?;
+                    return Ok(format!("{done}\n{now}"));
+                }
+                Err(e) => return Err(e),
+            };
             let same = if before == self.seen && note.is_empty() {
                 SAME
             } else {
@@ -1502,6 +1733,13 @@ impl Simple {
     }
     async fn run(&mut self, name: &str, args: &V) -> Result<(String, Option<String>)> {
         self.start().await?;
+        // Anything else done to a window can move its cursor.
+        if matches!(
+            name,
+            "click" | "click_at" | "select_option" | "open_app" | "open_website"
+        ) {
+            self.boxed = None;
+        }
         let text = match name {
             "list_windows" => {
                 let wins = self.windows().await?;
@@ -1540,13 +1778,23 @@ impl Simple {
                     }
                 }
                 let c = self.control(args, Kind::Any).await?;
-                let right = arg(args, &["button"]).eq_ignore_ascii_case("right");
-                let op = if right { "rightClick" } else { "click" };
-                self.act(&c, json!({"op":op,"ref":c.reference})).await?;
+                let button = arg(args, &["button"]).to_lowercase();
+                let (right, double) = (button == "right", button.contains("double"));
+                let mut ask = json!({"op":"click","ref":c.reference});
+                if right {
+                    ask["op"] = json!("rightClick");
+                } else if double {
+                    ask["double"] = json!(true);
+                }
+                self.act(&c, ask).await?;
                 self.cursor = (!right && is_field(&c.role)).then(|| c.window.clone());
-                let wait = if c.role == "link" { 1200 } else { 450 };
-                self.after(&format!("Clicked {}.", c.called()), wait)
-                    .await?
+                let wait = if double || c.role == "link" {
+                    1200
+                } else {
+                    450
+                };
+                let done = if double { "Double-clicked" } else { "Clicked" };
+                self.after(&format!("{done} {}.", c.called()), wait).await?
             }
             "type_text" => self.type_text(args).await?,
             "press_key" => {
@@ -1572,16 +1820,32 @@ impl Simple {
                     "\"{key}\" is not a key Zoop can press. Use one key or shortcut, like enter, escape, tab, down or {}. To type words, use type_text.",
                     if MAC { "cmd+s" } else { "ctrl+s" }
                 );
-                self.engine(json!({"op":"press","windowId":id,"key":key}))
-                    .await?;
+                let typing = self.cursor.as_ref() == Some(&id) || self.typing.focused;
+                let mut press = json!({"op":"press","windowId":id,"key":key});
+                if matches!(key.as_str(), "return" | "tab")
+                    && let Some(at) = self.box_again(&id)
+                {
+                    press["into"] = json!(at);
+                }
+                self.boxed = None;
+                self.engine(press).await?;
+                // Finder names a file with return, where one may expect it to open.
+                let naming = MAC && key == "return" && app == "finder" && !typing;
                 // Where the cursor went after this, only the window itself can say.
-                if key == "tab" {
+                if key == "tab" || naming || key == "f2" {
                     self.cursor = Some(id);
                 } else if key == "escape" || key.contains('+') {
                     self.cursor = None;
                 }
                 let wait = if key == "return" { 1200 } else { 450 };
-                let shown = self.after(&format!("Pressed {key}."), wait).await?;
+                let mut done = format!("Pressed {key}.");
+                if naming {
+                    done += NAMING;
+                }
+                let shown = self.after(&done, wait).await?;
+                if naming {
+                    return Ok((shown.replacen(SAME, "", 1), None));
+                }
                 if key.contains('+') {
                     shown.replacen(SAME, CALM, 1)
                 } else {
@@ -1768,6 +2032,11 @@ impl Simple {
         // one. Sites send you on, so after a moment the same site will do too, but only when the
         // browser has no other window. Otherwise it is for the model to say.
         let opened = tokio::time::Instant::now();
+        let changed = |w: &V| {
+            before
+                .iter()
+                .all(|b| b["windowId"] != w["windowId"] || b["title"] != w["title"])
+        };
         for round in 0..6 {
             let (mut there, mut near) = (vec![], vec![]);
             for w in &maybe {
@@ -1787,7 +2056,7 @@ impl Simple {
                     let at = host_of(a);
                     if page_of(a) == page_of(&url) {
                         there.push(w.clone());
-                    } else if at == host || at.ends_with(&format!(".{host}")) {
+                    } else if changed(w) && (at == host || at.ends_with(&format!(".{host}"))) {
                         near.push(w.clone());
                     }
                 }
@@ -1810,14 +2079,12 @@ impl Simple {
             }
             tokio::time::sleep(Duration::from_millis(700)).await;
             maybe = self.windows().await?;
-            maybe.retain(|w| {
-                before
-                    .iter()
-                    .all(|b| b["windowId"] != w["windowId"] || b["title"] != w["title"])
-            });
+            // The new page can have the title of the one before it. Then only its address tells.
+            maybe.retain(|w| changed(w) || round > 0 && validation::browser(string(&w["app"])));
         }
         let wins = self.windows().await?;
         self.remember(&wins);
+        maybe.retain(|w| changed(w));
         // One browser window, with another site in it: a sign-in page, or a browser's welcome.
         if let [one] = maybe.as_slice()
             && validation::browser(string(&one["app"]))
@@ -1892,6 +2159,52 @@ impl Simple {
         };
         Ok(self.controls.iter().find(empty).cloned())
     }
+    /// Replaces what is in a box with keys, as a person does.
+    async fn type_over(&mut self, c: &Control, text: &str) -> Result<()> {
+        let at = c.inner.as_ref().unwrap_or(&c.reference);
+        let key = |k: &str| json!({"op":"press","windowId":c.window,"key":k});
+        let all = key(if MAC { "cmd+a" } else { "ctrl+a" });
+        let mut first = all.clone();
+        first["into"] = json!(at);
+        if self.engine(first).await.is_err() {
+            self.engine(json!({"op":"click","ref":at})).await?;
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            self.engine(all).await?;
+        }
+        let press = if text.is_empty() {
+            key("backspace")
+        } else {
+            json!({"op":"press","windowId":c.window,"text":text})
+        };
+        self.engine(press).await.map(|_| ())
+    }
+    /// Where a text box is among those of its window, to find it again after the next look.
+    fn place_of(&self, c: &Control) -> Boxed {
+        let all = self.boxes(&c.window);
+        Boxed {
+            window: c.window.clone(),
+            called: (c.label.clone(), c.cell.clone()),
+            at: all.iter().position(|b| b.reference == c.reference),
+            of: all.len(),
+        }
+    }
+    fn boxes(&self, window: &str) -> Vec<&Control> {
+        let mine = |c: &&Control| c.window == window && is_field(&c.role);
+        self.controls.iter().filter(mine).collect()
+    }
+    /// The box typed into last, as it is now. Only when it is surely the same one.
+    fn box_again(&self, window: &str) -> Option<String> {
+        let was = self.boxed.as_ref().filter(|b| b.window == window)?;
+        let all = self.boxes(window);
+        let same = |c: &&&Control| (&c.label, &c.cell) == (&was.called.0, &was.called.1);
+        let named: Vec<_> = all.iter().filter(same).collect();
+        let c = match named.as_slice() {
+            [one] => **one,
+            _ if all.len() == was.of => all.get(was.at?).filter(same)?,
+            _ => return None,
+        };
+        Some(c.inner.as_ref().unwrap_or(&c.reference).clone())
+    }
     async fn type_text(&mut self, args: &V) -> Result<String> {
         let text = match &args["text"] {
             V::Null => arg(args, &["value", "content"]),
@@ -1920,11 +2233,22 @@ impl Simple {
         } else {
             Some(self.control(args, Kind::Field).await?)
         };
+        let mut boxed = None;
         let window = if let Some(c) = into {
+            if is_field(&c.role) && !Kind::Choice.fits(&c.role) {
+                boxed = Some(c.inner.as_ref().unwrap_or(&c.reference).clone());
+            }
+            self.boxed = boxed.is_some().then(|| self.place_of(&c));
             let write =
                 json!({"op":"setValue","ref":c.inner.as_ref().unwrap_or(&c.reference),"text":text});
-            match self.act(&c, write).await {
+            let wrote = if c.role == NUMBER {
+                self.type_over(&c, &text).await.map(|_| V::Null)
+            } else {
+                self.act(&c, write).await
+            };
+            match wrote {
                 Ok(_) => {}
+                Err(e) if c.role == NUMBER => return Err(e),
                 Err(e) if e.to_string().starts_with(CHANGED) => return Err(e),
                 // A dropdown takes one of its options instead.
                 Err(e) if Kind::Choice.fits(&c.role) => {
@@ -1944,11 +2268,9 @@ impl Simple {
                         && e.to_string().contains("not_delivered")
                         && !text.contains('\n') =>
                 {
-                    let at = c.inner.as_ref().unwrap_or(&c.reference);
-                    self.engine(json!({"op":"click","ref":at})).await?;
-                    tokio::time::sleep(Duration::from_millis(250)).await;
-                    self.engine(json!({"op":"press","windowId":c.window,"text":text}))
-                        .await?;
+                    self.type_over(&c, &text).await?;
+                    // The cursor is there now.
+                    (boxed, self.boxed) = (None, None);
                 }
                 Err(_) if !is_field(&c.role) => bail!(
                     "{} is a {}, not a text box, so nothing was typed. Click it first if it opens one.",
@@ -1979,17 +2301,26 @@ impl Simple {
                 !text.contains('\n'),
                 "To type several lines, give the name of the text box as control."
             );
-            self.engine(json!({"op":"press","windowId":window,"text":text}))
-                .await?;
+            let mut press = json!({"op":"press","windowId":window,"text":text});
+            if let Some(at) = self.box_again(&window) {
+                press["into"] = json!(at);
+            }
+            self.engine(press).await?;
+            self.boxed = None;
             self.on(&window);
             self.cursor = Some(window.clone());
             window
         };
         if enter {
-            if let Err(e) = self
-                .engine(json!({"op":"press","windowId":window,"key":"return"}))
-                .await
-            {
+            let mut press = json!({"op":"press","windowId":window,"key":"return"});
+            // The text can be written without the cursor going there, and Enter goes to the
+            // cursor: in Finder it would rename a file.
+            if let Some(at) = boxed {
+                press["into"] = json!(at);
+            }
+            let pressed = self.engine(press).await;
+            self.boxed = None;
+            if let Err(e) = pressed {
                 let now = self.read(&window, "", 1).await.unwrap_or_default();
                 bail!(
                     "{done} Enter was not pressed: {}\nClick the field, then use press_key enter.\n{now}",
@@ -2429,6 +2760,64 @@ mod tests {
             let find = std::env::var("FIND").unwrap_or_default();
             println!("\n===== {file}\n{}", s.show(&v, "w-1", &find, 1));
         }
+    }
+    #[tokio::test]
+    async fn a_file_is_one_line_and_a_panel_hides_what_waits_behind_it() {
+        let file = |n: usize, name: &str, kind: &str| {
+            json!([
+                {"role":"treeitem","name":format!("{kind} today"),"ref":format!("@a:{n}"),"states":["collapsed"],"inside":5},
+                {"role":"cell","cell":format!("A{n}"),"ref":format!("@a:{n}1"),"states":["focused"],"inside":1},
+                {"role":"textfield","value":name,"ref":format!("@a:{n}2")},
+                {"role":"cell","name":kind,"cell":format!("B{n}"),"ref":format!("@a:{n}3"),"inside":2},
+                {"role":"statictext","name":kind,"value":kind},
+                {"role":"image","name":"Document page"}])
+        };
+        let mut all = file(1, "Notes.txt", "Text");
+        let add = |all: &mut V, more: V| {
+            all.as_array_mut()
+                .unwrap()
+                .extend(more.as_array().unwrap().clone())
+        };
+        add(&mut all, file(2, "Trip.pdf", "PDF"));
+        // System Settings has a button in a row without a name.
+        add(
+            &mut all,
+            json!([
+            {"role":"treeitem","ref":"@a:3","states":["selected"],"inside":2},
+            {"role":"cell","cell":"A3","ref":"@a:31","inside":1},
+            {"role":"button","name":"Wi-Fi","ref":"@a:32"}]),
+        );
+        let (mut s, view, _, log) = scene(all.clone());
+        let (text, ..) = s.call("read_window", &json!({})).await;
+        assert_eq!(
+            text.split_once('\n').unwrap().1,
+            "item \"Notes.txt\" (Text)\nitem \"Trip.pdf\" (PDF)\nbutton \"Wi-Fi\" selected"
+        );
+        s.call("click", &json!({"control":"Trip.pdf","button":"double"}))
+            .await;
+        let did = log.lock().unwrap().clone();
+        assert_eq!(
+            (&did[0]["ref"], &did[0]["double"]),
+            (&json!("@a:2"), &json!(true))
+        );
+        add(
+            &mut all,
+            json!([
+            {"role":"rulermarker","value":"1.27"},
+            {"role":"sheet","name":"save","inside":2},
+            {"role":"textfield","name":"Save As:","value":"Untitled","ref":"@a:4"},
+            {"role":"button","name":"Save","ref":"@a:5"}]),
+        );
+        *view.lock().unwrap() = all.as_array().unwrap().clone();
+        let (text, ..) = s.call("read_window", &json!({})).await;
+        assert!(
+            text.contains("The panel \"save\" is open on top."),
+            "{text}"
+        );
+        assert!(
+            text.contains("\"Save As:\" = \"Untitled\"") && !text.contains("Notes.txt"),
+            "{text}"
+        );
     }
     #[tokio::test]
     async fn a_browser_shows_its_page_and_only_names_its_own_buttons() {

@@ -3,10 +3,42 @@
 //! row="Pay rent"`. The label says everything found in that part, so it cannot name another
 //! row by mistake. Where the layout gives a button no part of its own, there is no label.
 use crate::*;
+use std::collections::HashSet;
 
 const LONGEST: usize = 60;
 /// A part with more texts than this is a section, not a row.
 const TEXTS: usize = 12;
+
+/// The files in a Mac file list (Finder, an Open or Save panel), whichever way it shows them.
+/// A row says it can be "opened" but not that it can be selected, so a click that is not made
+/// with the pointer opens the file. A sidebar has one column, and there opening is right.
+pub fn files(tree: &V) -> HashSet<String> {
+    fn all(n: &V, out: &mut HashSet<String>) {
+        // The triangle that unfolds a folder is a button.
+        if !matches!(string(&n["role"]), "disclosure" | "button" | "checkbox")
+            && let Some(r) = n["ref_id"].as_str()
+        {
+            out.insert(r.into());
+        }
+        for c in n["children"].as_array().into_iter().flatten() {
+            all(c, out);
+        }
+    }
+    // Icons are pictures in a list, in groups of their own when sorted by day.
+    fn look(n: &V, list: bool, out: &mut HashSet<String>) {
+        let inside = || n["children"].as_array().into_iter().flatten();
+        let role = string(&n["role"]);
+        let columns = || inside().filter(|c| c["role"] == "cell").count() > 1;
+        if role == "browser" || list && role == "image" || role == "treeitem" && columns() {
+            all(n, out);
+        } else {
+            inside().for_each(|c| look(c, list || role == "list", out));
+        }
+    }
+    let mut out = HashSet::new();
+    look(tree, false, &mut out);
+    out
+}
 
 struct Node<'a> {
     node: &'a V,
@@ -232,6 +264,20 @@ mod tests {
     }
     fn t(s: &str) -> V {
         n("statictext", s)
+    }
+    #[test]
+    fn files_are_clicked_with_the_pointer_and_a_sidebar_is_not() {
+        let cell = |r: &str| json!({"role":"cell","ref_id":r,"children":[]});
+        let tree = json!({"role":"window","children":[
+            {"role":"outline","children":[{"role":"treeitem","ref_id":"side","children":[cell("c0")]}]},
+            {"role":"outline","children":[{"role":"treeitem","ref_id":"file","children":[
+                {"role":"cell","ref_id":"c1","children":[{"role":"disclosure","ref_id":"open"}]},cell("c2")]}]},
+            {"role":"list","children":[{"role":"image","ref_id":"icon"}]},
+            {"role":"image","ref_id":"logo"},
+            {"role":"browser","children":[{"role":"list","children":[{"role":"textfield","ref_id":"col"}]}]}]});
+        let mut found: Vec<_> = files(&tree).into_iter().collect();
+        found.sort();
+        assert_eq!(found, ["c1", "c2", "col", "file", "icon"]);
     }
     #[test]
     fn each_twin_gets_the_text_of_its_own_row() {

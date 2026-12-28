@@ -107,11 +107,11 @@ export const TOOLS: ToolSpec[] = [
       'happened, so never blindly repeat a press that may have submitted.',
     inputSchema: {
       type: 'object',
-      properties: { ref: s('Element ref from remote_snapshot'), ...VERIFY },
+      properties: { ref: s('Element ref from remote_snapshot'), double: b('Double-click, e.g. to open a file or folder in Finder or File Explorer.'), ...VERIFY },
       required: ['ref'],
       additionalProperties: false,
     },
-    toRequest: (a) => pick('click', a, ['ref', 'verify', 'expect', 'interactive', 'query', 'role', 'limit']),
+    toRequest: (a) => pick('click', a, ['ref', 'double', 'verify', 'expect', 'interactive', 'query', 'role', 'limit']),
   },
   {
     name: 'remote_set_value',

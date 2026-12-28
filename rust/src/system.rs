@@ -324,6 +324,29 @@ pub fn keyboard_target(pid: u32, wid: usize) -> bool {
         unlocked() && windows::keyboard_target(pid, wid).unwrap_or(false)
     }
 }
+/// Whether this app is the one in front.
+#[cfg(target_os = "macos")]
+pub fn in_front(pid: u32) -> bool {
+    unsafe extern "C" {
+        fn zoop_front(pid: u32) -> i32;
+    }
+    unsafe { zoop_front(pid) == 1 }
+}
+/// Sends one shortcut as the keyboard would, to the Save or Open panel holding
+/// the keyboard focus or to the open menu of the app in front (just proven by
+/// keyboard_target). Panels run in a process of their own and menus have a loop
+/// of their own, so a key sent to the app never reaches either. None for neither.
+#[cfg(target_os = "macos")]
+pub fn real_key(pid: u32, key: &str) -> Option<bool> {
+    unsafe extern "C" {
+        fn zoop_real_key(pid: u32, combo: *const std::ffi::c_char) -> i32;
+    }
+    let key = std::ffi::CString::new(key).ok()?;
+    match unsafe { zoop_real_key(pid, key.as_ptr()) } {
+        0 => None,
+        sent => Some(sent == 1),
+    }
+}
 
 /// Brings a background Chromium window's accessibility tree up to date before a read.
 pub fn ax_wake(pid: u32, wid: usize) {
