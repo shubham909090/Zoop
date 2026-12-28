@@ -28,7 +28,9 @@
 <script>
 // The 3D parts take their places before the first paint, or not at all.
 try {
-  if (document.createElement('canvas').getContext('webgl2') && window.WebAssembly) {
+  // Without a graphics chip it would crawl: the flat page is better there. ?3d wants it anyway.
+  window.quick = { failIfMajorPerformanceCaveat: !location.search.includes('3d') }
+  if (document.createElement('canvas').getContext('webgl2', window.quick) && window.WebAssembly) {
     document.documentElement.className = 'gl'
     window.engine = fetch('run.wasm')
     window.engine.catch(() => {})

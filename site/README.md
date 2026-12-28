@@ -15,4 +15,4 @@ blood build run.root --emit cdylib --target wasm32-unknown-unknown -o ../public/
 node ../engine-check.mjs   # lays out a page and rolls the ball down, without a browser
 ```
 
-Publish: `cd public && vercel deploy --prod`. The same files go to the `gh-pages` branch.
+Publish: `bash site/publish.sh`. It goes to Vercel, and the same files to the `gh-pages` branch.

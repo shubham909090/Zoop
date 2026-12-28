@@ -1,7 +1,7 @@
 // Opens the site in one browser engine, rolls down it and says whether the marble run came up.
 //   node browsers.mjs chromium|firefox|webkit [URL]
 import * as pw from 'playwright'
-const [name, url = 'https://getzoop.vercel.app/'] = process.argv.slice(2)
+const [name, url = 'https://getzoop.vercel.app/?3d'] = process.argv.slice(2)
 const browser = await pw[name].launch({ args: name === 'chromium' ? ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] : [], firefoxUserPrefs: { 'webgl.force-enabled': true, 'webgl.disabled': false } })
 const page = await browser.newPage({ viewport: { width: 1440, height: 900 } })
 const log = []
