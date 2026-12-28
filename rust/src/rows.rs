@@ -129,8 +129,8 @@ fn by_part(all: &[Node], members: &[usize], name: &str) -> Labels {
         vec![]
     };
     let rows: Vec<Vec<(bool, String)>> = (0..members.len()).map(row).collect();
-    // Buttons that every row has, like Edit and Done, tell nothing.
-    let every = |t: &(bool, String)| t.0 && rows.iter().all(|r| r.is_empty() || r.contains(t));
+    // Buttons that every one has next to it, like Edit and Done, tell nothing.
+    let every = |t: &(bool, String)| t.0 && rows.iter().all(|r| r.contains(t));
     let mut labels = Labels::new();
     for (m, row) in members.iter().zip(&rows) {
         let mut list: Vec<&str> = vec![];
@@ -230,6 +230,13 @@ mod tests {
         );
         let two = within("group", vec![row(vec![t("Alice"), b("Delete", 2)])]);
         assert_eq!(rows(&within("window", vec![one, two])), ["Alice", "Alice"]);
+        // With a twin that has no row, a button next to the other may be the name of the row.
+        let one = row(vec![t("Alice"), b("Bob", 1), b("Delete", 2)]);
+        let bar = row(vec![b("Delete", 3), one]);
+        assert_eq!(
+            rows(&within("window", vec![bar])),
+            [V::Null, json!("Alice · Bob")]
+        );
         // Nothing that could be another row is left out.
         let one = row(vec![t("Alice Smith"), t("Alice"), b("Delete", 1)]);
         let two = row(vec![t("Bob"), b("Delete", 2)]);

@@ -151,7 +151,7 @@ pub fn tools(vision: bool) -> Vec<V> {
         .collect()
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 struct Control {
     reference: String,
     role: String,
@@ -171,7 +171,7 @@ struct Control {
 }
 impl Control {
     fn key(&self) -> String {
-        format!("{}\n{}", self.name, self.row)
+        format!("{}\n{}", self.name, self.row.to_lowercase())
     }
     fn in_row(&self) -> String {
         if self.row.is_empty() {
@@ -370,6 +370,15 @@ fn host_of(address: &str) -> String {
         .next()
         .unwrap_or_default();
     a.trim_start_matches("www.").to_owned()
+}
+/// An address without what browsers leave out of it.
+fn page_of(address: &str) -> String {
+    let a = address.trim();
+    let a = a.split_once("://").map_or(a, |(_, rest)| rest);
+    let a = a.split('#').next().unwrap_or_default();
+    a.trim_start_matches("www.")
+        .trim_end_matches('/')
+        .to_owned()
 }
 fn is_field(role: &str) -> bool {
     matches!(role, "edit" | "input")
@@ -684,9 +693,10 @@ impl Simple {
         if let Ok(v) = &whole
             && v["controls"].as_array().is_some_and(|all| {
                 all.iter().any(|c| {
-                    ["name", "value", "description"]
-                        .iter()
-                        .any(|k| string(&c[*k]).to_lowercase().contains(&lower))
+                    string(&c["cell"]).eq_ignore_ascii_case(find.trim())
+                        || ["name", "value", "description"]
+                            .iter()
+                            .any(|k| string(&c[*k]).to_lowercase().contains(&lower))
                 })
             })
         {
@@ -765,6 +775,7 @@ impl Simple {
             typing.fields += 1;
         }
         let mut said = String::new();
+        let mut blank: Vec<Control> = vec![];
         for c in address.chain(all[page_at..].iter()).chain(bar) {
             let role = string(&c["role"]);
             let name = short(
@@ -777,7 +788,20 @@ impl Simple {
             let value = short(string(&c["value"]), 300);
             let reference = c["ref"].as_str();
             let field = is_field(role);
+            let cell = string(&c["cell"]).to_owned();
             if name.is_empty() && value.is_empty() && !(field && reference.is_some()) {
+                // A sheet has hundreds of empty cells. They work by name, without a line each.
+                if let Some(reference) = reference.filter(|_| !cell.is_empty()) {
+                    blank.push(Control {
+                        reference: reference.to_owned(),
+                        role: role.to_owned(),
+                        window: id.to_owned(),
+                        cell,
+                        state: " (empty)".into(),
+                        shown: true,
+                        ..Control::default()
+                    });
+                }
                 continue;
             }
             let Some(reference) = reference else {
@@ -811,7 +835,6 @@ impl Simple {
                 continue;
             };
             said = format!("{name} {value}");
-            let cell = string(&c["cell"]).to_owned();
             let mut line = String::new();
             if !value.is_empty() && value != name && !ticks(role) {
                 line = format!(" = \"{value}\"");
@@ -887,16 +910,36 @@ impl Simple {
             c["states"].to_string().hash(&mut look);
         }
         self.seen = (id.to_owned(), look.finish());
+        // The empty cell that was asked for gets a line after all.
+        if let Some(i) = blank
+            .iter()
+            .position(|c| c.cell.eq_ignore_ascii_case(find.trim()))
+        {
+            let c = blank.swap_remove(i);
+            lines.push(Line {
+                text: c.state.clone(),
+                control: Some(c),
+                heading: false,
+            });
+        }
+        let cells = blank.first().map_or(String::new(), |c| {
+            format!(". Empty cells work by name too, like {}", c.cell)
+        });
+        self.controls.extend(blank);
         // Only the lines with the word, each with its neighbours.
         if !find.is_empty() {
-            let lower = find.to_lowercase();
+            let lower = find.trim().to_lowercase();
             let hits: Vec<usize> = (0..lines.len())
                 .filter(|i| {
                     let l = &lines[*i];
-                    let name = l.control.as_ref().map_or("", |c| c.label.as_str());
-                    [name, &l.text]
-                        .iter()
-                        .any(|s| s.to_lowercase().contains(&lower))
+                    let (name, cell) = l
+                        .control
+                        .as_ref()
+                        .map_or(("", ""), |c| (c.label.as_str(), c.cell.as_str()));
+                    cell.to_lowercase() == lower
+                        || [name, &l.text]
+                            .iter()
+                            .any(|s| s.to_lowercase().contains(&lower))
                 })
                 .collect();
             if !hits.is_empty() {
@@ -908,6 +951,9 @@ impl Simple {
                     .extend(rest.into_iter().filter_map(|(_, l)| l.control));
                 lines = kept.into_iter().map(|(_, l)| l).collect();
             }
+        }
+        if lines.is_empty() && !cells.is_empty() {
+            return format!("{head}{cells}.");
         }
         if lines.is_empty() {
             return format!(
@@ -973,7 +1019,7 @@ impl Simple {
         } else {
             String::new()
         };
-        let out = format!("{head}{part}\n{out}");
+        let out = format!("{head}{cells}{part}\n{out}");
         out.trim_end().to_owned()
     }
     /// After an action: follow a window it opened, notice one it closed, show the result.
@@ -1139,18 +1185,22 @@ impl Simple {
             )
         }
     }
-    /// The cursor is in none of the text boxes, so which one is for the model to say.
+    /// The cursor is in none of the text boxes, so which one is for the model to say. The window
+    /// is shown again after this, with new numbers, so only names are said here.
     fn which_box(&self, window: &str) -> String {
-        let boxes: Vec<String> = self
+        let boxes: Vec<&Control> = self
             .controls
             .iter()
             .filter(|c| c.window == window && is_field(&c.role))
-            .take(8)
-            .map(Control::called)
             .collect();
+        let which = if boxes.len() > 8 || boxes.iter().any(|c| c.number.is_some()) {
+            "the text box you mean, as it is in this list:".to_owned()
+        } else {
+            let names: Vec<String> = boxes.iter().map(|c| c.called()).collect();
+            names.join(" or ") + "."
+        };
         format!(
-            "Nothing was typed: say which text box. Call type_text again with control set to {}.",
-            boxes.join(" or ")
+            "Nothing was typed: say which text box. Call type_text again with control set to {which}"
         )
     }
     /// The controls whose whole label this is: `Save`, `button "Save"`, `Save button`, `#12`,
@@ -1436,10 +1486,11 @@ impl Simple {
         let v = self.engine(json!({"op":"launch","app":url})).await?;
         let host = host_of(&url);
         let mut maybe: Vec<V> = v["windows"].as_array().cloned().unwrap_or_default();
-        // Another window may change its title at the same moment. The address decides, and two
-        // windows on the same site decide nothing.
-        for _ in 0..6 {
-            let mut there = vec![];
+        // Another window may change its title at the same moment. The address decides: this very
+        // one, or after a moment, as sites send you on, the same site. Two such windows decide
+        // nothing.
+        for round in 0..6 {
+            let (mut there, mut near) = (vec![], vec![]);
             for w in &maybe {
                 let request = json!({"op":"snapshot","windowId":w["windowId"]});
                 let Ok(v) = self.engine(request).await else {
@@ -1449,16 +1500,21 @@ impl Simple {
                 // Here it is a browser, so a document is a page even with nothing to click.
                 let page =
                     page_at(&all).or_else(|| all.iter().position(|c| c["role"] == "document"));
-                let at = all[..page.unwrap_or(0)]
+                let addresses = all[..page.unwrap_or(0)]
                     .iter()
                     .filter(|c| is_field(string(&c["role"])))
-                    .any(|c| {
-                        let at = host_of(string(&c["value"]));
-                        at == host || at.ends_with(&format!(".{host}"))
-                    });
-                if at {
-                    there.push(w.clone());
+                    .map(|c| string(&c["value"]));
+                for a in addresses {
+                    let at = host_of(a);
+                    if page_of(a) == page_of(&url) {
+                        there.push(w.clone());
+                    } else if at == host || at.ends_with(&format!(".{host}")) {
+                        near.push(w.clone());
+                    }
                 }
+            }
+            if there.is_empty() && round > 1 {
+                there = near;
             }
             if let [one] = there.as_slice() {
                 self.expect(one).await?;
@@ -2238,6 +2294,43 @@ mod tests {
             assert!(s.call("type_text", &json!({"text":"x"})).await.2);
         }
         assert_eq!(log.lock().unwrap().len(), sent);
+    }
+    #[tokio::test]
+    async fn an_empty_cell_works_by_its_name() {
+        let cell = |at: &str, value: &str, n: u64| json!({"role":"cell","name":"","value":value,"cell":at,"ref":format!("@a:{n}")});
+        let (mut s, _, _, log) = scene(json!([
+            cell("A1", "Paris", 1),
+            cell("B1", "", 2),
+            cell("B2", "", 3)
+        ]));
+        let (text, ..) = s.call("read_window", &json!({})).await;
+        assert!(text.contains("Empty cells work by name too"), "{text}");
+        let (text, ..) = s.call("read_window", &json!({"find":"b2"})).await;
+        assert!(text.contains("cell B2 (empty)"), "{text}");
+        let call = json!({"control":"B2","text":"Tokyo"});
+        let (text, _, failed) = s.call("type_text", &call).await;
+        assert!(!failed, "{text}");
+        assert_eq!(log.lock().unwrap().last().unwrap()["ref"], "@a:3");
+    }
+    #[tokio::test]
+    async fn an_unnamed_box_is_asked_for_by_the_number_shown() {
+        let (mut s, _, _, log) = scene(json!([{"role":"textfield","name":"","ref":"@a:1"}]));
+        s.call("read_window", &json!({})).await;
+        let (text, _, failed) = s.call("type_text", &json!({"text":"Rome"})).await;
+        assert!(failed && text.contains("as it is in this list"), "{text}");
+        let number = text.rsplit('#').next().unwrap();
+        let number: String = number.chars().take_while(char::is_ascii_digit).collect();
+        let call = json!({"control":format!("#{number}"),"text":"Rome"});
+        assert!(!s.call("type_text", &call).await.2);
+        assert_eq!(log.lock().unwrap().last().unwrap()["text"], "Rome");
+    }
+    #[test]
+    fn addresses_as_browsers_write_them() {
+        assert_eq!(
+            page_of("https://www.example.com/orders/12#top"),
+            page_of("example.com/orders/12/")
+        );
+        assert_ne!(page_of("example.com/a"), page_of("example.com/b"));
     }
     #[test]
     fn a_page_on_windows_is_a_document_with_controls() {
