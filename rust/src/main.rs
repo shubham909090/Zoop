@@ -2223,6 +2223,8 @@ fn start() -> Result<()> {
                     if looked.elapsed() > Duration::from_secs(20) {
                         looked = std::time::Instant::now();
                         rest(&a);
+                        let old = Duration::from_secs(600);
+                        recording::forget_pictures(&recording::pictures(), old);
                     }
                     let mut c = state.lock().unwrap();
                     system::poll(&a, &mut c);

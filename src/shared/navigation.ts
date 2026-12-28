@@ -12,7 +12,8 @@ export type Navigation =
   | { op: 'launch'; app: string; browser?: string; show?: true; for?: string }
   // Closes what this agent opened. note: a window that came up with one of its steps.
   | { op: 'tidy'; action: 'close'; keep?: string; for?: string; skip?: string[] }
-  | { op: 'tidy'; action: 'note'; windowId: string; maybe?: true; for?: string }
+  // show: the user has it now.
+  | { op: 'tidy'; action: 'note'; windowId: string; maybe?: true; show?: true; for?: string }
   | { op: 'surface'; surface: string }
   | { op: 'rightClick'; ref: string }
   | { op: 'scroll'; ref: string; direction: string; amount: number }
@@ -45,18 +46,22 @@ export function navigation(r: Record<string, unknown>): Navigation {
       return {op:'window', windowId:field('windowId'), action};
     }
     case 'launch': {
+      const own = r.for === undefined ? {} : { for: field('for') };
       // A web address opens in the default browser, or in the one named. Same rule as rust/src/validation.rs.
       const show = r.show === true ? { show: true as const } : {};
       if (typeof r.app === 'string' && r.app.length <= 2000 && WEB_ADDRESS.test(r.app))
-        return { op: 'launch', app: r.app, ...(r.browser === undefined ? {} : { browser: field('browser') }), ...show };
+        return { op: 'launch', app: r.app, ...(r.browser === undefined ? {} : { browser: field('browser') }), ...show, ...own };
       const app = field('app').trim();
       if (!/^[\p{L}\p{N}][\p{L}\p{N} ._+&()'-]{0,95}$/u.test(app) || /\.\.|\.(exe|com|lnk|bat|cmd|ps1|app)$|^(pairkite|windowharbor)$/i.test(app))
         throw new Error('Use an installed application name without a path or arguments, or a full web address starting with https://.');
-      return { op: 'launch', app, ...show };
+      return { op: 'launch', app, ...show, ...own };
     }
     case 'tidy': {
-      if (r.action === 'note') return { op: 'tidy', action: 'note', windowId: field('windowId'), ...(r.maybe === true ? { maybe: true as const } : {}) };
-      return { op: 'tidy', action: 'close', ...(r.keep === undefined ? {} : { keep: field('keep') }) };
+      const own = r.for === undefined ? {} : { for: field('for') };
+      if (r.action === 'note') return { op: 'tidy', action: 'note', windowId: field('windowId'), ...(r.maybe === true ? { maybe: true as const } : {}), ...(r.show === true ? { show: true as const } : {}), ...own };
+      // Windows other agents use. What else they hold means nothing here.
+      const skip = Array.isArray(r.skip) ? { skip: r.skip.filter((w): w is string => typeof w === 'string' && /^w-\d{1,20}$/.test(w)).slice(0, 64) } : {};
+      return { op: 'tidy', action: 'close', ...(r.keep === undefined ? {} : { keep: field('keep') }), ...skip, ...own };
     }
     case 'surface': {
       const surface = field('surface');

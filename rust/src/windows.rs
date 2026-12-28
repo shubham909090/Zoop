@@ -201,9 +201,9 @@ pub fn type_text(text: &str) -> bool {
 }
 
 /// Sends one shortcut to the app in front, as a hand does it: ctrl is down for a moment before the
-/// letter comes. New apps read their keys in a thread of its own, and took "ctrl+s" for an "s"
+/// letter comes. `front` is the window it is for. New apps read their keys in a thread of its own, and took "ctrl+s" for an "s"
 /// when both came at once. None for what takes the front away or ends the session.
-pub fn real_key(combo: &str) -> Option<bool> {
+pub fn real_key(front: usize, combo: &str) -> Option<bool> {
     use ::windows::Win32::UI::{
         Input::KeyboardAndMouse::{
             GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT,
@@ -215,8 +215,6 @@ pub fn real_key(combo: &str) -> Option<bool> {
     let (held, code) = keys_of(combo, |c| {
         u16::try_from(unsafe { VkKeyScanW(c) }).ok() // -1 when no key makes it
     })?;
-    // Proven to be the right one just before.
-    let front = unsafe { GetForegroundWindow() };
     let send = |code: u16, up: bool| {
         // The arrows and the keys around them are not the ones of the number pad.
         let more = matches!(code, 0x21..=0x28 | 0x2D | 0x2E);
@@ -251,7 +249,7 @@ pub fn real_key(combo: &str) -> Option<bool> {
     }
     // Without ctrl it would be a letter, and in another app it would be a wrong one.
     let down = |code: &u16| unsafe { GetAsyncKeyState((*code).into()) } < 0;
-    done = done && held.iter().all(down) && unsafe { GetForegroundWindow() } == front;
+    done = done && held.iter().all(down) && unsafe { GetForegroundWindow() }.0 as usize == front;
     if done {
         done = send(code, false);
         moment();
@@ -1114,6 +1112,21 @@ pub mod beside {
         let Some(id) = ours(n) else { return false };
         with(|ui| Some(tabs(ui, wid).iter().any(|t| t.id == id))).unwrap_or(false)
     }
+    /// The last button on a tab. Before it there can be one for its sound.
+    fn close_button(
+        ui: &IUIAutomation,
+        tab: &IUIAutomationElement,
+    ) -> Option<IUIAutomationInvokePattern> {
+        let walker = unsafe { ui.ControlViewWalker() }.ok()?;
+        let mut next = unsafe { walker.GetLastChildElement(tab) };
+        while let Ok(kid) = next {
+            if unsafe { kid.CurrentControlType() } == Ok(UIA_ButtonControlTypeId) {
+                return unsafe { kid.GetCurrentPatternAs(UIA_InvokePatternId) }.ok();
+            }
+            next = unsafe { walker.GetPreviousSiblingElement(&kid) };
+        }
+        None
+    }
     /// 1 closed, 0 it is gone already, -1 it is shown now, and only a key can close it, -2 no.
     pub fn tab_close(_: u32, wid: usize, n: i64) -> i32 {
         let Some(id) = ours(n) else { return 0 };
@@ -1123,6 +1136,17 @@ pub mod beside {
                 let Some(tab) = all.into_iter().find(|t| t.id == id) else {
                     return Some(0);
                 };
+                // Its own button closes this very tab. A key closes the one that is shown.
+                if let Some(button) = close_button(ui, &tab.element) {
+                    unsafe { button.Invoke() }.ok()?;
+                    for _ in 0..15 {
+                        std::thread::sleep(Duration::from_millis(100));
+                        if tabs(ui, wid).iter().all(|t| t.id != id) {
+                            return Some(1);
+                        }
+                    }
+                    return Some(-2);
+                }
                 if tab.on {
                     return Some(-1);
                 }
@@ -1140,8 +1164,20 @@ pub mod beside {
         })
         .unwrap_or(-2)
     }
-    pub fn tab_count(_: u32, wid: usize) -> i32 {
-        with(|ui| Some(tabs(ui, wid).len() as i32)).unwrap_or(0)
+    /// It is the one shown.
+    pub fn tab_on(_: u32, wid: usize, n: i64) -> bool {
+        let Some(id) = ours(n) else { return false };
+        with(|ui| Some(tabs(ui, wid).iter().any(|t| t.on && t.id == id))).unwrap_or(false)
+    }
+    /// The tabs of a window, each by a number that stays the same as long as it is open.
+    pub fn tab_ids(_: u32, wid: usize) -> Vec<i64> {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let number = |t: Tab| {
+            let mut h = DefaultHasher::new();
+            t.id.hash(&mut h);
+            h.finish() as i64
+        };
+        with(|ui| Some(tabs(ui, wid).into_iter().map(number).collect())).unwrap_or_default()
     }
     /// All the text of the page in a window, as it reads from top to bottom.
     pub fn page_text(_: u32, wid: usize) -> Option<String> {

@@ -316,7 +316,10 @@ export class AgentWorkspace {
         }
         guard(parsed);
         // What an agent opened is written down under its name, and only it closes that again.
-        if(agent&&(parsed.op==='launch'||parsed.op==='tidy'))parsed.for=agent;
+        if(parsed.op==='launch'||parsed.op==='tidy'){
+          if(agent)parsed.for=agent;
+          else delete parsed.for;
+        }
         if(parsed.op==='tidy'&&parsed.action==='close')parsed.skip=this.team.others(agent);
         if(parsed.op==='web'){
           const owner=this.browsers.get(parsed.slot);

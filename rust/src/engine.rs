@@ -269,10 +269,51 @@ pub struct Engine {
     /// When a request came or ended last, and whether the front is on its way back.
     pub last: Mutex<Instant>,
     returning: AtomicBool,
+    arrivals: Mutex<Arrivals>,
     terminal: AsyncMutex<()>,
     windows: Mutex<VecDeque<(String, Arc<AsyncMutex<Window>>)>>,
     cancel: watch::Sender<bool>,
     shell: Mutex<HashMap<String, crate::shell::Shell>>,
+}
+/// Which windows came up while no agent did anything. Those are the user's.
+#[derive(Default)]
+struct Arrivals {
+    known: HashSet<String>,
+    theirs: HashSet<String>,
+    /// Steps on their way, and when the last one ended.
+    steps: usize,
+    ended: Option<Instant>,
+}
+impl Arrivals {
+    fn look<'a>(&mut self, now: impl Iterator<Item = &'a str>) {
+        let now: HashSet<String> = now.map(str::to_owned).collect();
+        let step = self.steps > 0
+            || self
+                .ended
+                .is_some_and(|t| t.elapsed() < Duration::from_secs(3));
+        // At the first look nobody knows.
+        if !step && !self.known.is_empty() {
+            let new = now.difference(&self.known).cloned();
+            self.theirs.extend(new);
+        }
+        self.theirs.retain(|id| now.contains(id));
+        self.known = now;
+    }
+}
+/// A step of an agent, as long as this lives.
+struct Step<'a>(&'a Engine);
+impl<'a> Step<'a> {
+    fn new(engine: &'a Engine) -> Self {
+        engine.arrivals.lock().unwrap().steps += 1;
+        Self(engine)
+    }
+}
+impl Drop for Step<'_> {
+    fn drop(&mut self) {
+        let mut a = self.0.arrivals.lock().unwrap();
+        a.steps -= 1;
+        a.ended = Some(Instant::now());
+    }
 }
 #[derive(Default)]
 struct Window {
@@ -318,6 +359,7 @@ impl Engine {
             loan: Mutex::default(),
             last: Mutex::new(Instant::now()),
             returning: AtomicBool::new(false),
+            arrivals: Mutex::default(),
             terminal: AsyncMutex::new(()),
             windows: Mutex::default(),
             cancel: watch::channel(false).0,
@@ -649,6 +691,8 @@ impl Engine {
                 "accessible": readable
             }));
         }
+        let ids = wins.iter().map(|w| string(&w["windowId"]));
+        self.arrivals.lock().unwrap().look(ids);
         Ok(wins)
     }
     pub async fn exclusive(
@@ -785,7 +829,7 @@ impl Engine {
             self.check()?;
             tokio::task::spawn_blocking(move || {
                 let _own = crate::tidy::Own::new();
-                system::in_front(pid) && system::real_key(pid, k) == Some(true)
+                system::in_front(pid) && system::real_key(pid, 0, k) == Some(true)
             })
             .await?;
             Ok(())
@@ -985,6 +1029,10 @@ impl Engine {
     pub async fn one(&self, r: &V) -> Result<V> {
         Box::pin(self.one_inner(r)).await
     }
+    /// It came up while no agent did anything.
+    pub fn by_itself(&self, id: &str) -> bool {
+        self.arrivals.lock().unwrap().theirs.contains(id)
+    }
     /// Opens an app, or a page in a browser.
     async fn launch(&self, r: &V) -> Result<V> {
         let app = string(&r["app"]);
@@ -1176,6 +1224,7 @@ impl Engine {
             );
         }
         if op == "launch" {
+            let _step = Step::new(self);
             return Box::pin(self.launch(r)).await;
         }
         let _permit = self.pool.acquire().await?;
@@ -1192,6 +1241,9 @@ impl Engine {
                         && let Some(profile) = system::browser_profile(pid, wid, &app)
                     {
                         w["profile"] = json!(profile);
+                    }
+                    if self.by_itself(string(&w["windowId"])) {
+                        w["byUser"] = json!(true);
                     }
                 }
                 return Ok(json!({"ok":true,"windows":wins}));
@@ -1353,6 +1405,7 @@ impl Engine {
         {
             bail!(why)
         }
+        let _step = (op != "snapshot").then(|| Step::new(self));
         if matches!(op, "click" | "rightClick" | "press" | "control") {
             self.tabs_before(&id).await?;
         }
@@ -1972,6 +2025,7 @@ impl Engine {
                 let check = self.keyboard;
                 #[cfg(not(test))]
                 let check = system::keyboard_target;
+                let proven = system::front_window();
                 if !tokio::time::timeout(
                     Duration::from_secs(2),
                     tokio::task::spawn_blocking(move || check(pid, wid)),
@@ -2030,6 +2084,14 @@ impl Engine {
                         "A private field (password or code) has keyboard focus. Nothing sent. Hand control to the owner. (OWNER_INPUT_REQUIRED)"
                     );
                 }
+                if let Some(n) = r["tab"].as_i64() {
+                    // Closes the tab that is shown, and that has to be this one.
+                    let on = move || crate::tidy::native::tab_on(pid, wid, n);
+                    ensure!(
+                        tokio::task::spawn_blocking(on).await?,
+                        "Another tab is shown now. No key sent."
+                    );
+                }
                 if let Some(t) = text {
                     self.check()?;
                     w.refs.clear();
@@ -2071,7 +2133,7 @@ impl Engine {
                     let k = key.to_owned();
                     if let Some(sent) = tokio::task::spawn_blocking(move || {
                         let _own = crate::tidy::Own::new();
-                        system::real_key(pid, &k)
+                        system::real_key(pid, proven, &k)
                     })
                     .await?
                     {
@@ -3501,6 +3563,20 @@ fn uncertain_input_cannot_retry() {
     assert!(!crate::validation::valid_control(
         &json!({"action":"select","option":"--headed"})
     ));
+}
+#[test]
+fn windows_that_came_up_by_themselves() {
+    let mut a = Arrivals::default();
+    a.look(["w-1"].into_iter());
+    assert!(a.theirs.is_empty());
+    a.look(["w-1", "w-2"].into_iter());
+    assert!(a.theirs.contains("w-2"));
+    a.steps = 1;
+    a.look(["w-1", "w-2", "w-3"].into_iter());
+    a.steps = 0;
+    a.ended = Some(Instant::now());
+    a.look(["w-2", "w-3", "w-4"].into_iter());
+    assert_eq!(a.theirs, HashSet::from(["w-2".to_owned()]));
 }
 #[cfg(unix)]
 #[test]

@@ -17,6 +17,10 @@ import {
 } from './protocol';
 
 test('parseEngineRequest keeps only known fields and rejects bad input', () => {
+  // What an agent opened is written down under its name, also on another computer.
+  assert.deepEqual(parseEngineRequest({ op: 'launch', app: 'Notes', for: 'web' }), { op: 'launch', app: 'Notes', for: 'web' });
+  assert.deepEqual(parseEngineRequest({ op: 'tidy', action: 'close', for: 'web', skip: ['w-2', 'screen', 7] }), { op: 'tidy', action: 'close', skip: ['w-2'], for: 'web' });
+  assert.deepEqual(parseEngineRequest({ op: 'tidy', action: 'note', windowId: 'w-1', show: true }), { op: 'tidy', action: 'note', windowId: 'w-1', show: true });
   assert.deepEqual(parseEngineRequest({ op: 'click', ref: '@e1', extra: 'x' }), { op: 'click', ref: '@e1' });
   assert.deepEqual(parseEngineRequest({ op: 'setValue', ref: 'r', text: '' }), { op: 'setValue', ref: 'r', text: '' });
   assert.throws(() => parseEngineRequest({ op: 'terminal', command: '' }));

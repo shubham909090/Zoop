@@ -86,15 +86,15 @@ static JOURNAL: LazyLock<Mutex<HashMap<String, Vec<Opened>>>> = LazyLock::new(De
 
 /// The tabs of a window an agent opened. The user can open more in it, on purpose or because their
 /// computer puts the next file there. Then it is not the agent's to close any more.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Tabs {
     pid: u32,
     browser: bool,
-    /// How many there were at the last look, and when that was.
-    seen: i32,
+    /// The ones there at the last look, and when that was.
+    seen: Vec<i64>,
     at: Instant,
-    /// How many of them came up in steps of an agent.
-    own: i32,
+    /// Those that came up in steps of an agent.
+    own: Vec<i64>,
     /// A step of an agent since that look.
     step: bool,
     /// The tab a browser window came with.
@@ -106,21 +106,24 @@ impl Tabs {
         Self {
             pid,
             browser: validation::browser(app),
-            seen: 0,
+            seen: vec![],
             at: Instant::now(),
-            own: 0,
+            own: vec![],
             step: true,
             first: None,
         }
     }
-    fn look(&mut self, n: i32, step: bool) {
+    /// True when one of them is the user's.
+    fn look(&mut self, now: Vec<i64>, step: bool) -> bool {
         if self.step {
-            self.own += n - self.seen;
+            let new = now.iter().filter(|t| !self.seen.contains(t));
+            self.own.extend(new);
         }
-        self.own = self.own.clamp(0, n);
-        self.seen = n;
+        self.own.retain(|t| now.contains(t));
+        self.seen = now;
         self.at = Instant::now();
         self.step = step;
+        self.seen.iter().any(|t| !self.own.contains(t))
     }
 }
 fn journal(who: &str, app: &str, pid: u32, what: What) {
@@ -223,9 +226,10 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> 
 }
 
 impl Engine {
-    /// Waits until the person is not in the middle of a word or a click.
-    pub async fn pause(&self) -> Result<()> {
+    /// Waits until the person is not in the middle of a word or a click. True when it had to.
+    pub async fn pause(&self) -> Result<bool> {
         let start = Instant::now();
+        let mut waited = false;
         while person().is_some_and(|t| t < PAUSE) {
             ensure!(
                 start.elapsed() < Duration::from_secs(20),
@@ -233,8 +237,9 @@ impl Engine {
             );
             tokio::time::sleep(Duration::from_millis(150)).await;
             self.check()?;
+            waited = true;
         }
-        Ok(())
+        Ok(waited)
     }
     /// Before a step that needs the front, or the keyboard: not while the person is typing.
     /// Remembers which window was theirs.
@@ -242,7 +247,13 @@ impl Engine {
         if cfg!(test) {
             return Ok(());
         }
-        self.pause().await?;
+        // They can have gone to another window meanwhile.
+        let now = if self.pause().await? && !wins.is_empty() {
+            Some(self.live_windows().await?)
+        } else {
+            None
+        };
+        let wins = now.as_deref().unwrap_or(wins);
         let there = wins.iter().find(|w| w["focused"] == true);
         let target = wins.iter().find(|w| w["windowId"] == id);
         if let (Some(theirs), Some(target)) = (there, target)
@@ -250,13 +261,17 @@ impl Engine {
             && at_work()
         {
             let mut loan = self.loan.lock().unwrap();
-            if loan.as_ref().is_none_or(|l| l.by != pid_of(theirs)) {
-                *loan = Some(Loan {
-                    window: string(&theirs["windowId"]).to_owned(),
-                    by: pid_of(target),
-                    pointer: native::pointer(),
-                    since: Instant::now(),
-                });
+            match loan.as_mut() {
+                // Still the same action, now in another app.
+                Some(l) if l.by == pid_of(theirs) => l.by = pid_of(target),
+                _ => {
+                    *loan = Some(Loan {
+                        window: string(&theirs["windowId"]).to_owned(),
+                        by: pid_of(target),
+                        pointer: native::pointer(),
+                        since: Instant::now(),
+                    });
+                }
             }
         }
         Ok(())
@@ -322,11 +337,11 @@ impl Engine {
 
     /// Before a step in this window. What came up in it since the last one was not the agent's.
     pub async fn tabs_before(&self, id: &str) -> Result<()> {
-        let Some(t) = TABS.lock().unwrap().get(id).copied() else {
+        let Some(t) = TABS.lock().unwrap().get(id).cloned() else {
             return Ok(());
         };
         let person = person().is_some_and(|p| p < t.at.elapsed());
-        if t.step || person && (t.browser || t.seen > 0) {
+        if t.step || person && (t.browser || !t.seen.is_empty()) {
             self.look_at_tabs(id, true).await?;
         } else if let Some(t) = TABS.lock().unwrap().get_mut(id) {
             t.step = true;
@@ -350,24 +365,24 @@ impl Engine {
     pub fn tabs_wait(&self) -> bool {
         TABS.lock().unwrap().values().any(|t| t.step)
     }
-    async fn look_at_tabs(&self, id: &str, step: bool) -> Result<i32> {
-        let Some(t) = TABS.lock().unwrap().get(id).copied() else {
-            return Ok(0);
+    /// True when the user has something in this window too.
+    async fn look_at_tabs(&self, id: &str, step: bool) -> Result<bool> {
+        let Some(t) = TABS.lock().unwrap().get(id).cloned() else {
+            return Ok(false);
         };
         let (pid, wid) = (t.pid, number(id));
-        let first = t.browser && t.seen == 0;
-        let (n, tab) = blocking(move || {
-            let n = native::tab_count(pid, wid);
-            let tab = (first && n == 1).then(|| native::tab_shown(pid, wid));
-            (n, tab.flatten())
+        let first = t.browser && t.seen.is_empty();
+        let (now, tab) = blocking(move || {
+            let now = native::tab_ids(pid, wid);
+            let tab = (first && now.len() == 1).then(|| native::tab_shown(pid, wid));
+            (now, tab.flatten())
         })
         .await?;
         if let Some(t) = TABS.lock().unwrap().get_mut(id) {
             t.first = t.first.or(tab);
-            t.look(n, step);
-            return Ok(n - t.own);
+            return Ok(t.look(now, step));
         }
-        Ok(0)
+        Ok(false)
     }
 
     /// An app was opened. What came up with it can be closed again.
@@ -415,7 +430,26 @@ impl Engine {
     /// A step of an agent made this window come up.
     async fn note(&self, r: &V) -> Result<V> {
         let id = string(&r["windowId"]);
+        if r["show"] == true {
+            // The user wants to have it. It is theirs from now on.
+            let mut all = JOURNAL.lock().unwrap();
+            if let Some(mine) = all.get_mut(string(&r["for"])) {
+                let pid = mine.iter().find_map(|o| match &o.what {
+                    What::Window(w) | What::Tab(w, _) if w == id => Some(o.pid),
+                    What::App(first) if first.iter().any(|w| w == id) => Some(o.pid),
+                    _ => None,
+                });
+                mine.retain(|o| match &o.what {
+                    What::Window(w) | What::Tab(w, _) => w != id,
+                    What::App(_) => Some(o.pid) != pid,
+                });
+            }
+            return Ok(json!({"ok":true}));
+        }
         let wins = self.live_windows().await?;
+        if self.by_itself(id) {
+            return Ok(json!({"ok":true}));
+        }
         // It came up in another app, and may just as well be the user's own.
         let theirs = r["maybe"] == true && person().is_some_and(|t| t < Duration::from_secs(4));
         if let Some(w) = wins.iter().find(|w| w["windowId"] == id)
@@ -476,6 +510,8 @@ impl Engine {
             );
         }
         let (mut closed, mut asks, mut open, mut rest) = (vec![], vec![], vec![], vec![]);
+        // Apps in which something stays open.
+        let mut stays = std::collections::HashSet::new();
         // Apps last: they can only quit when their windows are gone.
         let (apps, things): (Vec<_>, Vec<_>) = mine
             .into_iter()
@@ -492,6 +528,7 @@ impl Engine {
             };
             let pid = o.pid;
             if kept(&wins, &o) {
+                stays.insert(pid);
                 if !name.is_empty() {
                     open.push(label);
                 }
@@ -502,6 +539,7 @@ impl Engine {
                 What::Window(id) | What::Tab(id, _) => {
                     let shown = wins.iter().find(|w| w["windowId"] == id.as_str());
                     if shown.is_none_or(protected) || taken.contains(&id.as_str()) {
+                        stays.insert(pid);
                         open.push(label);
                         continue;
                     }
@@ -512,7 +550,7 @@ impl Engine {
                         tokio::time::sleep(Duration::from_millis(150)).await;
                         wins = self.live_windows().await?;
                         gone
-                    } else if self.look_at_tabs(id, false).await? > 0 {
+                    } else if self.look_at_tabs(id, false).await? {
                         // The user opened more in it. Only the page of the agent goes.
                         let first = TABS.lock().unwrap().get(id).and_then(|t| t.first);
                         if let Some(n) = first
@@ -522,6 +560,7 @@ impl Engine {
                         } else {
                             open.push(format!("{label}, as the user has more open in it"));
                         }
+                        stays.insert(pid);
                         continue;
                     } else {
                         // A question from last time is still there: closing again adds nothing.
@@ -539,7 +578,7 @@ impl Engine {
                     }
                 }
                 What::App(first) => {
-                    if !native::app_runs(pid) {
+                    if !native::app_runs(pid) || stays.contains(&pid) {
                         continue;
                     }
                     let left = |wins: &[V]| {
@@ -612,6 +651,10 @@ impl Engine {
         let wid = number(id);
         let close = move || native::tab_close(pid, wid, n);
         let mut done = blocking(close).await.unwrap_or(-2);
+        if done == -1 && self.pause().await.is_ok() {
+            // The person can have gone to another tab meanwhile.
+            done = blocking(close).await.unwrap_or(-2);
+        }
         if done == -1 {
             // It is the one shown, and has no button of its own.
             let key = if cfg!(target_os = "macos") {
@@ -619,14 +662,14 @@ impl Engine {
             } else {
                 "ctrl+w"
             };
-            let press = json!({"op":"press","windowId":id,"key":key});
+            let press = json!({"op":"press","windowId":id,"key":key,"tab":n});
+            done = -2;
             if self.one(&press).await.is_ok() {
                 tokio::time::sleep(Duration::from_millis(400)).await;
-                done = blocking(move || i32::from(!native::tab_there(pid, wid, n)))
-                    .await
-                    .unwrap_or(-2);
-            } else {
-                done = -2;
+                let there = blocking(move || native::tab_there(pid, wid, n)).await;
+                if !there.unwrap_or(true) {
+                    done = 1;
+                }
             }
         }
         if done >= 0 {
@@ -692,7 +735,8 @@ impl Engine {
                         let (pid, wid) = (pid_of(one), number(&id));
                         // It can be a new tab in a window that was brought back.
                         let tab = blocking(move || {
-                            (native::tab_count(pid, wid) > 1).then(|| native::tab_shown(pid, wid))
+                            let more = native::tab_ids(pid, wid).len() > 1;
+                            more.then(|| native::tab_shown(pid, wid))
                         });
                         let what = match tab.await? {
                             None => What::Window(id),
@@ -760,17 +804,13 @@ impl Engine {
 #[test]
 fn tabs_of_the_user_and_of_the_agent() {
     let mut t = Tabs::new(1, "Notepad.exe");
-    t.look(1, true); // It came up with one.
-    t.look(2, false); // A link opened the second one.
-    assert_eq!(t.own, 2);
-    t.look(3, true); // The user opened a file.
-    t.look(3, false);
-    assert_eq!((t.own, t.seen), (2, 3));
-    t.step = true;
-    t.look(2, false); // The agent closed one of its own.
-    assert_eq!((t.own, t.seen), (1, 2));
-    t.look(0, false);
-    assert_eq!(t.own, 0);
+    assert!(!t.look(vec![1], true)); // It came up with one.
+    assert!(!t.look(vec![1, 2], false)); // A link opened the second one.
+    assert!(t.look(vec![1, 2, 3], true)); // The user opened a file.
+    assert!(t.look(vec![2, 3], false)); // The agent closed one of its own.
+    assert!(!t.look(vec![2], false));
+    // The user closed that one, and has a tab of theirs in the window now.
+    assert!(t.look(vec![4], false));
 }
 
 #[cfg(target_os = "macos")]
@@ -795,7 +835,7 @@ pub mod native {
         fn zoop_tab_forget(n: std::ffi::c_long);
         fn zoop_tab_there(pid: u32, wid: u32, n: std::ffi::c_long) -> i32;
         fn zoop_tab_close(pid: u32, wid: u32, n: std::ffi::c_long) -> i32;
-        fn zoop_tab_count(pid: u32, wid: u32) -> i32;
+        fn zoop_tab_ids(pid: u32, wid: u32, all: *mut i64, n: usize) -> i32;
         fn zoop_page(pid: u32, wid: u32, buf: *mut c_char, n: usize) -> i32;
         fn zoop_page_text(pid: u32, wid: u32) -> *mut c_char;
         fn free(p: *mut std::ffi::c_void);
@@ -866,13 +906,21 @@ pub mod native {
         unsafe { zoop_tab_forget(n) }
     }
     pub fn tab_there(pid: u32, wid: usize, n: i64) -> bool {
-        unsafe { zoop_tab_there(pid, wid as u32, n) == 1 }
+        unsafe { zoop_tab_there(pid, wid as u32, n) > 0 }
+    }
+    /// It is the one shown.
+    pub fn tab_on(pid: u32, wid: usize, n: i64) -> bool {
+        unsafe { zoop_tab_there(pid, wid as u32, n) == 2 }
     }
     pub fn tab_close(pid: u32, wid: usize, n: i64) -> i32 {
         unsafe { zoop_tab_close(pid, wid as u32, n) }
     }
-    pub fn tab_count(pid: u32, wid: usize) -> i32 {
-        unsafe { zoop_tab_count(pid, wid as u32) }
+    /// The tabs of a window, each by a number that stays the same as long as it is open.
+    pub fn tab_ids(pid: u32, wid: usize) -> Vec<i64> {
+        let mut all = vec![0; 256];
+        let n = unsafe { zoop_tab_ids(pid, wid as u32, all.as_mut_ptr(), all.len()) };
+        all.truncate(n.max(0) as usize);
+        all
     }
     pub fn page_text(pid: u32, wid: usize) -> Option<String> {
         let raw = unsafe { zoop_page_text(pid, wid as u32) };

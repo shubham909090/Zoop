@@ -431,7 +431,7 @@ pub fn in_front(pid: u32) -> bool {
 /// keyboard_target). Panels run in a process of their own and menus have a loop
 /// of their own, so a key sent to the app never reaches either. None for neither.
 #[cfg(target_os = "macos")]
-pub fn real_key(pid: u32, key: &str) -> Option<bool> {
+pub fn real_key(pid: u32, _: usize, key: &str) -> Option<bool> {
     unsafe extern "C" {
         fn zoop_real_key(pid: u32, combo: *const std::ffi::c_char) -> i32;
     }
@@ -444,8 +444,18 @@ pub fn real_key(pid: u32, key: &str) -> Option<bool> {
 
 /// On Windows every shortcut goes this way.
 #[cfg(windows)]
-pub fn real_key(_: u32, key: &str) -> Option<bool> {
-    crate::windows::real_key(key)
+pub fn real_key(_: u32, front: usize, key: &str) -> Option<bool> {
+    crate::windows::real_key(front, key)
+}
+/// The window in front, for a key that may go nowhere else.
+#[cfg(windows)]
+pub fn front_window() -> usize {
+    unsafe { ::windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() }.0 as usize
+}
+/// On a Mac a key goes to an app, or to the panel or menu that is open.
+#[cfg(target_os = "macos")]
+pub fn front_window() -> usize {
+    0
 }
 
 /// The browsers Zoop asked to describe their pages, and when it read them last.

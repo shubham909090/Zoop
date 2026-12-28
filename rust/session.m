@@ -752,7 +752,8 @@ int zoop_tab_there(unsigned int pid, unsigned int wid, long number) {
         AXUIElementSetMessagingTimeout(app, 1);
         id w = zoop_window(app, wid);
         CFRelease(app);
-        return tab && w && zoop_holds(zoop_tabs_of(w),tab);
+        // 2 when it is the one shown.
+        return !tab || !w || !zoop_holds(zoop_tabs_of(w),tab) ? 0 : zoop_tab_on(tab) ? 2 : 1;
     }
 }
 int zoop_tab_title(long number, char *buffer, size_t capacity) {
@@ -766,14 +767,16 @@ int zoop_tab_title(long number, char *buffer, size_t capacity) {
         return title.length > 0;
     }
 }
-int zoop_tab_count(unsigned int pid, unsigned int wid) {
+int zoop_tab_ids(unsigned int pid, unsigned int wid, long *all, size_t most) {
     @autoreleasepool {
         if (!AXIsProcessTrusted()) return 0;
         AXUIElementRef app = AXUIElementCreateApplication((pid_t)pid);
         AXUIElementSetMessagingTimeout(app, 1);
         id w = zoop_window(app, wid);
         CFRelease(app);
-        return (int)zoop_tabs_of(w).count;
+        size_t n = 0;
+        for (id tab in zoop_tabs_of(w)) if (n < most) all[n++] = (long)CFHash((__bridge CFTypeRef)tab);
+        return (int)n;
     }
 }
 static id zoop_web_area(AXUIElementRef e, int depth, int *left) {

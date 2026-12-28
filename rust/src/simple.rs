@@ -1868,7 +1868,9 @@ impl Simple {
             let id = self.window.clone().unwrap_or_default();
             let open = wins.iter().any(|w| w["windowId"] == id);
             let fresh = |w: &&V| {
-                w["accessible"] != false && !self.known.contains_key(string(&w["windowId"]))
+                w["accessible"] != false
+                    && w["byUser"] != true
+                    && !self.known.contains_key(string(&w["windowId"]))
             };
             // The user may open things too: follow only a window of the app being used.
             let new = wins
@@ -2467,6 +2469,8 @@ impl Simple {
             if show {
                 let front = json!({"op":"window","action":"focus","windowId":id});
                 self.engine(front).await?;
+                let theirs = json!({"op":"tidy","action":"note","windowId":id,"show":true});
+                let _ = self.engine(theirs).await;
             }
             let more = if open.len() > 1 {
                 format!(

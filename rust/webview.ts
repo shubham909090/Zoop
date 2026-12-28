@@ -149,7 +149,10 @@ export const ipcRenderer = {
     if (channel === 'helper:verifyHost') args[2] = cleanName(args[2], 'Remote computer');
     if (channel === 'host:request') {
       try {
-        return { ok: true, result: await call(channel, parseEngineRequest(args[0]), args[1]) };
+        const request = parseEngineRequest(args[0]);
+        // What agents from elsewhere opened is never mixed up with what agents here opened.
+        if (request.op === 'launch' || request.op === 'tidy') request.for = `remote ${request.for ?? ''}`;
+        return { ok: true, result: await call(channel, request, args[1]) };
       } catch (e) {
         return { ok: false, error: String(e) };
       }
