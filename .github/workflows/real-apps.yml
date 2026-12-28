@@ -18,6 +18,10 @@ on:
         type: choice
         options: [all, windows, mac]
         default: all
+      cost:
+        description: Also measure what Zoop costs at rest (12 minutes more)
+        type: boolean
+        default: false
 permissions:
   contents: write # only to see a draft release: a build that is still being tested
 jobs:
@@ -85,7 +89,7 @@ jobs:
           $i.Save("$pwd\screen.png")
           Get-Process zoop -ErrorAction SilentlyContinue | Format-Table Id, @{n='MB';e={[int]($_.WorkingSet64/1MB)}}, @{n='PrivateMB';e={[int]($_.PrivateMemorySize64/1MB)}}, CPU
       - name: What Zoop costs after nobody used it for ten minutes
-        if: always()
+        if: always() && inputs.cost
         shell: powershell
         run: |
           function Cost($when) {
