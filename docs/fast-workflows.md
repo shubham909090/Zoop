@@ -68,7 +68,7 @@ MCP clients can send the same array as `remote_batch({steps, waitFor:"Shipping"}
 
 ## Let the owner work
 
-On your own computer, agents stay out of your way. Apps and pages open behind the window you work in. Most clicks and typing need neither the front nor your pointer. A step that does waits until you pause for a second, then puts your window and pointer back. At the end, `zoop local tidy` (the `clean_up` tool) closes what the agent opened and nothing else. If something has unsaved text, it is left open and the agent is asked.
+On your own computer, agents stay out of your way. Apps and pages open behind the window you work in. Most clicks and typing need neither the front nor your pointer. A step that does waits until you pause for a second, then puts your window and pointer back. At the end, `zoop local tidy` (the `clean_up` tool) closes what the agent opened and nothing else. A window in which you opened something too stays. If something has unsaved text, it is left open and the agent is asked.
 
 On a computer you are helping:
 

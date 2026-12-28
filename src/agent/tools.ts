@@ -204,7 +204,7 @@ export const TOOLS: ToolSpec[] = [
     toRequest:a=>pick('window',a,['action','windowId','expectedApp']),
   },
   {
-    name:'remote_tidy',description:'Last step of a task: closes the tabs, windows and apps your agent label opened there, never those of the person or another worker. Returns closed, open (left on purpose) and asks (it asks whether to save: answer it, then call again). Needs interact and a host with 0.8.1 or later.',
+    name:'remote_tidy',description:'Last step of a task: closes the tabs, windows and apps your agent label opened there, never those of the person or another worker. Returns closed, open (left on purpose), asks (it asks whether to save: answer it, then call again) and unsure (came up in another app meanwhile: close it only if a step of yours opened it). Needs interact and a host with 0.8.1 or later.',
     inputSchema:{type:'object',properties:{keep:s('Name of an app or window to leave open')},additionalProperties:false},
     toRequest:a=>pick('tidy',{action:'close',keep:a.keep},['action','keep']),
   },
