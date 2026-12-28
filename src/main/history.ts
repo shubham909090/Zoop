@@ -25,6 +25,7 @@ function describe(request:EngineRequest, result:any):string {
     case 'windows':return 'Listed windows';
     case 'window':return 'Window · '+request.action+' '+request.windowId;
     case 'launch':return 'Open '+String(request.app).slice(0,100);
+    case 'tidy':return 'Closed what it opened';
     case 'surface':return 'Open '+request.surface;
     case 'setValue':return 'Filled a field';
     case 'click':return 'Clicked a control';

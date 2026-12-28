@@ -140,15 +140,17 @@ pub async fn receive(app: &App, role: Role, r: &V) -> Result<V> {
     let c = state.lock().unwrap();
     ensure!(epoch == c.epoch);
     if !photo || r["savePhoto"] == true {
+        // A picture an agent takes to see the screen is of no use to anybody a little later.
         let dir = if role == Role::Local && photo {
-            dirs::download_dir()
-                .context("Downloads unavailable")?
-                .join("Zoop")
+            pictures()
         } else {
             c.history.media()?
         };
         fs::create_dir_all(&dir)?;
         ensure!(dir.symlink_metadata()?.is_dir());
+        if role == Role::Local && photo {
+            forget_pictures(&dir, Duration::from_secs(600));
+        }
         let path = dir.join(format!(
             "Pairkite-{}.{}",
             uuid::Uuid::new_v4(),
@@ -177,9 +179,30 @@ pub async fn receive(app: &App, role: Role, r: &V) -> Result<V> {
         }
         file.persist_noclobber(&path)?;
         result["path"] = json!(path);
+        if let Some(o) = result.as_object_mut() {
+            o.remove("jpeg");
+        }
     }
     let _ = c.history.log(&label, true, c.recorder.marker());
     Ok(result)
+}
+/// Where the pictures of this computer's screen are kept for a few minutes.
+pub fn pictures() -> PathBuf {
+    std::env::temp_dir().join("Zoop pictures")
+}
+/// Deletes the ones that are older. Only files Zoop named itself.
+pub fn forget_pictures(dir: &Path, age: Duration) {
+    let own = |name: &str| name.starts_with("Pairkite-") && name.ends_with(".jpg");
+    for f in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let old = f.metadata().is_ok_and(|m| {
+            m.is_file()
+                && m.modified()
+                    .is_ok_and(|at| at.elapsed().is_ok_and(|t| t >= age))
+        });
+        if old && own(&f.file_name().to_string_lossy()) {
+            let _ = fs::remove_file(f.path());
+        }
+    }
 }
 struct Movie {
     id: u64,

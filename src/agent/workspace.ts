@@ -315,6 +315,9 @@ export class AgentWorkspace {
           }
         }
         guard(parsed);
+        // What an agent opened is written down under its name, and only it closes that again.
+        if(agent&&(parsed.op==='launch'||parsed.op==='tidy'))parsed.for=agent;
+        if(parsed.op==='tidy'&&parsed.action==='close')parsed.skip=this.team.others(agent);
         if(parsed.op==='web'){
           const owner=this.browsers.get(parsed.slot);
           if(owner!==undefined && owner!==agent)throw refusal('FOREIGN_BROWSER','Use your own test browser.',{owner,delivered:false});
@@ -353,6 +356,8 @@ export class AgentWorkspace {
           finally { if(mutates && generation===this.generation)this.listing=undefined; }
         }
         if(generation!==this.generation)throw new SessionChanged();
+        // It is done: nobody has to wait for its windows any more.
+        if(parsed.op==='tidy'&&parsed.action==='close')this.team.free(agent);
         if(parsed.op==='shell' && isObj(result) && result.ok===true){
           for(const [name,s] of this.shells)if(s.until<=performance.now())this.shells.delete(name);
           if(parsed.action==='close'||typeof result.exitCode==='number')this.shells.delete(agent);

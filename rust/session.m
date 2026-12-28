@@ -147,6 +147,20 @@ int zoop_window_title(unsigned int pid, unsigned int wid, char *buffer, size_t c
 // Chromium stops updating the accessibility tree of a covered or background
 // window, so a read after an action can show the page from before it. One
 // hit-test in the middle of the window (read-only) brings the tree up to date.
+// Chrome, and what is made from it, tells what is on a page only when asked to, and that starts
+// two seconds later. 1 when this was the first to ask. It costs the browser work: off again later.
+int zoop_ax_ask(unsigned int pid, int on) {
+    @autoreleasepool {
+        if (!AXIsProcessTrusted() || !pid) return 0;
+        AXUIElementRef app = AXUIElementCreateApplication((pid_t)pid);
+        AXUIElementSetMessagingTimeout(app, 0.5);
+        id is = zoop_attr(app,CFSTR("AXEnhancedUserInterface"));
+        BOOL change = [is isKindOfClass:NSNumber.class] && [is boolValue]!=(on!=0);
+        if (change) AXUIElementSetAttributeValue(app,CFSTR("AXEnhancedUserInterface"),on ? kCFBooleanTrue : kCFBooleanFalse);
+        CFRelease(app);
+        return change;
+    }
+}
 void zoop_ax_wake(unsigned int pid, unsigned int wid) {
     @autoreleasepool {
         if (!AXIsProcessTrusted() || !pid || !wid) return;
@@ -203,13 +217,11 @@ static void zoop_controls(AXUIElementRef e, NSArray *roles, NSString *ident, NSS
 // Press one control in the panel that hangs on a window, or choose an option of a dropdown there.
 // A Save panel is drawn by another process and a Print panel is taller than its window: both are
 // out of reach by position, and neither is pressed unless exactly one control fits.
-// A dropdown that also takes text shows a value written to it, and its app takes it only once
-// it is confirmed, as with return in the box. That one can be in the window itself.
 // 1 done, 2 chosen but not seen, 0 no such control, -1 no such option (they are in the buffer).
 int zoop_in_sheet(unsigned int pid, unsigned int wid, const char *role, const char *ident, const char *name, const char *option, char *buffer, size_t capacity) {
     @autoreleasepool {
         buffer[0] = 0;
-        NSDictionary *kinds = @{@"button":@[@"AXButton"],@"menubutton":@[@"AXMenuButton"],@"combobox":@[@"AXPopUpButton",@"AXComboBox"],@"checkbox":@[@"AXCheckBox"],
+        NSDictionary *kinds = @{@"button":@[@"AXButton"],@"menubutton":@[@"AXMenuButton"],@"combobox":@[@"AXPopUpButton"],@"checkbox":@[@"AXCheckBox"],
             @"radiobutton":@[@"AXRadioButton"],@"disclosure":@[@"AXDisclosureTriangle"]};
         NSArray *roles = kinds[@(role)];
         if (!AXIsProcessTrusted() || !roles || (!*ident && !*name)) return 0;
@@ -225,8 +237,6 @@ int zoop_in_sheet(unsigned int pid, unsigned int wid, const char *role, const ch
             at = next;
             if (next) sheet = next;
         }
-        BOOL inWindow = !sheet;
-        if (inWindow) sheet = root;
         if (!sheet) return 0;
         int left = 4000;
         NSMutableArray *found = [NSMutableArray array];
@@ -235,16 +245,6 @@ int zoop_in_sheet(unsigned int pid, unsigned int wid, const char *role, const ch
         AXUIElementRef e = (__bridge AXUIElementRef)found[0];
         id enabled = zoop_attr(e,kAXEnabledAttribute);
         if (enabled && ![enabled boolValue]) return 0;
-        BOOL box = [zoop_words(e,kAXRoleAttribute) isEqual:@"AXComboBox"];
-        if (inWindow && !box) return 0;
-        if (box && option) {
-            AXUIElementSetMessagingTimeout(e, 1);
-            NSString *text = @(option);
-            if (AXUIElementSetAttributeValue(e,kAXValueAttribute,(__bridge CFTypeRef)text)!=kAXErrorSuccess ||
-                AXUIElementPerformAction(e,kAXConfirmAction)!=kAXErrorSuccess) return 0;
-            usleep(150000);
-            return [zoop_words(e,kAXValueAttribute) isEqual:text] ? 1 : 2;
-        }
         // An open menu keeps its app busy, so no answer to this says nothing.
         AXUIElementSetMessagingTimeout(e, 0.6);
         AXError sent = AXUIElementPerformAction(e,kAXPressAction);
@@ -487,6 +487,342 @@ const char *zoop_focused_input(void) {
         }
         snprintf(zoop_labels, sizeof zoop_labels, "%s", [[labels componentsJoinedByString:@"\n"] UTF8String] ?: "");
         return zoop_labels;
+    }
+}
+
+// ---- Working next to the person at this computer, and leaving nothing behind ----
+
+// The app in front: its process, and its name.
+int zoop_front_app(char *buffer, size_t capacity) {
+    @autoreleasepool {
+        NSRunningApplication *app = NSWorkspace.sharedWorkspace.frontmostApplication;
+        snprintf(buffer, capacity, "%s", app.localizedName.UTF8String ?: "");
+        return app ? app.processIdentifier : 0;
+    }
+}
+// Seconds since a key, a button or the wheel was used last. How long ago, never what.
+double zoop_idle(void) {
+    double least = 1e9;
+    CGEventType kinds[] = {kCGEventKeyDown,kCGEventFlagsChanged,kCGEventLeftMouseDown,kCGEventRightMouseDown,kCGEventOtherMouseDown,
+        kCGEventLeftMouseDragged,kCGEventScrollWheel};
+    for (size_t i = 0; i < sizeof kinds / sizeof *kinds; i++)
+        least = MIN(least, CGEventSourceSecondsSinceLastEventType(kCGEventSourceStateHIDSystemState, kinds[i]));
+    return least;
+}
+// Where the pointer is, and back there without a click or a move that an app would notice.
+void zoop_pointer(double *x, double *y, int back) {
+    if (back) { CGWarpMouseCursorPosition(CGPointMake(*x,*y)); return; }
+    CGEventRef e = CGEventCreate(NULL);
+    CGPoint at = e ? CGEventGetLocation(e) : CGPointZero;
+    if (e) CFRelease(e);
+    *x = at.x; *y = at.y;
+}
+// Seconds since this app was started, or -1.
+double zoop_app_age(int pid) {
+    @autoreleasepool {
+        NSDate *at = [NSRunningApplication runningApplicationWithProcessIdentifier:pid].launchDate;
+        return at ? -at.timeIntervalSinceNow : -1;
+    }
+}
+// Asks an app to quit, as its menu would: it can still ask what to do with unsaved work.
+int zoop_app_quit(int pid) {
+    @autoreleasepool {
+        NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+        return app.activationPolicy == NSApplicationActivationPolicyRegular && !app.terminated && [app terminate];
+    }
+}
+int zoop_app_runs(int pid) {
+    @autoreleasepool {
+        NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+        return app && !app.terminated;
+    }
+}
+static int zoop_press_part(id window, CFStringRef part) {
+    id button = window ? zoop_attr((__bridge AXUIElementRef)window,part) : nil;
+    return button && CFGetTypeID((__bridge CFTypeRef)button)==AXUIElementGetTypeID() &&
+        AXUIElementPerformAction((__bridge AXUIElementRef)button,kAXPressAction)==kAXErrorSuccess;
+}
+// Closes one window with its own close button. It needs neither the front nor the pointer.
+int zoop_window_close(unsigned int pid, unsigned int wid) {
+    @autoreleasepool {
+        if (!AXIsProcessTrusted()) return 0;
+        AXUIElementRef app = AXUIElementCreateApplication((pid_t)pid);
+        AXUIElementSetMessagingTimeout(app, 2);
+        id w = zoop_window(app, wid);
+        CFRelease(app);
+        return zoop_press_part(w, kAXCloseButtonAttribute);
+    }
+}
+// A question hangs in this window, or in one of its own that holds the whole app.
+int zoop_window_asks(unsigned int pid, unsigned int wid) {
+    @autoreleasepool {
+        if (!AXIsProcessTrusted()) return 0;
+        AXUIElementRef app = AXUIElementCreateApplication((pid_t)pid);
+        AXUIElementSetMessagingTimeout(app, 1);
+        id w = zoop_window(app, wid), all = zoop_attr(app,kAXWindowsAttribute);
+        CFRelease(app);
+        if (!w) return 0;
+        id inside = zoop_attr((__bridge AXUIElementRef)w,kAXChildrenAttribute);
+        if ([inside isKindOfClass:NSArray.class])
+            for (id e in inside) if ([zoop_attr((__bridge AXUIElementRef)e,kAXRoleAttribute) isEqual:(id)kAXSheetRole]) return 1;
+        if ([all isKindOfClass:NSArray.class])
+            for (id e in all) if (![e isEqual:w] && [zoop_attr((__bridge AXUIElementRef)e,kAXModalAttribute) isEqual:@YES]) return 1;
+        return 0;
+    }
+}
+// The window in front fills the screen: a film, a call or a talk, where nobody touches a key.
+int zoop_full_screen(void) {
+    @autoreleasepool {
+        NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
+        if (!front || !AXIsProcessTrusted()) return 0;
+        AXUIElementRef app = AXUIElementCreateApplication(front.processIdentifier);
+        AXUIElementSetMessagingTimeout(app, 0.3);
+        id w = zoop_attr(app,kAXFocusedWindowAttribute);
+        CFRelease(app);
+        return w && CFGetTypeID((__bridge CFTypeRef)w)==AXUIElementGetTypeID() &&
+            [zoop_attr((__bridge AXUIElementRef)w,CFSTR("AXFullScreen")) isEqual:@YES];
+    }
+}
+// Something is open in this app that closes when another app comes to the front: a menu, a
+// popover, or the box for the new name of a file.
+int zoop_passing(unsigned int pid) {
+    @autoreleasepool {
+        if (!AXIsProcessTrusted()) return 0;
+        if (zoop_menu_open(pid)) return 1;
+        AXUIElementRef app = AXUIElementCreateApplication((pid_t)pid);
+        AXUIElementSetMessagingTimeout(app, 0.4);
+        id at = zoop_attr(app,kAXFocusedUIElementAttribute);
+        CFRelease(app);
+        if (!at || CFGetTypeID((__bridge CFTypeRef)at)!=AXUIElementGetTypeID()) return 0;
+        NSString *bundle = [NSRunningApplication runningApplicationWithProcessIdentifier:(pid_t)pid].bundleIdentifier;
+        if ([bundle isEqual:@"com.apple.finder"] && [zoop_attr((__bridge AXUIElementRef)at,kAXRoleAttribute) isEqual:(id)kAXTextFieldRole] &&
+            ![zoop_attr((__bridge AXUIElementRef)at,kAXSubroleAttribute) isEqual:(id)kAXSearchFieldSubrole]) return 1;
+        for (int i = 0; i < 40 && at && CFGetTypeID((__bridge CFTypeRef)at)==AXUIElementGetTypeID(); i++) {
+            id role = zoop_attr((__bridge AXUIElementRef)at,kAXRoleAttribute);
+            if ([role isEqual:(id)kAXWindowRole] || [role isEqual:(id)kAXSheetRole] || [role isEqual:(id)kAXApplicationRole]) return 0;
+            if ([role isEqual:(id)kAXPopoverRole] || [role isEqual:(id)kAXMenuRole]) return 1;
+            id up = zoop_attr((__bridge AXUIElementRef)at,kAXParentAttribute);
+            if (!up) return 1;
+            at = up;
+        }
+        return 0;
+    }
+}
+
+// The tabs of a browser window, each the very element, so that a tab is never taken for another
+// one with the same page. The pages themselves are not looked into: sites have tabs of their own.
+static void zoop_window_tabs(AXUIElementRef e, int depth, int *left, NSMutableArray *found) {
+    if (depth > 14 || --*left < 0) return;
+    id role = zoop_attr(e,kAXRoleAttribute);
+    if ([role isEqual:@"AXWebArea"] || [role isEqual:(id)kAXMenuRole]) return;
+    if ([role isEqual:(id)kAXRadioButtonRole] && [zoop_attr(e,kAXSubroleAttribute) isEqual:@"AXTabButton"]) {
+        [found addObject:(__bridge id)e];
+        return;
+    }
+    for (id kid in zoop_children(e)) zoop_window_tabs((__bridge AXUIElementRef)kid,depth+1,left,found);
+}
+static NSArray *zoop_tabs_of(id window) {
+    NSMutableArray *found = [NSMutableArray new];
+    int left = 1500;
+    if (window) zoop_window_tabs((__bridge AXUIElementRef)window,0,&left,found);
+    return found;
+}
+static BOOL zoop_tab_on(id tab) {
+    id on = zoop_attr((__bridge AXUIElementRef)tab,kAXValueAttribute);
+    return [on isKindOfClass:NSNumber.class] && [on boolValue];
+}
+static BOOL zoop_holds(NSArray *all, id one) {
+    for (id e in all) if (CFEqual((__bridge CFTypeRef)e,(__bridge CFTypeRef)one)) return YES;
+    return NO;
+}
+static NSLock *zoop_tab_lock(void) {
+    static NSLock *lock; static dispatch_once_t once;
+    dispatch_once(&once, ^{ lock = [NSLock new]; });
+    return lock;
+}
+static NSMutableDictionary<NSNumber *,NSArray *> *zoop_tabs_before;
+static NSMutableDictionary<NSNumber *,id> *zoop_tabs_ours;
+static NSArray *zoop_app_windows(AXUIElementRef app) {
+    NSArray *wins = zoop_attr(app,kAXWindowsAttribute);
+    return [wins isKindOfClass:NSArray.class] ? wins : @[];
+}
+// Remembers which tabs a browser has, before a page is opened in it.
+void zoop_tabs_remember(unsigned int pid) {
+    @autoreleasepool {
+        if (!AXIsProcessTrusted()) return;
+        AXUIElementRef app = AXUIElementCreateApplication((pid_t)pid);
+        AXUIElementSetMessagingTimeout(app, 1);
+        NSMutableArray *all = [NSMutableArray new];
+        for (id w in zoop_app_windows(app)) { [all addObject:w]; [all addObjectsFromArray:zoop_tabs_of(w)]; }
+        CFRelease(app);
+        [zoop_tab_lock() lock];
+        if (!zoop_tabs_before) zoop_tabs_before = [NSMutableDictionary new];
+        zoop_tabs_before[@(pid)] = all;
+        [zoop_tab_lock() unlock];
+    }
+}
+static long zoop_tab_keep(id tab) {
+    static long next = 0;
+    [zoop_tab_lock() lock];
+    if (!zoop_tabs_ours) zoop_tabs_ours = [NSMutableDictionary new];
+    long number = ++next;
+    zoop_tabs_ours[@(number)] = tab;
+    [zoop_tab_lock() unlock];
+    return number;
+}
+// The one tab that came up since then and is the one shown: the number of its window, and a
+// number to close it by. -1 when it is not clear which one it is.
+long zoop_tab_opened(unsigned int pid, unsigned int *wid) {
+    @autoreleasepool {
+        if (!AXIsProcessTrusted()) return -1;
+        [zoop_tab_lock() lock];
+        NSArray *before = zoop_tabs_before[@(pid)];
+        [zoop_tab_lock() unlock];
+        if (!before) return -1;
+        AXUIElementRef app = AXUIElementCreateApplication((pid_t)pid);
+        AXUIElementSetMessagingTimeout(app, 1);
+        id tab = nil; long fits = 0;
+        for (id w in zoop_app_windows(app)) {
+            CGWindowID own = 0;
+            // In a new window everything is new, and the window itself is what was opened.
+            if (!zoop_holds(before,w) || _AXUIElementGetWindow((__bridge AXUIElementRef)w,&own)!=kAXErrorSuccess) continue;
+            for (id t in zoop_tabs_of(w)) if (zoop_tab_on(t) && !zoop_holds(before,t)) { tab = t; *wid = own; fits++; }
+        }
+        CFRelease(app);
+        return fits == 1 ? zoop_tab_keep(tab) : -1;
+    }
+}
+// The tab a window shows, when it was opened with it.
+long zoop_tab_shown(unsigned int pid, unsigned int wid) {
+    @autoreleasepool {
+        if (!AXIsProcessTrusted()) return -1;
+        AXUIElementRef app = AXUIElementCreateApplication((pid_t)pid);
+        AXUIElementSetMessagingTimeout(app, 1);
+        id w = zoop_window(app, wid);
+        CFRelease(app);
+        for (id t in zoop_tabs_of(w)) if (zoop_tab_on(t)) return zoop_tab_keep(t);
+        return -1;
+    }
+}
+void zoop_tab_forget(long number) {
+    [zoop_tab_lock() lock];
+    [zoop_tabs_ours removeObjectForKey:@(number)];
+    [zoop_tab_lock() unlock];
+}
+// Closes that very tab in the window it was opened in. 1 closed, 0 it is gone already,
+// -1 it is shown now, and only a key can close it, -2 no.
+int zoop_tab_close(unsigned int pid, unsigned int wid, long number) {
+    @autoreleasepool {
+        if (!AXIsProcessTrusted()) return -2;
+        [zoop_tab_lock() lock];
+        id tab = zoop_tabs_ours[@(number)];
+        [zoop_tab_lock() unlock];
+        if (!tab) return 0;
+        AXUIElementRef app = AXUIElementCreateApplication((pid_t)pid);
+        AXUIElementSetMessagingTimeout(app, 1);
+        id w = zoop_window(app, wid);
+        CFRelease(app);
+        if (!w || !zoop_holds(zoop_tabs_of(w),tab)) return 0;
+        for (int round = 0; round < 2; round++) {
+            for (id kid in zoop_children((__bridge AXUIElementRef)tab)) {
+                AXUIElementRef b = (__bridge AXUIElementRef)kid;
+                if (![zoop_attr(b,kAXRoleAttribute) isEqual:(id)kAXButtonRole]) continue;
+                if (AXUIElementPerformAction(b,kAXPressAction)!=kAXErrorSuccess) continue;
+                for (int i = 0; i < 15; i++) {
+                    usleep(100000);
+                    if (!zoop_holds(zoop_tabs_of(w),tab)) return 1;
+                }
+                return -2;
+            }
+            // Only the tab that is shown has a close button in some browsers.
+            if (zoop_tab_on(tab)) return -1;
+            if (AXUIElementPerformAction((__bridge AXUIElementRef)tab,kAXPressAction)!=kAXErrorSuccess) return -2;
+            usleep(300000);
+        }
+        return zoop_tab_on(tab) ? -1 : -2;
+    }
+}
+int zoop_tab_there(unsigned int pid, unsigned int wid, long number) {
+    @autoreleasepool {
+        if (!AXIsProcessTrusted()) return 0;
+        [zoop_tab_lock() lock];
+        id tab = zoop_tabs_ours[@(number)];
+        [zoop_tab_lock() unlock];
+        AXUIElementRef app = AXUIElementCreateApplication((pid_t)pid);
+        AXUIElementSetMessagingTimeout(app, 1);
+        id w = zoop_window(app, wid);
+        CFRelease(app);
+        return tab && w && zoop_holds(zoop_tabs_of(w),tab);
+    }
+}
+int zoop_tab_title(long number, char *buffer, size_t capacity) {
+    @autoreleasepool {
+        [zoop_tab_lock() lock];
+        id tab = zoop_tabs_ours[@(number)];
+        [zoop_tab_lock() unlock];
+        NSString *title = tab ? zoop_words((__bridge AXUIElementRef)tab,kAXTitleAttribute) : @"";
+        if (tab && !title.length) title = zoop_words((__bridge AXUIElementRef)tab,kAXDescriptionAttribute);
+        snprintf(buffer, capacity, "%s", title.UTF8String ?: "");
+        return title.length > 0;
+    }
+}
+int zoop_tab_count(unsigned int pid, unsigned int wid) {
+    @autoreleasepool {
+        if (!AXIsProcessTrusted()) return 0;
+        AXUIElementRef app = AXUIElementCreateApplication((pid_t)pid);
+        AXUIElementSetMessagingTimeout(app, 1);
+        id w = zoop_window(app, wid);
+        CFRelease(app);
+        return (int)zoop_tabs_of(w).count;
+    }
+}
+static id zoop_web_area(AXUIElementRef e, int depth, int *left) {
+    if (depth > 24 || --*left < 0) return nil;
+    if ([zoop_attr(e,kAXRoleAttribute) isEqual:@"AXWebArea"]) return (__bridge id)e;
+    for (id kid in zoop_children(e)) {
+        id found = zoop_web_area((__bridge AXUIElementRef)kid,depth+1,left);
+        if (found) return found;
+    }
+    return nil;
+}
+// All the text of the page in a window, as it reads from top to bottom. Release with free().
+char *zoop_page_text(unsigned int pid, unsigned int wid) {
+    @autoreleasepool {
+        if (!AXIsProcessTrusted()) return NULL;
+        AXUIElementRef app = AXUIElementCreateApplication((pid_t)pid);
+        AXUIElementSetMessagingTimeout(app, 3);
+        id w = zoop_window(app, wid);
+        CFRelease(app);
+        int left = 1500;
+        id page = w ? zoop_web_area((__bridge AXUIElementRef)w,0,&left) : nil;
+        if (!page) return NULL;
+        AXUIElementRef e = (__bridge AXUIElementRef)page;
+        AXUIElementSetMessagingTimeout(e, 3);
+        CFTypeRef range = NULL, text = NULL;
+        AXUIElementCopyParameterizedAttributeValue(e,CFSTR("AXTextMarkerRangeForUIElement"),(__bridge CFTypeRef)page,&range);
+        if (range) AXUIElementCopyParameterizedAttributeValue(e,CFSTR("AXStringForTextMarkerRange"),range,&text);
+        if (range) CFRelease(range);
+        NSString *all = CFBridgingRelease(text);
+        return [all isKindOfClass:NSString.class] && all.UTF8String ? strdup(all.UTF8String) : NULL;
+    }
+}
+// The address of the page shown in a browser window. 1 loaded, 2 still loading, 0 no page.
+int zoop_page(unsigned int pid, unsigned int wid, char *buffer, size_t capacity) {
+    @autoreleasepool {
+        buffer[0] = 0;
+        if (!AXIsProcessTrusted()) return 0;
+        AXUIElementRef app = AXUIElementCreateApplication((pid_t)pid);
+        AXUIElementSetMessagingTimeout(app, 1);
+        id w = zoop_window(app, wid);
+        CFRelease(app);
+        int left = 1500;
+        id page = w ? zoop_web_area((__bridge AXUIElementRef)w,0,&left) : nil;
+        if (!page) return 0;
+        id at = zoop_attr((__bridge AXUIElementRef)page,kAXURLAttribute);
+        if ([at isKindOfClass:NSURL.class]) at = [at absoluteString];
+        if ([at isKindOfClass:NSString.class]) snprintf(buffer, capacity, "%s", [at UTF8String] ?: "");
+        id done = zoop_attr((__bridge AXUIElementRef)page,CFSTR("AXLoaded"));
+        return [done isKindOfClass:NSNumber.class] && ![done boolValue] ? 2 : 1;
     }
 }
 

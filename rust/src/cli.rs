@@ -426,6 +426,22 @@ fn parse_command(args: &[String]) -> Result<V> {
                 _ => "click",
             }
         }
+        // What this agent opened on the way is closed again.
+        "tidy" => {
+            r["action"] = json!("close");
+            match a.as_slice() {
+                [] => {}
+                ["--keep", words @ ..] if !words.is_empty() => r["keep"] = json!(words.join(" ")),
+                _ => bail!("Use tidy [--keep NAME]"),
+            }
+            cmd
+        }
+        "launch" if a.first() == Some(&"--show") => {
+            get(1)?;
+            r["show"] = json!(true);
+            r["app"] = json!(a[1..].join(" "));
+            cmd
+        }
         "terminal" | "launch" | "surface" => {
             get(0)?;
             r[match cmd.as_str() {

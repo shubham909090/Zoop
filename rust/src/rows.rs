@@ -54,18 +54,12 @@ pub struct InSheet {
     pub ident: String,
     pub name: String,
 }
-/// The controls in the panels that hang on a window, by ref, and every dropdown that also takes text.
+/// The controls in the panels that hang on a window, by ref.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn in_sheets(tree: &V) -> HashMap<String, InSheet> {
     fn look(n: &V, inside: bool, out: &mut HashMap<String, InSheet>) {
         let inside = inside || n["role"] == "sheet";
-        let takes_text = n["role"] == "combobox"
-            && n["available_actions"]
-                .as_array()
-                .is_some_and(|a| a.iter().any(|x| x == "SetValue"));
-        if (inside || takes_text)
-            && let Some(r) = n["ref_id"].as_str()
-        {
+        if inside && let Some(r) = n["ref_id"].as_str() {
             let say = |v: &V| string(v).trim().to_owned();
             let name = [&n["name"], &n["description"]].map(say);
             let c = InSheet {

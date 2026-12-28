@@ -1,14 +1,18 @@
 // App names are labels, never a path, command or argument list.
 // The one address allowed is a plain web page: no other scheme, spaces, quotes or sign-in part.
 const WEB_ADDRESS = /^https?:\/\/[A-Za-z0-9.\-[\]:]+(?:[/?#][!#$%&()*+,\-./0-9:;=?@A-Z_a-z~[\]]*)?$/;
-export const controlActions = ['toggle','check','uncheck','expand','collapse','select'] as const;
+export const controlActions = ['toggle','check','uncheck','expand','collapse','select','focus'] as const;
 type ControlAction = typeof controlActions[number];
 
 export type Navigation =
   | { op: 'control'; ref: string; action: ControlAction; option?: string }
   | { op: 'window'; windowId: string; action: 'focus' | 'restore' | 'minimize' }
   | { op: 'window'; windowId: string; action:'quit'; expectedApp:string }
-  | { op: 'launch'; app: string; browser?: string }
+  // show: in front of the person, because they want to see it. for: the agent it is opened for.
+  | { op: 'launch'; app: string; browser?: string; show?: true; for?: string }
+  // Closes what this agent opened. note: a window that came up with one of its steps.
+  | { op: 'tidy'; action: 'close'; keep?: string; for?: string; skip?: string[] }
+  | { op: 'tidy'; action: 'note'; windowId: string; maybe?: true; for?: string }
   | { op: 'surface'; surface: string }
   | { op: 'rightClick'; ref: string }
   | { op: 'scroll'; ref: string; direction: string; amount: number }
@@ -42,12 +46,17 @@ export function navigation(r: Record<string, unknown>): Navigation {
     }
     case 'launch': {
       // A web address opens in the default browser, or in the one named. Same rule as rust/src/validation.rs.
+      const show = r.show === true ? { show: true as const } : {};
       if (typeof r.app === 'string' && r.app.length <= 2000 && WEB_ADDRESS.test(r.app))
-        return { op: 'launch', app: r.app, ...(r.browser === undefined ? {} : { browser: field('browser') }) };
+        return { op: 'launch', app: r.app, ...(r.browser === undefined ? {} : { browser: field('browser') }), ...show };
       const app = field('app').trim();
       if (!/^[\p{L}\p{N}][\p{L}\p{N} ._+&()'-]{0,95}$/u.test(app) || /\.\.|\.(exe|com|lnk|bat|cmd|ps1|app)$|^(pairkite|windowharbor)$/i.test(app))
         throw new Error('Use an installed application name without a path or arguments, or a full web address starting with https://.');
-      return { op: 'launch', app };
+      return { op: 'launch', app, ...show };
+    }
+    case 'tidy': {
+      if (r.action === 'note') return { op: 'tidy', action: 'note', windowId: field('windowId'), ...(r.maybe === true ? { maybe: true as const } : {}) };
+      return { op: 'tidy', action: 'close', ...(r.keep === undefined ? {} : { keep: field('keep') }) };
     }
     case 'surface': {
       const surface = field('surface');

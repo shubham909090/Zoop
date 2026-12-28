@@ -38,7 +38,7 @@ export const GRANT_FOR_OP: Record<Op, Grant> = {
   windows: 'view',
   snapshot: 'view',
   control: 'interact', click: 'interact',
-  window: 'interact', launch: 'interact', surface: 'interact', rightClick: 'interact', scroll: 'interact', press: 'interact',
+  window: 'interact', launch: 'interact', tidy: 'interact', surface: 'interact', rightClick: 'interact', scroll: 'interact', press: 'interact',
   setValue: 'interact',
   terminal: 'terminal', files: 'files',
 };
@@ -94,7 +94,7 @@ export function parseEngineRequest(input: unknown): EngineRequest {
       try { return filesRequest(r); } catch (e) { throw new ProtocolError((e as Error).message); }
     case 'visual': case 'shell':
       try { return extraRequest(r); } catch (e) { throw new ProtocolError((e as Error).message); }
-    case 'window': case 'launch': case 'surface': case 'press': case 'control': case 'rightClick': case 'scroll':
+    case 'window': case 'launch': case 'tidy': case 'surface': case 'press': case 'control': case 'rightClick': case 'scroll':
       try { return navigation(r); } catch (err) { throw new ProtocolError((err as Error).message); }
     case 'status':
     case 'windows':
@@ -165,6 +165,7 @@ export function describeRequest(r: EngineRequest): string {
     case 'visual': return ({photo:'Screenshot',clip:'Screen recording',gesture:'Screen gesture',point:r.text?'Visual click and type':'Visual click',part:'Video transfer',beginVideo:'Start recording',endVideo:'Stop recording',readVideo:'Recording transfer'})[r.action];
     case 'shell': return r.action==='line' ? commandSummary('Interactive',r.line??'') : 'Interactive terminal · ' + r.action;
     case 'files': return r.action === 'list' ? 'Files · list' : 'Files · ' + r.action + ' ' + (r.path ?? '').split(/[/\\]/).pop();
+    case 'tidy': return r.action==='note' ? 'A window came up' : 'Close what the agent opened';
     case 'launch': return 'Open ' + r.app.split(/[?#]/)[0];
     case 'flow': return 'Flow · '+r.steps.map(s=>s.op).join(' → ');
     case 'batch': return 'Sequence · ' + r.steps.map(step => step.op).join(' → ');

@@ -4,6 +4,7 @@ use crate::{validation::browser, *};
 use regex::Regex;
 use std::collections::{HashSet, VecDeque};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 use tempfile::TempDir;
 /// agent-desktop refuses a state root that other users can read (PERM_DENIED),
@@ -118,7 +119,6 @@ async fn choose(id: &str, option: &str, cancel: watch::Receiver<bool>) -> Result
         ),
     }
 }
-#[cfg(windows)]
 fn window_number(id: &str) -> Option<usize> {
     id.strip_prefix("w-")?.parse().ok()
 }
@@ -135,8 +135,20 @@ fn foreground_needed(e: &V, action: &str) -> bool {
     {
         return false;
     }
+    // Some apps switch their buttons off while they are behind.
+    if d["kind"] == "target_disabled_app_inactive" {
+        return true;
+    }
     if action == "scroll" {
         return e["code"] == "ACTION_NOT_SUPPORTED" && d["kind"] == "scroll_advertised_but_inert";
+    }
+    // The text of an editor is no button: only the pointer puts the cursor in it.
+    if cfg!(target_os = "macos")
+        && action == "click"
+        && e["code"] == "POLICY_DENIED"
+        && string(&e["message"]).contains("physical fallback is denied")
+    {
+        return true;
     }
     e["code"] == "POLICY_DENIED"
         && ((action == "right-click"
@@ -248,6 +260,11 @@ pub struct Engine {
     #[cfg(test)]
     keyboard: fn(u32, usize) -> bool,
     input: AsyncMutex<()>,
+    /// The window of the person here, while a step needs the front.
+    pub loan: Mutex<Option<crate::tidy::Loan>>,
+    /// When a request came or ended last, and whether the front is on its way back.
+    pub last: Mutex<Instant>,
+    returning: AtomicBool,
     terminal: AsyncMutex<()>,
     windows: Mutex<VecDeque<(String, Arc<AsyncMutex<Window>>)>>,
     cancel: watch::Sender<bool>,
@@ -274,6 +291,8 @@ struct Window {
     /// A page that is not in a Chrome kind of browser. There a value goes to the box with the
     /// cursor, whichever box it was meant for.
     webkit: bool,
+    /// The title it had when it was too long to be read in one go.
+    long: Option<String>,
     owner: Option<(u64, String)>,
 }
 impl Engine {
@@ -292,6 +311,9 @@ impl Engine {
             #[cfg(test)]
             keyboard: system::keyboard_target,
             input: AsyncMutex::new(()),
+            loan: Mutex::default(),
+            last: Mutex::new(Instant::now()),
+            returning: AtomicBool::new(false),
             terminal: AsyncMutex::new(()),
             windows: Mutex::default(),
             cancel: watch::channel(false).0,
@@ -314,6 +336,7 @@ impl Engine {
         Ok(())
     }
     pub fn tick(&self) {
+        system::ax_rest(Duration::from_secs(600));
         let Ok(mut s) = self.shell.try_lock() else {
             return;
         };
@@ -437,7 +460,11 @@ impl Engine {
             return Ok(result);
         }
         ensure!(!trunc, "Desktop output limit exceeded");
-        let reply: V = serde_json::from_str(&stdout).context("Invalid desktop response")?;
+        // A window of 60 levels (Numbers) is past the usual limit of 128 nested values.
+        let mut read = serde_json::Deserializer::from_str(&stdout);
+        read.disable_recursion_limit();
+        let reply = <V as serde::Deserialize>::deserialize(&mut read)
+            .context("Invalid desktop response")?;
         if reply["ok"] != true {
             let message = string(&reply["error"]["message"]);
             let code = string(&reply["error"]["code"]);
@@ -486,18 +513,7 @@ impl Engine {
             foreground.len() <= 1 && foreground.iter().all(|w| !protected(w)),
             "Foreground ambiguous or protected. Nothing clicked."
         );
-        self.check()?;
-        self.desktop(home, &["focus-window", selector, "--headed"], "")
-            .await?;
-        let after = self.list(home).await?;
-        let target = unique(&after, id)?;
-        ensure!(
-            target["pid"] == owner.0
-                && target["app"] == owner.1
-                && focused(&after, target)
-                && !protected(target),
-            "Target changed during focus. Nothing clicked."
-        );
+        self.to_front(home, selector, id, owner, wins).await?;
         self.check()?;
         let mut fresh = self
             .desktop(
@@ -554,7 +570,17 @@ impl Engine {
             .envs(environment())
             .env("AGENT_DESKTOP_HOME", home)
             .current_dir(home);
-        self.process(cmd, input, false).await
+        let own = (args[0] == "press" || args.contains(&"--headed")).then(crate::tidy::Own::new);
+        let done = self.process(cmd, input, false).await;
+        drop(own);
+        done
+    }
+    /// Puts a window in front, whatever was there.
+    pub async fn raise(&self, selector: &str) -> Result<()> {
+        let home = self.list_home.get().context("No window list yet")?.path();
+        self.desktop(home, &["focus-window", selector, "--headed"], "")
+            .await?;
+        Ok(())
     }
     async fn list(&self, dir: &Path) -> Result<Vec<V>> {
         let data = self
@@ -665,7 +691,9 @@ impl Engine {
         selector: &str,
         id: &str,
         owner: &(u64, String),
+        wins: &[V],
     ) -> Result<()> {
+        self.borrow(wins, id).await?;
         self.check()?;
         self.desktop(home, &["focus-window", selector, "--headed"], "")
             .await?;
@@ -676,7 +704,7 @@ impl Engine {
                 && target["app"] == owner.1
                 && focused(&after, target)
                 && !protected(target),
-            "Target changed during focus. No key sent."
+            "Target changed during focus. Nothing was sent."
         );
         Ok(())
     }
@@ -752,18 +780,22 @@ impl Engine {
         let key = async |k: &'static str| -> Result<()> {
             self.check()?;
             tokio::task::spawn_blocking(move || {
+                let _own = crate::tidy::Own::new();
                 system::in_front(pid) && system::real_key(pid, k) == Some(true)
             })
             .await?;
             Ok(())
         };
         self.check()?;
-        self.desktop(
-            home,
-            &["click", reference, "--timeout-ms=4000", "--headed"],
-            "",
-        )
-        .await?;
+        let open = ["click", reference, "--timeout-ms=4000", "--headed"];
+        if self.desktop(home, &open, "").await.is_err() {
+            // Further up or down the page than what is on screen.
+            self.desktop(home, &["scroll-to", reference, "--timeout-ms=3000"], "")
+                .await?;
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            self.check()?;
+            self.desktop(home, &open, "").await?;
+        }
         let mut has: Vec<(String, String)> = vec![];
         for _ in 0..10 {
             tokio::time::sleep(Duration::from_millis(120)).await;
@@ -838,7 +870,7 @@ impl Engine {
             "disposition": {"delivery": if seen { "delivered_verified" } else { "delivered_unverified" }},
         })))
     }
-    async fn open_address(&self, address: &str, within: &str) -> Result<V> {
+    async fn open_address(&self, address: &str, within: &str, r: &V) -> Result<V> {
         ensure!(
             within.is_empty() || browser(within),
             "That is not a browser."
@@ -851,8 +883,24 @@ impl Engine {
                 .filter(|w| browser(string(&w["app"])) && !protected(w))
                 .collect())
         };
+        let theirs = r["show"] != true && crate::tidy::at_work();
+        let all = self.read_list().await?;
         let before = browsers().await?;
+        // The tabs of now, so that the new one is known for sure.
+        let mut pids: Vec<u32> = before
+            .iter()
+            .filter(|w| within.is_empty() || crate::validation::is_app(w, within))
+            .filter_map(|w| w["pid"].as_u64().and_then(|p| u32::try_from(p).ok()))
+            .collect();
+        pids.sort_unstable();
+        pids.dedup();
+        let of = pids.clone();
+        tokio::task::spawn_blocking(move || {
+            of.into_iter().for_each(crate::tidy::native::tabs_remember)
+        })
+        .await?;
         self.check()?;
+        let since = Instant::now();
         #[cfg(windows)]
         {
             // Windows finds the program of a browser by this name wherever it is installed.
@@ -875,7 +923,9 @@ impl Engine {
         #[cfg(unix)]
         {
             let mut c = Command::new("/usr/bin/open");
-            c.arg("-g");
+            if r["show"] != true {
+                c.arg("-g");
+            }
             if !within.is_empty() {
                 c.args(["-a", within]);
             }
@@ -885,17 +935,42 @@ impl Engine {
         }
         let started = Instant::now();
         let mut wins = vec![];
+        let mut asked = vec![];
         // A page with the same title as the one before changes nothing here.
-        let wait = if before.is_empty() { 8000 } else { 1000 };
+        let wait = if before.is_empty() { 8000 } else { 2500 };
         while started.elapsed() < Duration::from_millis(wait) {
-            tokio::time::sleep(Duration::from_millis(250)).await;
+            tokio::time::sleep(Duration::from_millis(150)).await;
             wins = browsers().await?;
+            for w in &wins {
+                let pid = w["pid"].as_u64().and_then(|p| u32::try_from(p).ok());
+                if let Some(pid) = pid
+                    && system::chromium(string(&w["app"]))
+                    && !asked.contains(&pid)
+                    && (!within.is_empty() || !pids.contains(&pid) || pids.len() == 1)
+                {
+                    asked.push(pid);
+                    tokio::task::spawn_blocking(move || system::ax_ask(pid)).await?;
+                }
+            }
+            if let Some(w) = self.page_opened(r, &before, &wins, &pids, since).await? {
+                if theirs {
+                    self.lend(&all, &w);
+                }
+                let (url, loaded) = self.page_ready(&w).await?;
+                return Ok(
+                    json!({"ok":true,"app":address,"windows":[w],"window":w,"url":url,"loaded":loaded,
+                    "next":if loaded {"The page is open in this browser window. Read it."} else {"The page opened in this browser window and is still loading."}}),
+                );
+            }
             wins.retain(|w| {
                 before
                     .iter()
                     .all(|b| b["windowId"] != w["windowId"] || b["title"] != w["title"])
             });
-            if !wins.is_empty() {
+            // A browser can use the empty tab it had. Then only a title changes. One that was not
+            // open shows the windows of the last time first.
+            let patience = if before.is_empty() { 5000 } else { 1200 };
+            if !wins.is_empty() && started.elapsed() > Duration::from_millis(patience) {
                 break;
             }
         }
@@ -903,7 +978,7 @@ impl Engine {
             "next":if wins.is_empty() {"Opened. No browser window changed its title yet: list windows and read the browser."} else {"The page opened in this browser window. Read it; it may still be loading."}}))
     }
     // The action state machine is large; keep it on the heap so callers stay small.
-    async fn one(&self, r: &V) -> Result<V> {
+    pub async fn one(&self, r: &V) -> Result<V> {
         Box::pin(self.one_inner(r)).await
     }
     async fn one_inner(&self, r: &V) -> Result<V> {
@@ -919,7 +994,7 @@ impl Engine {
         if op == "launch" {
             let app = string(&r["app"]);
             if crate::validation::web_address(app) {
-                return Box::pin(self.open_address(app, string(&r["browser"]))).await;
+                return Box::pin(self.open_address(app, string(&r["browser"]), r)).await;
             }
             ensure!(
                 Regex::new(r"^[\pL\pN][\pL\pN ._+&()'-]{0,95}$")?.is_match(app)
@@ -990,6 +1065,7 @@ impl Engine {
                 let before = self.read_list().await?;
                 let wanted = name.to_owned();
                 self.check()?;
+                let behind = r["show"] != true && crate::tidy::at_work();
                 let app = tokio::task::spawn_blocking(move || windows::launch(&wanted)).await??;
                 // Its new window, or the one it already had, brought to the front.
                 let started = Instant::now();
@@ -1002,7 +1078,11 @@ impl Engine {
                                 || before.iter().all(|b| b["windowId"] != w["windowId"]))
                     });
                     if !wins.is_empty() || started.elapsed() > Duration::from_secs(8) {
-                        return Ok(json!({"ok":true,"app":app,"windows":wins,
+                        self.launched(r, &app, &before, &wins, started);
+                        if behind && let Some(w) = wins.first() {
+                            self.lend(&before, w);
+                        }
+                        return Ok(json!({"ok":true,"app":app,"windows":wins,"behind":behind,
                             "next":if wins.is_empty() {"Opened, but no window yet: it may be loading or run without one. List windows again before acting."} else {"Use one of these window IDs."}}));
                     }
                     tokio::time::sleep(Duration::from_millis(250)).await;
@@ -1044,15 +1124,26 @@ impl Engine {
                     paths.len() == 1,
                     "Several installations match. Ask the owner to open the intended copy."
                 );
-                let mut c = Command::new("/usr/bin/open");
-                c.arg(&paths[0]).env_clear().envs(environment());
-                let v = self.process(c, "", true).await?;
+                let before = self.read_list().await?;
+                // It opens behind what the person looks at, unless they asked to see it.
+                let behind = r["show"] != true && crate::tidy::at_work();
+                let open = |front: bool| {
+                    let mut c = Command::new("/usr/bin/open");
+                    if !front {
+                        c.arg("-g");
+                    }
+                    c.arg(&paths[0]).env_clear().envs(environment());
+                    self.process(c, "", true)
+                };
+                let v = open(r["show"] == true).await?;
                 ensure!(
                     v["exitCode"] == 0,
                     "The app did not open. Ask the owner to open it."
                 );
                 // Return once the app shows a window, so agents need no sleep or retry.
                 let started = Instant::now();
+                let mut asked = r["show"] == true;
+                let mut theirs = before.clone();
                 loop {
                     let wins: Vec<V> = self
                         .read_list()
@@ -1061,8 +1152,20 @@ impl Engine {
                         .filter(|w| string(&w["app"]).eq_ignore_ascii_case(name))
                         .collect();
                     if !wins.is_empty() || started.elapsed() > Duration::from_secs(8) {
-                        return Ok(json!({"ok":true,"app":app,"windows":wins,
+                        self.launched(r, name, &before, &wins, started);
+                        if behind && let Some(w) = wins.first() {
+                            self.lend(&theirs, w);
+                        }
+                        return Ok(json!({"ok":true,"app":app,"windows":wins,"behind":behind,
                             "next":if wins.is_empty() {"Opened, but no window yet: it may be loading or run without one. List windows again before acting."} else {"Use one of these window IDs."}}));
+                    }
+                    // Some apps make their first window only when they come to the front.
+                    if !asked && started.elapsed() > Duration::from_millis(1500) {
+                        asked = true;
+                        if self.pause().await.is_ok() {
+                            theirs = self.read_list().await?;
+                            open(true).await?;
+                        }
                     }
                     tokio::time::sleep(Duration::from_millis(250)).await;
                 }
@@ -1298,8 +1401,9 @@ impl Engine {
             } else {
                 "--timeout-ms=8000"
             };
+            let behind = win["focused"] != true;
+            let chromium = system::chromium(&owner.1);
             if browser(&owner.1)
-                && win["focused"] != true
                 && let (Ok(pid), Some(wid)) = (
                     u32::try_from(owner.0),
                     id.strip_prefix("w-").and_then(|n| n.parse::<usize>().ok()),
@@ -1307,7 +1411,14 @@ impl Engine {
             {
                 let _ = tokio::time::timeout(
                     Duration::from_millis(800),
-                    tokio::task::spawn_blocking(move || system::ax_wake(pid, wid)),
+                    tokio::task::spawn_blocking(move || {
+                        if chromium {
+                            system::ax_ask(pid);
+                        }
+                        if behind {
+                            system::ax_wake(pid, wid);
+                        }
+                    }),
                 )
                 .await;
             }
@@ -1339,15 +1450,28 @@ impl Engine {
                     e.downcast_ref::<InputRefusal>()
                         .is_some_and(|x| x.0["code"] == "TREE_TOO_LARGE")
                 };
-                let mut d = match self.desktop(&home, &args, "").await {
+                // A page known to be too long is searched right away.
+                let searched = !string(&r["query"]).is_empty() || !string(&r["role"]).is_empty();
+                let long = searched && w.long.as_deref() == Some(string(&win["title"]));
+                let whole = if long && !menu && !popover {
+                    Err(InputRefusal(json!({"code":"TREE_TOO_LARGE"})).into())
+                } else {
+                    self.desktop(&home, &args, "").await
+                };
+                if whole.as_ref().is_err_and(too_large) {
+                    w.long = Some(string(&win["title"]).to_owned());
+                }
+                let mut d = match whole {
                     Ok(d) => d,
                     // A whole read that is too large deep may still fit shallower,
                     // as before. A search goes deep instead (below).
                     Err(e)
                         if !shallow
-                            && too_large(&e)
-                            && string(&r["query"]).is_empty()
-                            && string(&r["role"]).is_empty() =>
+                            && !searched
+                            && e.downcast_ref::<InputRefusal>().is_some_and(|x| {
+                                x.0["code"] == "TREE_TOO_LARGE"
+                                    && x.0["details"]["observed_depth"].as_u64() > Some(30)
+                            }) =>
                     {
                         shallow = true;
                         continue;
@@ -1378,8 +1502,26 @@ impl Engine {
                             }
                             self.desktop(&home, &find, "").await
                         };
+                        // What the page says there, in one go, and the links with these words.
+                        let wid = window_number(&id).unwrap_or(0);
+                        let (pid, words) = (u32::try_from(owner.0)?, query.to_owned());
+                        let said = if role.is_empty() && !private_search(query) {
+                            tokio::task::spawn_blocking(move || {
+                                crate::tidy::native::page_text(pid, wid)
+                                    .map(|t| crate::tidy::passages(&t, &words))
+                            })
+                            .await?
+                            .unwrap_or_default()
+                        } else {
+                            vec![]
+                        };
                         let mut note = "Search results from a very large window, not the whole window. Use only refs from this read.";
+                        let role = if said.is_empty() { role } else { "link" };
                         let f = match search(role).await {
+                            Err(_) if !said.is_empty() => {
+                                note = "What this very large window says there. Its links could not be searched.";
+                                search("heading").await?
+                            }
                             // Unreadable link labels stop a page-wide text search;
                             // plain page text can still be searched in full.
                             Err(e)
@@ -1398,6 +1540,7 @@ impl Engine {
                             "window": f.get("window").cloned().unwrap_or(json!({"id": id})),
                             "complete": false,
                             "note": note,
+                            "passages": said,
                             "tree": {"role": "window", "children": f["matches"]},
                         })
                     }
@@ -1408,7 +1551,8 @@ impl Engine {
                 }
                 let cut = rows::cut(&d["tree"]);
                 drop_clutter(&mut d["tree"]);
-                let sid = string(&d["snapshot_id"]);
+                let sid = string(&d["snapshot_id"]).to_owned();
+                let sid = sid.as_str();
                 ensure!(
                     (3..=64).contains(&sid.len())
                         && sid
@@ -1449,11 +1593,7 @@ impl Engine {
                     };
                     #[cfg(target_os = "macos")]
                     {
-                        w.sheet = if browser(&owner.1) || rows::has_page(&d["tree"]) {
-                            Default::default()
-                        } else {
-                            rows::in_sheets(&d["tree"])
-                        };
+                        w.sheet = rows::in_sheets(&d["tree"]);
                     }
                     w.twins.clear();
                     let mut scopes = self.scopes.lock().unwrap();
@@ -1508,6 +1648,11 @@ impl Engine {
                         || (d["complete"] != true && browser(string(&win["app"])));
                 }
                 let owner_input = owner_input || sensitive_search;
+                let all = controls.len();
+                controls.retain(|c| c["role"] != DEEPER);
+                if controls.len() < all {
+                    d["complete"] = json!(false);
+                }
                 let complete = !owner_input
                     && r.get("query").is_none()
                     && r.get("role").is_none()
@@ -1581,6 +1726,9 @@ impl Engine {
                 if let Some((shown, of)) = cut {
                     read["rowsOnScreen"] = json!({"shown": shown, "of": of});
                 }
+                if d["passages"].as_array().is_some_and(|p| !p.is_empty()) {
+                    read["passages"] = d["passages"].take();
+                }
                 if observe {
                     read["observed"] = json!(true);
                     // Keep coverage notes and owner handoffs; replace only the refs hint.
@@ -1635,7 +1783,7 @@ impl Engine {
             {
                 return Err(error);
             }
-            self.check()?;
+            self.borrow(&now, &id).await?;
             args.push("--headed");
             let done = self.desktop(&home, &args, "").await;
             // Finder's icons cover themselves after that.
@@ -1754,20 +1902,29 @@ impl Engine {
                 // Typing follows the same rule: an inline editor (Finder rename) also
                 // leaves no focused window, and refocusing would close it.
                 let popup = match front.as_slice() {
-                    [] => true,
+                    // No window is in front, but its app is.
+                    [] => cfg!(test) || crate::tidy::native::front_app().0 == owner.0 as u32,
                     [w] => w["pid"] == owner.0 && w["accessible"] == false && !protected(w),
                     _ => false,
                 };
                 if !focused(&wins, win) && !popup {
-                    let mut foreground = wins.iter().filter(|w| w["focused"] == true);
-                    ensure!(
-                        foreground.next().is_some_and(|w| !protected(w))
-                            && foreground.next().is_none(),
-                        "Foreground ambiguous or protected. No key sent."
-                    );
-                    w.refs.clear();
-                    self.to_front(&home, &selector, &id, &owner).await?;
+                    // An app without a window can be in front too, like the desktop.
+                    let clear = match front.as_slice() {
+                        [] => {
+                            let (_, app) = crate::tidy::native::front_app();
+                            !protected(&json!({"app":app,"title":""}))
+                        }
+                        [w] => !protected(w),
+                        _ => false,
+                    };
+                    ensure!(clear, "Foreground ambiguous or protected. No key sent.");
+                    // The box it is for stays the same one in front. A key changes it, later.
+                    if into.is_empty() {
+                        w.refs.clear();
+                    }
+                    self.to_front(&home, &selector, &id, &owner, &wins).await?;
                 }
+                self.borrow(&[], &id).await?;
                 // Text can be written into a box without the cursor going there. A key or more
                 // text for that box needs the cursor in it, and nowhere else will do.
                 if !into.is_empty() {
@@ -1856,6 +2013,7 @@ impl Engine {
                                 .is_some_and(|l| !l.lines().any(private_search))
                     };
                     let (typed, why) = tokio::task::spawn_blocking(move || {
+                        let _own = crate::tidy::Own::new();
                         let t = system::before_ending(&t, system::kept_ending().as_deref());
                         system::type_text(pid, &t, ready, go)
                     })
@@ -1883,8 +2041,11 @@ impl Engine {
                 #[cfg(target_os = "macos")]
                 if !cfg!(test) {
                     let k = key.to_owned();
-                    if let Some(sent) =
-                        tokio::task::spawn_blocking(move || system::real_key(pid, &k)).await?
+                    if let Some(sent) = tokio::task::spawn_blocking(move || {
+                        let _own = crate::tidy::Own::new();
+                        system::real_key(pid, &k)
+                    })
+                    .await?
                     {
                         ensure!(sent, "This key cannot be sent here. No key sent.");
                         return Ok(input_result(
@@ -1923,7 +2084,7 @@ impl Engine {
                     #[cfg(target_os = "macos")]
                     if r["action"] == "select" && browser(&owner.1) && !cfg!(test) {
                         if !focused(&wins, win) {
-                            self.to_front(&home, &selector, &id, &owner).await?;
+                            self.to_front(&home, &selector, &id, &owner, &wins).await?;
                         }
                         let wanted = string(&r["option"]);
                         done = Box::pin(self.choose(&home, &selector, reference, wanted, &owner))
@@ -2023,18 +2184,13 @@ impl Engine {
                 if w.webkit {
                     let quiet = ["focus", reference, "--timeout-ms=2000"];
                     let front = ["focus", reference, "--headed", "--timeout-ms=2000"];
-                    if self.desktop(&home, &quiet, "").await.is_err()
-                        && self.desktop(&home, &front, "").await.is_err()
-                    {
-                        bail!("The cursor did not go to that text box. Nothing was typed.");
+                    if self.desktop(&home, &quiet, "").await.is_err() {
+                        self.borrow(&wins, &id).await?;
+                        if self.desktop(&home, &front, "").await.is_err() {
+                            bail!("The cursor did not go to that text box. Nothing was typed.");
+                        }
                     }
                     self.check()?;
-                }
-                #[cfg(target_os = "macos")]
-                if w.sheet.get(reference).is_some_and(|c| c.role == "combobox")
-                    && let Some(d) = self.in_sheet(&w, &id, reference, Some(text)).await?
-                {
-                    return Ok(input_result(&d, &id, reference));
                 }
                 let args = ["set-value", reference, "--stdin", ref_timeout];
                 let done = self.desktop(&home, &args, text).await;
@@ -2147,12 +2303,37 @@ impl Engine {
         // A batch is one input turn. Its observations cannot share an inventory
         // with concurrent requests on either side of an action.
         let _guard = self.exclusive().await;
-        if op == "flow" {
-            return self.flow(r).await;
+        crate::tidy::person();
+        let done = match op {
+            "tidy" => self.tidy(r).await,
+            "flow" => self.flow(r).await,
+            "batch" => self.batch(r).await,
+            _ => self.one(r).await,
+        };
+        // An agent that asks for a window in front wants it to stay there.
+        if op == "window" {
+            self.loan.lock().unwrap().take();
         }
-        if op != "batch" {
-            return self.one(r).await;
+        done
+    }
+    /// One request, and after it the front goes back to the person at this computer. An action is
+    /// often a few requests and a look: they share one turn in front.
+    pub async fn turn(self: Arc<Self>, r: &V) -> Result<V> {
+        let now = || *self.last.lock().unwrap() = Instant::now();
+        now();
+        let done = self.run(r).await;
+        now();
+        if self.loan.lock().unwrap().is_some() && !self.returning.swap(true, Ordering::AcqRel) {
+            tokio::spawn(async move {
+                self.wait_for_quiet().await;
+                self.returning.store(false, Ordering::Release);
+                let _guard = self.exclusive().await;
+                self.give_back().await;
+            });
         }
+        done
+    }
+    async fn batch(&self, r: &V) -> Result<V> {
         let start = Instant::now();
         let steps = validate_batch(r)?;
         // Reject known invalidation before dispatching even the first step.
@@ -2637,6 +2818,8 @@ fn private(n: &V) -> bool {
         })
         || private_label
 }
+/// Stands for what was too deep in a window to read.
+const DEEPER: &str = "deeper";
 fn flatten_filtered(
     n: &V,
     depth: u32,
@@ -2646,9 +2829,10 @@ fn flatten_filtered(
     filter: &ReadFilter<'_>,
 ) -> bool {
     let query = filter.query;
-    // A truncated subtree cannot prove absence of private controls.
+    // Numbers has a list of templates that is in itself. What is this deep was not read.
     if depth > 62 {
-        return true;
+        out.push(json!({"depth":depth,"role":DEEPER}));
+        return false;
     }
     let role = clip(&n["role"]);
     if private(n) {

@@ -1,4 +1,4 @@
-// Real apps, driven through the ten plain tools (`mcp local`) on a throwaway computer.
+// Real apps, driven through the plain tools (`mcp local`) on a throwaway computer.
 // Never on a computer somebody uses: it opens apps, types and saves files.
 //   node rust/qa-real-apps.mjs CLIENT --disposable
 // Prints every call with its time and answer, and at the end what worked. Exit code 1 if anything did not.
@@ -42,6 +42,21 @@ function keep() {
   mkdirSync(process.env.RAW, { recursive: true });
   try { writeFileSync(join(process.env.RAW, `${++looks}-${id}.json`), execFileSync(bin, ['--json', 'local', 'snapshot', id], { maxBuffer: 1e8 })); } catch (e) { console.log(`   [raw] ${e.message.slice(0, 200)}`); }
 }
+// ---- the person at this computer ----
+const windows = () => JSON.parse(execFileSync(bin, ['--json', 'local', 'windows'], { encoding: 'utf8' })).windows;
+const front = () => windows().find((w) => w.focused)?.title ?? 'nothing';
+function show(file) { win ? spawn('cmd', ['/c', 'start', '/max', 'notepad', file], { detached: true, stdio: 'ignore' }).unref() : execFileSync('open', ['-a', 'TextEdit', file]); }
+// Works in the window with this title: it is in front, and a key was used just now.
+function works(title) {
+  if (!win) return;
+  // Windows lets nobody but the person take the front, except just after a key.
+  const script = `Add-Type -Name U -Namespace Z -MemberDefinition '[DllImport("user32.dll")] public static extern void keybd_event(byte k, byte s, uint f, IntPtr e); [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h); [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();'
+$h = (Get-Process notepad | ? { $_.MainWindowTitle -match '${title}' } | select -First 1).MainWindowHandle
+[Z.U]::keybd_event(0x12,0,0,0); [Z.U]::SetForegroundWindow($h) | Out-Null; [Z.U]::keybd_event(0x12,0,2,0); Start-Sleep 1; [Z.U]::GetForegroundWindow() -eq $h`;
+  const there = execFileSync('powershell', ['-NoProfile', '-Command', script], { encoding: 'utf8' }).trim();
+  console.log(`   [in front] ${title}: ${there}`);
+  need(there === 'True', 'the test could not put a window in front');
+}
 const results = [];
 async function job(name, run) {
   console.log(`\n================ ${name}`);
@@ -66,6 +81,7 @@ const pages = {
 <p><button type=button onclick="did('cancel')">Cancel</button> <button>Submit</button></form><p id=s></p>`,
   '/todo': `<title>My tasks</title><h1>My tasks</h1><ul>${['Buy stamps', 'Pay rent', 'Call mum'].map((t) => `<li><span>${t}</span> <button onclick="did('delete ${t}');this.parentNode.remove()">Delete</button></li>`).join('')}</ul>`,
   '/table': `<title>Invoices</title><h1>Invoices</h1><table><tr><th>Invoice<th>Sum<th>Do</tr>${rows}</table>`,
+  '/play': `<title>Play</title><h1>Play</h1><button ondblclick="did('double')">Card</button><p><input aria-label="Search" onkeydown="if(event.key==='Enter')did('search '+this.value)">`,
   '/slow': `<title>Report</title><h1>Report</h1><button onclick="setTimeout(()=>{document.querySelector('p').textContent='Report ready: 42 pages'},2500)">Make report</button><p>Nothing yet</p>`,
 };
 const server = createServer((q, r) => {
@@ -138,18 +154,10 @@ await job('a web form behind another window', async () => {
   const note = join(folder, 'in-front.txt');
   writeFileSync(note, 'In front');
   await call('open_website', { url: `${site}/form` });
-  if (win) spawn('cmd', ['/c', 'start', '/max', 'notepad', note], { detached: true, stdio: 'ignore' }).unref(); else execFileSync('open', ['-a', 'TextEdit', note]);
+  show(note);
   await pause(3000);
-  if (win) {
-    // Windows lets nobody but the person take the front, except just after a key.
-    const front = `Add-Type -Name U -Namespace Z -MemberDefinition '[DllImport("user32.dll")] public static extern void keybd_event(byte k, byte s, uint f, IntPtr e); [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h); [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();'
-$h = (Get-Process notepad | ? { $_.MainWindowTitle -match 'in-front' } | select -First 1).MainWindowHandle
-[Z.U]::keybd_event(0x12,0,0,0); [Z.U]::SetForegroundWindow($h) | Out-Null; [Z.U]::keybd_event(0x12,0,2,0); Start-Sleep 1; [Z.U]::GetForegroundWindow() -eq $h`;
-    const covered = execFileSync('powershell', ['-NoProfile', '-Command', front], { encoding: 'utf8' }).trim();
-    console.log(`   [covered] ${covered}`);
-    need(covered === 'True', 'the test could not cover the browser');
-    await pause(3000);
-  }
+  works('in-front');
+  await pause(2000);
   let r = await call('read_window', { window: 'Sign up' });
   need(/Full name/.test(r.text), 'the form is not readable there');
   r = await call('click', { control: 'Send me news' });
@@ -161,6 +169,27 @@ $h = (Get-Process notepad | ? { $_.MainWindowTitle -match 'in-front' } | select 
   need(await has('form '), 'the form was not sent');
   const sent = done.find((d) => d.startsWith('form '));
   for (const part of ['name=Ben Okri', 'country=Peru', 'news=on']) need(sent.includes(part), `missing ${part} in ${sent}`);
+  if (win) { await pause(1500); need(/in-front/.test(front()), `the window of the person did not come back: ${front()}`); }
+});
+
+if (win) await job('the person keeps the front', async () => {
+  works('in-front');
+  let r = await call('open_app', { name: 'Calculator' });
+  need(!r.failed && /behind/.test(r.text), 'it did not open behind');
+  await pause(1500);
+  need(/in-front/.test(front()), `after opening an app: ${front()}`);
+  r = await call('press_key', { key: '7' });
+  need(!r.failed && /\b7\b/.test(r.text), 'the key did not arrive');
+  await pause(1500);
+  need(/in-front/.test(front()), `after a key: ${front()}`);
+});
+
+await job('a double click, and Enter after typing', async () => {
+  let r = await call('open_website', { url: `${site}/play` });
+  r = await call('click', { control: 'Card', button: 'double' });
+  need(await has('double'), 'the double click did not arrive');
+  r = await call('type_text', { control: 'Search', text: 'lakes', enter: true });
+  need(await has('search lakes'), 'Enter was not pressed');
 });
 
 await job('an app that is already open', async () => {
@@ -174,6 +203,8 @@ const editor = win ? 'Notepad' : 'TextEdit', words = 'Milk, eggs and 2 lemons';
 await job(`write and save in ${editor}`, async () => {
   let r = await call('open_app', { name: editor });
   if (!win && /New Document/.test(r.text)) r = await call('click', { control: 'New Document' });
+  // Windows 11 shows the files of the last time again.
+  if (win && !/Untitled/.test(r.text)) r = await call('press_key', { key: 'ctrl+n' });
   r = await call('type_text', { text: words });
   if (r.failed) { const box = r.text.match(/^text box "([^"]+)"/m)?.[1]; r = await call('type_text', { control: box, text: words }); }
   need(/2 lemons/.test(r.text) || /2 lemons/.test((await call('read_window')).text), 'the text is not there');
@@ -217,6 +248,27 @@ await job('settings', async () => {
 await job('files', async () => {
   const r = await call('open_app', { name: win ? 'File Explorer' : 'Finder' });
   need(!r.failed && /Documents|Downloads|Desktop|This PC/.test(r.text), 'the file window is not readable');
+});
+
+await job('leave nothing behind', async () => {
+  const mine = join(folder, 'mine.txt');
+  writeFileSync(mine, 'Of the person');
+  show(mine);
+  await pause(3000);
+  console.log(windows().map((w) => `   [open] ${w.app}: ${w.title}`).join('\n'));
+  let r = await call('clean_up');
+  for (let i = 0; i < 4 && /asks something first/.test(r.text); i++) {
+    const no = r.text.match(/button "((?:Don.?t save|Delete|No)[^"]*)"/i)?.[1];
+    need(no, 'its question cannot be answered');
+    await call('click', { control: no });
+    r = await call('clean_up');
+  }
+  await pause(1500);
+  const left = windows().map((w) => `${w.app}: ${w.title}`);
+  console.log(left.map((w) => `   [left] ${w}`).join('\n'));
+  need(left.some((w) => /mine/.test(w)), 'the window of the person was closed');
+  const own = left.filter((w) => /Sign up|My tasks|Invoices|Report|Play|Calculator|Settings|Explorer|Finder|zoop-list/.test(w) && !/mine/.test(w));
+  need(!own.length, `still open: ${own.join(', ')}`);
 });
 
 p.kill();

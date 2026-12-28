@@ -15,6 +15,7 @@ export const LOCAL_HELP = `Zoop · use the apps on this computer
 
   zoop local windows --group              open windows and their ids (w-1, w-2...)
   zoop local launch "Notes"               open an app, or a page: launch https://example.com
+        --show  first, when the user wants to look at it
   zoop local snapshot w-1                 read a window: one control per line, each with a ref
         --query TEXT  --role button  --interactive  --limit 40    keep it short
         --menu  Mac menu bar      --popover  an open picker      --deep  a long page
@@ -25,7 +26,8 @@ export const LOCAL_HELP = `Zoop · use the apps on this computer
   zoop local control select REF "Option"  dropdowns; also check, uncheck, expand
   zoop local right-click REF | double-click REF | scroll REF down
   zoop local wait-for w-1 "Done" 60       wait until text appears
-  zoop local photo                        picture of the screen
+  zoop local photo                        picture of the screen (deleted by itself after some minutes)
+  zoop local tidy                         last step: close what you opened   (--keep NAME leaves one open)
   zoop local permissions                  what macOS still needs
 
 Take REF from the newest read of that window: a new read replaces the old refs.
@@ -53,7 +55,8 @@ export const CLI_USAGE = `Zoop agent CLI
   --cli gesture hover|right|double <frame> <x> <y> | gesture drag <frame> <x> <y> <toX> <toY>\n  --cli gesture drop <frame> <x> <y> <toX> <toY> <destination-window-id>
   --cli photo [windowId] | clip [seconds] | point <frame> <x> <y> [text]   Share screens required
   --cli shell open | shell <line|read|interrupt|close> <id> [text]
-  --cli launch <installed app name>  open an app, then list windows (or a web page: https://...)
+  --cli launch [--show] <installed app name>  open an app, then list windows (or a web page: https://...)
+  --cli tidy [--keep NAME]           last step: close the windows, tabs and apps this agent opened, nothing else
   --cli window quit <windowId> "<exact app name>"  Mac only, check confirmed before reporting success
   --cli window <action> <windowId>  focus, minimize or restore one window
   --cli surface <name>              open start-menu, taskbar or notification-center
@@ -283,8 +286,12 @@ function parseCommand(args:string[]):CliCommand {
     case 'point':
       need(3);
       return {kind:'engine',request:{op:'visual',action:command,frame:rest[0],x:Number(rest[1]),y:Number(rest[2]),text:rest.length>3?rest.slice(3).join(" "):undefined}};
+    case 'tidy':
+      if(rest.length && (rest[0]!=='--keep' || rest.length<2))throw Error('Use tidy [--keep NAME].');
+      return {kind:'engine',request:{op:'tidy',action:'close',...(rest.length?{keep:rest.slice(1).join(' ')}:{})}};
     case 'launch':
       need(1);
+      if(rest[0]==='--show'){need(2);return {kind:'engine',request:{op:'launch',app:rest.slice(1).join(' '),show:true}};}
       return {kind:'engine',request:{op:'launch',app:rest.join(' ')}};
     case 'window':
       need(2);

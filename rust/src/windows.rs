@@ -704,3 +704,345 @@ fn integrity(pid: u32) -> Option<u32> {
         (count > 0).then(|| *GetSidSubAuthority(label.Label.Sid, u32::from(count) - 1))
     }
 }
+
+/// What it takes to work next to the person at this computer, and to close again what was opened.
+/// The same as on a Mac, see tidy.rs.
+pub mod beside {
+    use super::Apartment;
+    use crate::*;
+    use ::windows::Win32::{
+        Foundation::{CloseHandle, FILETIME, HWND, LPARAM, POINT, WPARAM},
+        System::{
+            Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx},
+            Ole::{SafeArrayAccessData, SafeArrayGetUBound, SafeArrayUnaccessData},
+            SystemInformation::GetTickCount,
+            Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
+        },
+        UI::{
+            Accessibility::*,
+            Input::KeyboardAndMouse::{GetLastInputInfo, IsWindowEnabled, LASTINPUTINFO},
+            Shell::{
+                QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
+                SHQueryUserNotificationState,
+            },
+            WindowsAndMessaging::*,
+        },
+    };
+    use std::time::{Duration, SystemTime};
+
+    fn hwnd(wid: usize) -> HWND {
+        HWND(wid as *mut _)
+    }
+    pub fn idle() -> Duration {
+        let mut last = LASTINPUTINFO {
+            cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
+            ..Default::default()
+        };
+        unsafe {
+            if !GetLastInputInfo(&mut last).as_bool() {
+                return Duration::from_secs(3600);
+            }
+            Duration::from_millis(GetTickCount().wrapping_sub(last.dwTime).into())
+        }
+    }
+    pub fn front_app() -> (u32, String) {
+        let mut pid = 0;
+        unsafe { GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid)) };
+        (pid, String::new())
+    }
+    pub fn pointer() -> (f64, f64) {
+        let mut at = POINT::default();
+        let _ = unsafe { GetCursorPos(&mut at) };
+        (at.x.into(), at.y.into())
+    }
+    pub fn pointer_back(x: f64, y: f64) {
+        let _ = unsafe { SetCursorPos(x as i32, y as i32) };
+    }
+    pub fn app_age(pid: u32) -> Option<Duration> {
+        unsafe {
+            let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+            let mut at = [FILETIME::default(); 4];
+            let [start, end, kernel, user] = &mut at;
+            let done = GetProcessTimes(process, start, end, kernel, user);
+            let _ = CloseHandle(process);
+            done.ok()?;
+            // In 100 ns since 1601.
+            let ticks = u64::from(at[0].dwHighDateTime) << 32 | u64::from(at[0].dwLowDateTime);
+            let since_1970 =
+                Duration::from_micros((ticks / 10).checked_sub(11_644_473_600_000_000)?);
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH + since_1970)
+                .ok()
+        }
+    }
+    /// A Windows app ends with its last window.
+    pub fn app_quit(_: u32) -> bool {
+        false
+    }
+    pub fn app_runs(_: u32) -> bool {
+        false
+    }
+    pub fn window_close(_: u32, wid: usize) -> bool {
+        unsafe { PostMessageW(Some(hwnd(wid)), WM_CLOSE, WPARAM(0), LPARAM(0)) }.is_ok()
+    }
+    /// A film, a game or a talk fills the screen, where nobody touches a key.
+    pub fn full_screen() -> bool {
+        unsafe { SHQueryUserNotificationState() }.is_ok_and(|s| {
+            s == QUNS_BUSY || s == QUNS_RUNNING_D3D_FULL_SCREEN || s == QUNS_PRESENTATION_MODE
+        })
+    }
+    /// A window with a question of its own open takes no input until that is answered.
+    pub fn window_asks(_: u32, wid: usize) -> bool {
+        let w = hwnd(wid);
+        unsafe { IsWindow(Some(w)).as_bool() && !IsWindowEnabled(w).as_bool() }
+    }
+    /// A menu is open in the app in front. It would close with a change of the front.
+    pub fn passing(_: u32) -> bool {
+        let mut gui = GUITHREADINFO {
+            cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+            ..Default::default()
+        };
+        unsafe {
+            let front = GetForegroundWindow();
+            let thread = GetWindowThreadProcessId(front, None);
+            GetGUIThreadInfo(thread, &mut gui).is_ok()
+                && gui.flags.0 & (GUI_INMENUMODE.0 | GUI_POPUPMENUMODE.0 | GUI_SYSTEMMENUMODE.0)
+                    != 0
+        }
+    }
+
+    type Id = Vec<i32>;
+    struct Tab {
+        id: Id,
+        on: bool,
+        element: IUIAutomationElement,
+    }
+    fn id_of(e: &IUIAutomationElement) -> Option<Id> {
+        unsafe {
+            let raw = e.GetRuntimeId().ok()?;
+            let n = SafeArrayGetUBound(raw, 1).ok()? + 1;
+            let mut data = std::ptr::null_mut();
+            SafeArrayAccessData(raw, &mut data).ok()?;
+            let id = std::slice::from_raw_parts(data.cast::<i32>(), n.max(0) as usize).to_vec();
+            let _ = SafeArrayUnaccessData(raw);
+            let _ = ::windows::Win32::System::Ole::SafeArrayDestroy(raw);
+            Some(id)
+        }
+    }
+    fn with<T>(f: impl FnOnce(&IUIAutomation) -> Option<T>) -> Option<T> {
+        unsafe {
+            CoInitializeEx(None, COINIT_MULTITHREADED).ok().ok()?;
+            let _com = Apartment;
+            let ui: IUIAutomation =
+                CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
+            f(&ui)
+        }
+    }
+    /// Goes through a browser window without its page: sites have tabs of their own.
+    fn walk(
+        walker: &IUIAutomationTreeWalker,
+        e: &IUIAutomationElement,
+        depth: usize,
+        left: &mut usize,
+        see: &mut dyn FnMut(&IUIAutomationElement, UIA_CONTROLTYPE_ID) -> bool,
+    ) {
+        let mut next = unsafe { walker.GetFirstChildElement(e) };
+        while let Ok(kid) = next {
+            if *left == 0 || depth > 20 {
+                return;
+            }
+            *left -= 1;
+            let kind = unsafe { kid.CurrentControlType() }.unwrap_or_default();
+            if see(&kid, kind) {
+                walk(walker, &kid, depth + 1, left, see);
+            }
+            next = unsafe { walker.GetNextSiblingElement(&kid) };
+        }
+    }
+    fn tabs(ui: &IUIAutomation, wid: usize) -> Vec<Tab> {
+        let mut found = vec![];
+        unsafe {
+            let (Ok(root), Ok(walker)) = (ui.ElementFromHandle(hwnd(wid)), ui.ControlViewWalker())
+            else {
+                return found;
+            };
+            walk(&walker, &root, 0, &mut 800, &mut |e, kind| {
+                if kind == UIA_TabItemControlTypeId {
+                    let on = e
+                        .GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(
+                            UIA_SelectionItemPatternId,
+                        )
+                        .and_then(|p| p.CurrentIsSelected())
+                        .is_ok_and(|b| b.as_bool());
+                    if let Some(id) = id_of(e) {
+                        found.push(Tab {
+                            id,
+                            on,
+                            element: e.clone(),
+                        });
+                    }
+                    return false;
+                }
+                kind != UIA_DocumentControlTypeId
+            });
+        }
+        found
+    }
+    fn windows_of(pid: u32) -> Vec<usize> {
+        unsafe extern "system" fn each(w: HWND, all: LPARAM) -> ::windows::core::BOOL {
+            let all = unsafe { &mut *(all.0 as *mut (u32, Vec<usize>)) };
+            let mut pid = 0;
+            unsafe { GetWindowThreadProcessId(w, Some(&mut pid)) };
+            if pid == all.0 && unsafe { IsWindowVisible(w) }.as_bool() {
+                all.1.push(w.0 as usize);
+            }
+            true.into()
+        }
+        let mut all = (pid, vec![]);
+        let _ = unsafe { EnumWindows(Some(each), LPARAM(&raw mut all as isize)) };
+        all.1
+    }
+    /// The windows and tabs of a browser before a page is opened, and the tabs opened since.
+    type Open = (Vec<usize>, Vec<Id>);
+    static BEFORE: Mutex<Option<HashMap<u32, Open>>> = Mutex::new(None);
+    static OURS: Mutex<(i64, Vec<(i64, Id)>)> = Mutex::new((0, Vec::new()));
+    pub fn tabs_remember(pid: u32) {
+        let wins = windows_of(pid);
+        let all = with(|ui| {
+            let ids = wins.iter().flat_map(|w| tabs(ui, *w)).map(|t| t.id);
+            Some(ids.collect())
+        });
+        BEFORE
+            .lock()
+            .unwrap()
+            .get_or_insert_default()
+            .insert(pid, (wins, all.unwrap_or_default()));
+    }
+    pub fn tab_opened(pid: u32) -> Option<(usize, i64)> {
+        let (wins, old) = BEFORE.lock().unwrap().as_ref()?.get(&pid)?.clone();
+        let mut new = with(|ui| {
+            let mut new = vec![];
+            for w in wins {
+                let fresh = tabs(ui, w)
+                    .into_iter()
+                    .filter(|t| t.on && !old.contains(&t.id));
+                new.extend(fresh.map(|t| (w, t.id)));
+            }
+            Some(new)
+        })?;
+        let (Some((wid, id)), None) = (new.pop(), new.pop()) else {
+            return None;
+        };
+        let mut ours = OURS.lock().unwrap();
+        ours.0 += 1;
+        let n = ours.0;
+        ours.1.push((n, id));
+        Some((wid, n))
+    }
+    pub fn tab_shown(_: u32, wid: usize) -> Option<i64> {
+        let id = with(|ui| tabs(ui, wid).into_iter().find(|t| t.on).map(|t| t.id))?;
+        let mut ours = OURS.lock().unwrap();
+        ours.0 += 1;
+        let n = ours.0;
+        ours.1.push((n, id));
+        Some(n)
+    }
+    /// The name of its window says it well enough here.
+    pub fn tab_title(_: i64) -> Option<String> {
+        None
+    }
+    pub fn tab_forget(n: i64) {
+        OURS.lock().unwrap().1.retain(|(k, _)| *k != n);
+    }
+    fn ours(n: i64) -> Option<Id> {
+        let all = OURS.lock().unwrap();
+        all.1
+            .iter()
+            .find(|(k, _)| *k == n)
+            .map(|(_, id)| id.clone())
+    }
+    pub fn tab_there(_: u32, wid: usize, n: i64) -> bool {
+        let Some(id) = ours(n) else { return false };
+        with(|ui| Some(tabs(ui, wid).iter().any(|t| t.id == id))).unwrap_or(false)
+    }
+    /// 1 closed, 0 it is gone already, -1 it is shown now, and only a key can close it, -2 no.
+    pub fn tab_close(_: u32, wid: usize, n: i64) -> i32 {
+        let Some(id) = ours(n) else { return 0 };
+        with(|ui| {
+            for _ in 0..2 {
+                let all = tabs(ui, wid);
+                let Some(tab) = all.into_iter().find(|t| t.id == id) else {
+                    return Some(0);
+                };
+                if tab.on {
+                    return Some(-1);
+                }
+                unsafe {
+                    tab.element
+                        .GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(
+                            UIA_SelectionItemPatternId,
+                        )
+                        .and_then(|p| p.Select())
+                        .ok()?;
+                }
+                std::thread::sleep(Duration::from_millis(300));
+            }
+            Some(-2)
+        })
+        .unwrap_or(-2)
+    }
+    pub fn tab_count(_: u32, wid: usize) -> i32 {
+        with(|ui| Some(tabs(ui, wid).len() as i32)).unwrap_or(0)
+    }
+    /// All the text of the page in a window, as it reads from top to bottom.
+    pub fn page_text(_: u32, wid: usize) -> Option<String> {
+        with(|ui| unsafe {
+            let root = ui.ElementFromHandle(hwnd(wid)).ok()?;
+            let mut text = None;
+            walk(
+                &ui.ControlViewWalker().ok()?,
+                &root,
+                0,
+                &mut 800,
+                &mut |e, kind| {
+                    let page = kind == UIA_DocumentControlTypeId;
+                    if text.is_none() && page {
+                        text = e
+                            .GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
+                            .and_then(|p| p.DocumentRange())
+                            .and_then(|r| r.GetText(2_000_000))
+                            .ok()
+                            .map(|t| t.to_string());
+                    }
+                    text.is_none() && !page
+                },
+            );
+            text
+        })
+    }
+    /// The address of the page that is shown. Whether it is loaded, no browser tells here.
+    pub fn page(_: u32, wid: usize) -> Option<(String, bool)> {
+        with(|ui| unsafe {
+            let root = ui.ElementFromHandle(hwnd(wid)).ok()?;
+            let mut at = None;
+            walk(
+                &ui.ControlViewWalker().ok()?,
+                &root,
+                0,
+                &mut 800,
+                &mut |e, kind| {
+                    if at.is_none() && kind == UIA_DocumentControlTypeId {
+                        at = e
+                            .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+                            .and_then(|v| v.CurrentValue())
+                            .ok()
+                            .map(|v| v.to_string());
+                    }
+                    at.is_none() && kind != UIA_DocumentControlTypeId
+                },
+            );
+            at
+        })
+        .map(|at| (at, true))
+    }
+}

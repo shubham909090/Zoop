@@ -29,6 +29,7 @@ mod rows;
 mod setup;
 mod shell;
 mod system;
+mod tidy;
 mod update;
 mod updater;
 mod upgrade;
@@ -262,7 +263,7 @@ impl Session {
             "shell" => "terminalSession",
             "files" => "files",
             "click" | "control" | "setValue" | "press" | "rightClick" | "scroll" | "window"
-            | "launch" | "surface" | "flow" | "batch" | "web" => "interact",
+            | "launch" | "tidy" | "surface" | "flow" | "batch" | "web" => "interact",
             _ => bail!("Unsupported or unapproved tool"),
         };
         if key == "files" && self.grants[key] != true {
@@ -823,6 +824,7 @@ fn activity_label(r: &V) -> &'static str {
         "control" => "Using native control",
         "click" | "rightClick" => "Clicking",
         "launch" => "Opening app",
+        "tidy" => "Closing what it opened",
         "scroll" => "Scrolling",
         _ => "Using apps",
     }
@@ -983,7 +985,7 @@ async fn step(app: &App, ch: &str, a: &V) -> Result<V> {
             })
             .await?
         } else {
-            engine.run(r).await
+            engine.turn(r).await
         }
     };
     let mut c = state.lock().unwrap();
@@ -2305,6 +2307,7 @@ mod tests {
         let other = dir.join("unrelated.part");
         fs::write(&other, b"untouched")?;
         history::recover_transfers()?;
+        recording::forget_pictures(&recording::pictures(), Duration::ZERO);
         assert!(!orphan.exists() && other.exists());
         let base = format!("Pairkite-{}", uuid::Uuid::new_v4());
         fs::write(h.media()?.join(format!("{base}.mp4")), b"fixture")?;

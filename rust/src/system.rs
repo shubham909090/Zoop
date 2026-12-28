@@ -442,6 +442,46 @@ pub fn real_key(pid: u32, key: &str) -> Option<bool> {
     }
 }
 
+/// The browsers Zoop asked to describe their pages, and when it read them last.
+#[cfg(target_os = "macos")]
+static ASKED: Mutex<Vec<(u32, std::time::Instant)>> = Mutex::new(vec![]);
+#[cfg(target_os = "macos")]
+unsafe extern "C" {
+    fn zoop_ax_ask(pid: u32, on: i32) -> i32;
+}
+/// Before a page is read. Only the first time takes a moment.
+pub fn ax_ask(pid: u32) {
+    #[cfg(target_os = "macos")]
+    {
+        let first = unsafe { zoop_ax_ask(pid, 1) } == 1;
+        let mut all = ASKED.lock().unwrap();
+        if let Some(a) = all.iter_mut().find(|a| a.0 == pid) {
+            a.1 = std::time::Instant::now();
+        } else if first {
+            all.push((pid, std::time::Instant::now()));
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = pid;
+}
+/// Browsers nobody read for so long need not describe their pages any more.
+pub fn ax_rest(after: Duration) {
+    #[cfg(target_os = "macos")]
+    {
+        let mut all = ASKED.lock().unwrap();
+        let old: Vec<_> = all.extract_if(.., |a| a.1.elapsed() >= after).collect();
+        if !old.is_empty() {
+            std::thread::spawn(move || {
+                for (pid, _) in old {
+                    unsafe { zoop_ax_ask(pid, 0) };
+                }
+            });
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = after;
+}
+
 /// Brings a background Chromium window's accessibility tree up to date before a read.
 pub fn ax_wake(pid: u32, wid: usize) {
     #[cfg(target_os = "macos")]

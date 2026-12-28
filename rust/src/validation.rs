@@ -173,7 +173,9 @@ pub fn valid_control(v: &V) -> bool {
                 && s.encode_utf16().count() <= 256
                 && !regex::Regex::new(r"[\p{Cc}\p{Cf}]").unwrap().is_match(s)
         }),
-        "toggle" | "check" | "uncheck" | "expand" | "collapse" => v.get("option").is_none(),
+        "toggle" | "check" | "uncheck" | "expand" | "collapse" | "focus" => {
+            v.get("option").is_none()
+        }
         _ => false,
     }
 }

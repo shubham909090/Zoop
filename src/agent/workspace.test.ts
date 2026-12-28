@@ -395,6 +395,22 @@ test('CLI and MCP launch reach the host, preserving name validation and refusing
   assert.deepEqual(sent, [{op:'launch',app:'Gaurav POS Hub'}, {op:'launch',app:'Calculator'}]);
 });
 
+test('tidy closes only for the agent that asks, leaves what others use, and frees its own windows', async () => {
+  const { send, sent } = fakeHost();
+  const ws = new AgentWorkspace();
+  const as = (agent: string, request: Record<string, unknown>) => ws.run({ kind: 'engine', request: { agent, ...request } } as never, send);
+  await as('ann', { op: 'launch', app: 'Notes' });
+  await as('ann', { op: 'window', windowId: 'w-1', action: 'focus' });
+  await as('bob', { op: 'window', windowId: 'w-2', action: 'minimize' });
+  await as('ann', { op: 'tidy', action: 'close', keep: 'Trip', for: 'bob' });
+  const [open, , , tidy] = sent as Record<string, unknown>[];
+  assert.equal(open.for, 'ann');
+  assert.equal(tidy.for, 'ann');
+  assert.equal(tidy.keep, 'Trip');
+  assert.ok((tidy.skip as string[]).includes('w-2') && !(tidy.skip as string[]).includes('w-1'));
+  await as('bob', { op: 'window', windowId: 'w-1', action: 'minimize' });
+});
+
 test('multi-window reads overlap up to three at a time, preserving input order', async () => {
   const ids = ['w1', 'w2', 'w3', 'w4', 'w5'];
   const complete = new Map<string, () => void>();

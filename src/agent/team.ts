@@ -43,6 +43,16 @@ export class Team {
         (keys.includes('screen') && WINDOW.test(key))) return this.info(key,l);
     }
   }
+  /** What other agents hold right now. */
+  others(agent:string){
+    this.expire();
+    return [...this.leases].filter(([,l])=>l.agent!==agent).map(([k])=>k);
+  }
+  /** Lets go of everything this agent does not use this very moment. */
+  free(agent:string){
+    for(const [k,l] of this.leases)if(l.agent===agent&&!l.active)this.leases.delete(k);
+    this.notify();
+  }
   checkFocus(agent:string){
     this.expire();
     const l=this.leases.get('screen');

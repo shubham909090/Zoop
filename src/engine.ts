@@ -853,6 +853,8 @@ export function createEngine(options: EngineOptions): Engine {
           if (error) refuse("LAUNCH_FAILED", error);
           return {ok:true, app:req.app, next:"Launch requested. List windows to verify startup before interacting."};
         });
+      case "tidy":
+        refuse("UNAVAILABLE", "Close the windows you opened one by one here.");
       case "surface":
         return schedule("", true, async () => {
           if (!isWindows && req.surface !== "notification-center") refuse("UNAVAILABLE", "This surface is available on Windows.");

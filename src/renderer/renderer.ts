@@ -1725,7 +1725,7 @@ async function init(): Promise<void> {
     $('yield-note').hidden=true;
     selectedProject=undefined;
     $('share-destination').textContent='nativeFrame' in api.visual
-      ? 'All displays · Photos in Downloads/Zoop, clips in History'
+      ? 'All displays · Clips in History'
       : 'All displays · Photos and clips go to Downloads/Zoop';
     $('video-note').textContent='This share · Videos of all displays in your History';
     writeGrants('a',grants);
