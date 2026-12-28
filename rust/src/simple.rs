@@ -773,6 +773,10 @@ fn explain(e: &anyhow::Error) -> String {
 }
 /// A window of another app belongs to the step when it shows what was clicked: the file "Plan.pdf".
 fn names_it(done: &str, title: &str) -> bool {
+    // What was typed or chosen names nothing.
+    if !done.starts_with("Clicked") && !done.starts_with("Double-clicked") {
+        return false;
+    }
     let Some(name) = done.split('"').nth(1) else {
         return false;
     };
@@ -786,6 +790,7 @@ fn a_file_and_its_window() {
     assert!(names_it(done, "plan 2027"));
     assert!(!names_it(done, "Teams call"));
     assert!(!names_it("Pressed return.", "Teams call"));
+    assert!(!names_it("Typed into \"Search\".", "Search results"));
     assert!(!names_it("Clicked \"OK\".", "Book list"));
 }
 fn stale(e: &anyhow::Error) -> bool {

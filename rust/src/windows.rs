@@ -1094,6 +1094,26 @@ pub mod beside {
         ours.1.push((n, id));
         Some(n)
     }
+    fn number(id: &Id) -> i64 {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut h = DefaultHasher::new();
+        id.hash(&mut h);
+        h.finish() as i64
+    }
+    /// The one with this number among the tabs of the window.
+    pub fn tab_by(_: u32, wid: usize, tab: i64) -> Option<i64> {
+        let id = with(|ui| {
+            tabs(ui, wid)
+                .into_iter()
+                .map(|t| t.id)
+                .find(|id| number(id) == tab)
+        })?;
+        let mut ours = OURS.lock().unwrap();
+        ours.0 += 1;
+        let n = ours.0;
+        ours.1.push((n, id));
+        Some(n)
+    }
     /// The name of its window says it well enough here.
     pub fn tab_title(_: i64) -> Option<String> {
         None
@@ -1171,13 +1191,7 @@ pub mod beside {
     }
     /// The tabs of a window, each by a number that stays the same as long as it is open.
     pub fn tab_ids(_: u32, wid: usize) -> Vec<i64> {
-        use std::hash::{DefaultHasher, Hash, Hasher};
-        let number = |t: Tab| {
-            let mut h = DefaultHasher::new();
-            t.id.hash(&mut h);
-            h.finish() as i64
-        };
-        with(|ui| Some(tabs(ui, wid).into_iter().map(number).collect())).unwrap_or_default()
+        with(|ui| Some(tabs(ui, wid).iter().map(|t| number(&t.id)).collect())).unwrap_or_default()
     }
     /// All the text of the page in a window, as it reads from top to bottom.
     pub fn page_text(_: u32, wid: usize) -> Option<String> {

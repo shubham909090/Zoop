@@ -767,6 +767,18 @@ int zoop_tab_title(long number, char *buffer, size_t capacity) {
         return title.length > 0;
     }
 }
+// The tab with this number among them, to close it by. -1 when it is gone.
+long zoop_tab_by(unsigned int pid, unsigned int wid, long hash) {
+    @autoreleasepool {
+        if (!AXIsProcessTrusted()) return -1;
+        AXUIElementRef app = AXUIElementCreateApplication((pid_t)pid);
+        AXUIElementSetMessagingTimeout(app, 1);
+        id w = zoop_window(app, wid);
+        CFRelease(app);
+        for (id tab in zoop_tabs_of(w)) if ((long)CFHash((__bridge CFTypeRef)tab) == hash) return zoop_tab_keep(tab);
+        return -1;
+    }
+}
 int zoop_tab_ids(unsigned int pid, unsigned int wid, long *all, size_t most) {
     @autoreleasepool {
         if (!AXIsProcessTrusted()) return 0;

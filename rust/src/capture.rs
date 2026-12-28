@@ -370,6 +370,9 @@ pub async fn host(app: &App, r: &V, epoch: u64, engine: &engine::Engine) -> Resu
         );
     }
     engine.check_photo(r)?;
+    if matches!(action, "point" | "gesture") {
+        engine.pause().await?;
+    }
     let windows = if matches!(action, "point" | "gesture" | "photo") {
         engine.live_windows().await?
     } else {
@@ -531,8 +534,14 @@ pub async fn host(app: &App, r: &V, epoch: u64, engine: &engine::Engine) -> Resu
         } else if !text.is_empty() {
             cmd.arg("1");
         }
-        // The pointer is the person's. It goes where the click is, and back.
-        engine.pause().await?;
+        // The pointer is the person's. It goes where the click is, and back. The picture was
+        // compared after the wait above. When they did something since, it may be another place.
+        ensure!(
+            !engine.pause().await?,
+            "The user was typing or clicking just now, so nothing was clicked. Take a new picture first."
+        );
+        let id = string(&win["windowId"]);
+        engine.tabs_before(id).await?;
         let at = crate::tidy::native::pointer();
         let own = crate::tidy::Own::new();
         let result = engine.process(cmd, text, true).await;

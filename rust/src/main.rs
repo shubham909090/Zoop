@@ -409,6 +409,7 @@ impl Core {
         self.epoch += 1;
         self.pending.clear();
         self.engine.revoke();
+        tidy::forget_remote();
         let mut next = engine::Engine::new(self.binary.clone());
         next.project = self.s.project.clone();
         self.s.test_site = None;
@@ -1036,6 +1037,7 @@ async fn step(app: &App, ch: &str, a: &V) -> Result<V> {
         wait(app, p, 900).await
     } else {
         if op == "visual" {
+            let _step = (r["action"] == "gesture").then(|| engine.step());
             capture::host(app, r, epoch, &engine).await
         } else if op == "web" {
             engine.browser(r).await

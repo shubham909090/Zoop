@@ -283,14 +283,19 @@ struct Arrivals {
     /// Steps on their way, and when the last one ended.
     steps: usize,
     ended: Option<Instant>,
+    /// A step only waited until the user paused.
+    waited: bool,
 }
 impl Arrivals {
     fn look<'a>(&mut self, now: impl Iterator<Item = &'a str>) {
         let now: HashSet<String> = now.map(str::to_owned).collect();
-        let step = self.steps > 0
-            || self
-                .ended
-                .is_some_and(|t| t.elapsed() < Duration::from_secs(3));
+        // Some apps take their time. Then it was the step only when the user did nothing since.
+        let late = |t: Instant| {
+            t.elapsed() < Duration::from_secs(1)
+                || t.elapsed() < Duration::from_secs(3)
+                    && crate::tidy::person().is_none_or(|p| p > t.elapsed())
+        };
+        let step = !self.waited && (self.steps > 0 || self.ended.is_some_and(late));
         // At the first look nobody knows.
         if !step && !self.known.is_empty() {
             let new = now.difference(&self.known).cloned();
@@ -301,7 +306,7 @@ impl Arrivals {
     }
 }
 /// A step of an agent, as long as this lives.
-struct Step<'a>(&'a Engine);
+pub struct Step<'a>(&'a Engine);
 impl<'a> Step<'a> {
     fn new(engine: &'a Engine) -> Self {
         engine.arrivals.lock().unwrap().steps += 1;
@@ -741,7 +746,7 @@ impl Engine {
         owner: &(u64, String),
         wins: &[V],
     ) -> Result<()> {
-        self.borrow(wins, id).await?;
+        Box::pin(self.borrow(wins, id)).await?;
         self.check()?;
         self.desktop(home, &["focus-window", selector, "--headed"], "")
             .await?;
@@ -1029,6 +1034,16 @@ impl Engine {
     pub async fn one(&self, r: &V) -> Result<V> {
         Box::pin(self.one_inner(r)).await
     }
+    pub fn step(&self) -> Step<'_> {
+        Step::new(self)
+    }
+    /// The windows after a step had to wait. The new ones are not from it.
+    pub async fn after_wait(&self) -> Result<Vec<V>> {
+        self.arrivals.lock().unwrap().waited = true;
+        let wins = self.live_windows().await;
+        self.arrivals.lock().unwrap().waited = false;
+        wins
+    }
     /// It came up while no agent did anything.
     pub fn by_itself(&self, id: &str) -> bool {
         self.arrivals.lock().unwrap().theirs.contains(id)
@@ -1224,7 +1239,7 @@ impl Engine {
             );
         }
         if op == "launch" {
-            let _step = Step::new(self);
+            let _step = self.step();
             return Box::pin(self.launch(r)).await;
         }
         let _permit = self.pool.acquire().await?;
@@ -1405,9 +1420,9 @@ impl Engine {
         {
             bail!(why)
         }
-        let _step = (op != "snapshot").then(|| Step::new(self));
+        let _step = (op != "snapshot").then(|| self.step());
         if matches!(op, "click" | "rightClick" | "press" | "control") {
-            self.tabs_before(&id).await?;
+            Box::pin(self.tabs_before(&id)).await?;
         }
         w.owner = Some(owner.clone());
         let selector = if let Some(p) = &panel {
@@ -1865,7 +1880,7 @@ impl Engine {
             {
                 return Err(error);
             }
-            self.borrow(&now, &id).await?;
+            Box::pin(self.borrow(&now, &id)).await?;
             args.push("--headed");
             let done = self.desktop(&home, &args, "").await;
             // Finder's icons cover themselves after that.
@@ -2006,7 +2021,7 @@ impl Engine {
                     }
                     Box::pin(self.to_front(&home, &selector, &id, &owner, &wins)).await?;
                 }
-                self.borrow(&[], &id).await?;
+                Box::pin(self.borrow(&[], &id)).await?;
                 // Text can be written into a box without the cursor going there. A key or more
                 // text for that box needs the cursor in it, and nowhere else will do.
                 if !into.is_empty() {
@@ -2278,7 +2293,7 @@ impl Engine {
                     let quiet = ["focus", reference, "--timeout-ms=2000"];
                     let front = ["focus", reference, "--headed", "--timeout-ms=2000"];
                     if self.desktop(&home, &quiet, "").await.is_err() {
-                        self.borrow(&wins, &id).await?;
+                        Box::pin(self.borrow(&wins, &id)).await?;
                         if self.desktop(&home, &front, "").await.is_err() {
                             bail!("The cursor did not go to that text box. Nothing was typed.");
                         }
@@ -3573,6 +3588,10 @@ fn windows_that_came_up_by_themselves() {
     assert!(a.theirs.contains("w-2"));
     a.steps = 1;
     a.look(["w-1", "w-2", "w-3"].into_iter());
+    a.waited = true;
+    a.look(["w-1", "w-2", "w-3", "w-5"].into_iter());
+    assert!(a.theirs.contains("w-5"));
+    a.waited = false;
     a.steps = 0;
     a.ended = Some(Instant::now());
     a.look(["w-2", "w-3", "w-4"].into_iter());

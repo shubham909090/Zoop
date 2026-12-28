@@ -102,8 +102,6 @@ struct Tabs {
     own: Vec<i64>,
     /// A step of an agent since that look.
     step: bool,
-    /// The tab a browser window came with.
-    first: Option<i64>,
 }
 static TABS: LazyLock<Mutex<HashMap<String, Tabs>>> = LazyLock::new(Default::default);
 impl Tabs {
@@ -115,7 +113,6 @@ impl Tabs {
             at: Instant::now(),
             own: vec![],
             step: true,
-            first: None,
         }
     }
     /// True when one of them is the user's.
@@ -131,8 +128,19 @@ impl Tabs {
         self.seen.iter().any(|t| !self.own.contains(t))
     }
 }
+/// What agents on another computer opened here is nobody's any more when they are gone.
+pub fn forget_remote() {
+    let here = |who: &String| !who.starts_with("remote ");
+    JOURNAL.lock().unwrap().retain(|who, _| here(who));
+    UNSURE.lock().unwrap().retain(|who, _| here(who));
+}
 fn journal(who: &str, app: &str, pid: u32, what: What) {
-    if let What::Window(id) = &what {
+    let ids = match &what {
+        What::Window(id) => std::slice::from_ref(id),
+        What::App(first) => first.as_slice(),
+        What::Tab(..) => &[],
+    };
+    for id in ids {
         let mut tabs = TABS.lock().unwrap();
         tabs.entry(id.clone())
             .or_insert_with(|| Tabs::new(pid, app));
@@ -253,8 +261,8 @@ impl Engine {
             return Ok(());
         }
         // They can have gone to another window meanwhile.
-        let now = if self.pause().await? && !wins.is_empty() {
-            Some(self.live_windows().await?)
+        let now = if self.pause().await? {
+            Some(Box::pin(self.after_pause(id)).await?)
         } else {
             None
         };
@@ -280,6 +288,14 @@ impl Engine {
             }
         }
         Ok(())
+    }
+    /// A step waited until the user paused. What came up meanwhile is theirs. The windows now.
+    pub async fn after_pause(&self, id: &str) -> Result<Vec<V>> {
+        if let Some(t) = TABS.lock().unwrap().get_mut(id) {
+            t.step = false;
+        }
+        self.look_at_tabs(id, true).await?;
+        self.after_wait().await
     }
     /// Windows puts what is opened in front, whatever the person is doing, and some Mac apps come
     /// to the front by themselves. They get it back.
@@ -376,15 +392,8 @@ impl Engine {
             return Ok(false);
         };
         let (pid, wid) = (t.pid, number(id));
-        let first = t.browser && t.seen.is_empty();
-        let (now, tab) = blocking(move || {
-            let now = native::tab_ids(pid, wid);
-            let tab = (first && now.len() == 1).then(|| native::tab_shown(pid, wid));
-            (now, tab.flatten())
-        })
-        .await?;
+        let now = blocking(move || native::tab_ids(pid, wid)).await?;
         if let Some(t) = TABS.lock().unwrap().get_mut(id) {
-            t.first = t.first.or(tab);
             return Ok(t.look(now, step));
         }
         Ok(false)
@@ -560,15 +569,18 @@ impl Engine {
                         wins = self.live_windows().await?;
                         gone
                     } else if self.look_at_tabs(id, false).await? {
-                        // The user opened more in it. Only the page of the agent goes.
-                        let first = TABS.lock().unwrap().get(id).and_then(|t| t.first);
-                        if let Some(n) = first
-                            && self.close_tab(pid, id, n).await
-                        {
-                            closed.push(label);
-                        } else {
-                            open.push(format!("{label}, as the user has more open in it"));
+                        // The user opened more in it. Only the pages of the agent go.
+                        let tabs = TABS.lock().unwrap().get(id).cloned();
+                        let own = tabs.filter(|t| t.browser).map(|t| t.own);
+                        for tab in own.into_iter().flatten() {
+                            let n = blocking(move || native::tab_by(pid, wid, tab)).await?;
+                            if let Some(n) = n
+                                && self.close_tab(pid, id, n).await
+                            {
+                                closed.push(format!("a tab in {}", o.app));
+                            }
                         }
+                        open.push(format!("{label}, as the user has more open in it"));
                         stays.insert(pid);
                         continue;
                     } else {
@@ -617,6 +629,15 @@ impl Engine {
                         } else {
                             rest.push(o);
                         }
+                        continue;
+                    }
+                    // A browser can bring back its last windows, and the user went on in them.
+                    let mut theirs = false;
+                    for w in &has {
+                        theirs |= self.look_at_tabs(string(&w["windowId"]), false).await?;
+                    }
+                    if theirs {
+                        open.push(format!("{label}, as the user has more open in it"));
                         continue;
                     }
                     if blocking(move || native::app_quit(pid)).await? {
@@ -857,6 +878,7 @@ pub mod native {
         fn zoop_tab_forget(n: std::ffi::c_long);
         fn zoop_tab_there(pid: u32, wid: u32, n: std::ffi::c_long) -> i32;
         fn zoop_tab_close(pid: u32, wid: u32, n: std::ffi::c_long) -> i32;
+        fn zoop_tab_by(pid: u32, wid: u32, id: std::ffi::c_long) -> std::ffi::c_long;
         fn zoop_tab_ids(pid: u32, wid: u32, all: *mut i64, n: usize) -> i32;
         fn zoop_page(pid: u32, wid: u32, buf: *mut c_char, n: usize) -> i32;
         fn zoop_page_text(pid: u32, wid: u32) -> *mut c_char;
@@ -918,6 +940,11 @@ pub mod native {
     }
     pub fn tab_shown(pid: u32, wid: usize) -> Option<i64> {
         let n = unsafe { zoop_tab_shown(pid, wid as u32) };
+        (n > 0).then_some(n)
+    }
+    /// The one with this number among the tabs of the window.
+    pub fn tab_by(pid: u32, wid: usize, id: i64) -> Option<i64> {
+        let n = unsafe { zoop_tab_by(pid, wid as u32, id) };
         (n > 0).then_some(n)
     }
     pub fn tab_title(n: i64) -> Option<String> {
