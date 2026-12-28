@@ -79,7 +79,7 @@ const pages = {
   '/form': `<title>Sign up</title><h1>New customer</h1><form onsubmit="event.preventDefault();did('form '+[...new FormData(this)].map(x=>x.join('=')).join('&'));document.querySelector('#s').textContent='Saved, thank you'">
 <p><label>Full name <input name=name></label><p><label>Email <input name=email type=email></label>
 <p><label>Country <select name=country><option>Austria<option>India<option>Peru</select></label>
-<p><label><input type=checkbox name=news> Send me news</label><p><label>Notes <textarea name=notes></textarea></label>
+<p><label><input type=checkbox name=news> Send me news</label> <label><input type=radio name=plan value=large> Large plan</label><p><label>Notes <textarea name=notes></textarea></label>
 <p><button type=button onclick="did('cancel')">Cancel</button> <button>Submit</button></form><p id=s></p>`,
   '/todo': `<title>My tasks</title><h1>My tasks</h1><ul>${['Buy stamps', 'Pay rent', 'Call mum'].map((t) => `<li><span>${t}</span> <button onclick="did('delete ${t}');this.parentNode.remove()">Delete</button></li>`).join('')}</ul>`,
   '/table': `<title>Invoices</title><h1>Invoices</h1><table><tr><th>Invoice<th>Sum<th>Do</tr>${rows}</table>`,
@@ -165,13 +165,15 @@ await job('a web form behind another window', async () => {
   need(/Full name/.test(r.text), 'the form is not readable there');
   r = await call('click', { control: 'Send me news' });
   need(!r.failed, 'the box was not checked');
+  r = await call('click', { control: 'Large plan' });
+  need(!r.failed, 'the plan was not chosen');
   await call('type_text', { control: 'Full name', text: 'Ben Okri' });
   r = await call('select_option', { control: 'Country', option: 'peru' });
   need(!r.failed, 'the country was not chosen');
   await call('click', { control: 'Submit' });
   need(await has('form '), 'the form was not sent');
   const sent = done.find((d) => d.startsWith('form '));
-  for (const part of ['name=Ben Okri', 'country=Peru', 'news=on']) need(sent.includes(part), `missing ${part} in ${sent}`);
+  for (const part of ['name=Ben Okri', 'country=Peru', 'news=on', 'plan=large']) need(sent.includes(part), `missing ${part} in ${sent}`);
   if (win) { await pause(1500); need(/in-front/.test(front()), `the window of the person did not come back: ${front()}`); }
 });
 
@@ -286,6 +288,21 @@ await job('leave nothing behind', async () => {
   need(!win || left.some((w) => /Stranger/.test(w)), 'a window nobody opened here was closed');
   const own = left.filter((w) => /Sign up|My tasks|Invoices|Report|Play|Calculator|Settings|Explorer|Finder|zoop-list/.test(w) && !/mine|Of the person/.test(w));
   need(!own.length, `still open: ${own.join(', ')}`);
+  need(!win || !left.some((w) => /Of the person and \d+ more/.test(w)), 'pages of the agent are left next to the one of the person');
+});
+
+if (win) await job('a page and a link of it in the window of the person', async () => {
+  let r = await call('open_website', { url: `${site}/play` });
+  need(/Card/.test(r.text), 'the page is not shown');
+  r = await call('click', { control: 'More' });
+  need(!r.failed, 'the link was not opened');
+  await pause(1500);
+  need(windows().some((w) => /Report and 2 more/.test(w.title)), 'the link opened no tab');
+  await call('clean_up');
+  await pause(1500);
+  const left = windows().filter((w) => /edge/i.test(w.app)).map((w) => w.title);
+  console.log(`   [left] ${left.join(' | ')}`);
+  need(left.length === 1 && /^Of the person(?! and)/.test(left[0]), `left open: ${left.join(', ')}`);
 });
 
 p.kill();

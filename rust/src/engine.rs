@@ -122,6 +122,13 @@ async fn choose(id: &str, option: &str, cancel: watch::Receiver<bool>) -> Result
 fn window_number(id: &str) -> Option<usize> {
     id.strip_prefix("w-")?.parse().ok()
 }
+/// The app refused every way to press a control, and nothing happened.
+fn untaken(e: &V) -> bool {
+    e["code"] == "ACTION_FAILED"
+        && e["details"]["steps_tried"].is_array()
+        && e["disposition"]["delivery"] == "not_delivered"
+        && e["disposition"]["retry"] == "safe"
+}
 fn foreground_needed(e: &V, action: &str) -> bool {
     let d = &e["details"];
     // A web page's dropdown took the option and did not change. Opening it is how a person
@@ -139,8 +146,8 @@ fn foreground_needed(e: &V, action: &str) -> bool {
     if d["kind"] == "target_disabled_app_inactive" {
         return true;
     }
-    // It took none of the ways to press it from behind. The pointer is one more.
-    if action == "click" && e["code"] == "ACTION_FAILED" && d["steps_tried"].is_array() {
+    // It took none of the ways to press it from behind. It can take them in front.
+    if action == "click" && untaken(e) {
         return true;
     }
     if action == "scroll" {
@@ -1863,6 +1870,21 @@ impl Engine {
             {
                 return Err(error);
             }
+            let refusal = |e: &anyhow::Error| {
+                let e = e.downcast_ref::<InputRefusal>();
+                e.map(|e| e.0.clone()).unwrap_or_default()
+            };
+            // A page behind other windows can refuse a press, and still let its box be ticked.
+            let box_too = cfg!(windows) && args[0] == "click" && untaken(&refusal(&error));
+            if box_too {
+                self.check()?;
+                let tick = ["toggle", reference, "--timeout-ms=2000"];
+                match self.desktop(&home, &tick, "").await {
+                    Err(e) if refusal(&e)["disposition"]["delivery"] == "not_delivered" => {}
+                    // Done, or nobody knows: a press on top could undo it.
+                    done => return done,
+                }
+            }
             {
                 let guard = self.fallback.lock().unwrap();
                 if guard.full || guard.blocked.contains(&id) {
@@ -1882,7 +1904,13 @@ impl Engine {
             }
             Box::pin(self.borrow(&now, &id)).await?;
             args.push("--headed");
-            let done = self.desktop(&home, &args, "").await;
+            let mut done = self.desktop(&home, &args, "").await;
+            // It has only just come to the front.
+            if box_too && done.as_ref().is_err_and(|e| untaken(&refusal(e))) {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                self.check()?;
+                done = self.desktop(&home, &args, "").await;
+            }
             // Finder's icons cover themselves after that.
             if w.files.contains_key(reference)
                 && let Err(e) = &done

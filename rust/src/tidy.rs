@@ -95,11 +95,15 @@ static UNSURE: LazyLock<Mutex<Unsure>> = LazyLock::new(Default::default);
 struct Tabs {
     pid: u32,
     browser: bool,
+    /// A window of the user, in which an agent opened a page.
+    theirs: bool,
     /// The ones there at the last look, and when that was.
     seen: Vec<i64>,
     at: Instant,
     /// Those that came up in steps of an agent.
     own: Vec<i64>,
+    /// Of these the ones that came later: a link opened them.
+    links: Vec<i64>,
     /// A step of an agent since that look.
     step: bool,
 }
@@ -109,23 +113,31 @@ impl Tabs {
         Self {
             pid,
             browser: validation::browser(app),
+            theirs: false,
             seen: vec![],
             at: Instant::now(),
             own: vec![],
+            links: vec![],
             step: true,
         }
     }
-    /// True when one of them is the user's.
-    fn look(&mut self, now: Vec<i64>, step: bool) -> bool {
-        if self.step {
-            let new = now.iter().filter(|t| !self.seen.contains(t));
+    /// True when one of them is the user's. `alone`: they did nothing since the last look. In a
+    /// window of theirs only what came up then is surely not theirs.
+    fn look(&mut self, now: Vec<i64>, step: bool, alone: bool) -> bool {
+        if self.step && (alone || !self.theirs) {
+            let new = now.iter().filter(|t| !self.seen.contains(t)).copied();
+            let new: Vec<_> = new.collect();
+            if !self.seen.is_empty() {
+                self.links.extend(&new);
+            }
             self.own.extend(new);
         }
         self.own.retain(|t| now.contains(t));
+        self.links.retain(|t| now.contains(t));
         self.seen = now;
         self.at = Instant::now();
         self.step = step;
-        self.seen.iter().any(|t| !self.own.contains(t))
+        self.theirs || self.seen.iter().any(|t| !self.own.contains(t))
     }
 }
 /// What agents on another computer opened here is nobody's any more when they are gone.
@@ -394,9 +406,19 @@ impl Engine {
         let (pid, wid) = (t.pid, number(id));
         let now = blocking(move || native::tab_ids(pid, wid)).await?;
         if let Some(t) = TABS.lock().unwrap().get_mut(id) {
-            return Ok(t.look(now, step));
+            let alone = person().is_none_or(|p| p > t.at.elapsed());
+            return Ok(t.look(now, step, alone));
         }
         Ok(false)
+    }
+    /// An agent opened a page in a window that was there. Links in it can open more.
+    async fn page_in(&self, who: &str, app: &str, pid: u32, id: String, n: i64) {
+        journal(who, app, pid, What::Tab(id.clone(), n));
+        let wid = number(&id);
+        let seen = blocking(move || native::tab_ids(pid, wid)).await;
+        let mut t = Tabs::new(pid, app);
+        (t.theirs, t.step, t.seen) = (true, false, seen.unwrap_or_default());
+        TABS.lock().unwrap().entry(id).or_insert(t);
     }
 
     /// An app was opened. What came up with it can be closed again.
@@ -446,6 +468,10 @@ impl Engine {
         let id = string(&r["windowId"]);
         if r["show"] == true {
             // The user wants to have it. It is theirs from now on.
+            if let Some(t) = TABS.lock().unwrap().get_mut(id) {
+                t.links.clear();
+                t.theirs = true;
+            }
             let mut all = JOURNAL.lock().unwrap();
             if let Some(mine) = all.get_mut(string(&r["for"])) {
                 let pid = mine.iter().find_map(|o| match &o.what {
@@ -501,7 +527,7 @@ impl Engine {
                 .find(|w| w["windowId"] == id.as_str() && pid_of(w) == o.pid)
                 .map(|w| {
                     match &o.what {
-                        What::Tab(_, n) => native::tab_title(*n),
+                        What::Tab(_, n) => native::tab_title(number(id), *n),
                         _ => None,
                     }
                     .unwrap_or_else(|| string(&w["title"]).to_owned())
@@ -530,6 +556,8 @@ impl Engine {
         let (mut closed, mut asks, mut open, mut rest) = (vec![], vec![], vec![], vec![]);
         // Apps in which something stays open.
         let mut stays = std::collections::HashSet::new();
+        // Windows in which links can have opened more.
+        let mut pages: Vec<(String, u32, String)> = vec![];
         // Apps last: they can only quit when their windows are gone.
         let (apps, things): (Vec<_>, Vec<_>) = mine
             .into_iter()
@@ -553,6 +581,15 @@ impl Engine {
                 continue;
             }
             self.check()?;
+            let ids = match &o.what {
+                What::Window(id) | What::Tab(id, _) => std::slice::from_ref(id),
+                What::App(first) => first.as_slice(),
+            };
+            for id in ids {
+                if pages.iter().all(|(known, ..)| known != id) {
+                    pages.push((id.clone(), pid, o.app.clone()));
+                }
+            }
             match &o.what {
                 What::Window(id) | What::Tab(id, _) => {
                     let shown = wins.iter().find(|w| w["windowId"] == id.as_str());
@@ -579,6 +616,9 @@ impl Engine {
                             {
                                 closed.push(format!("a tab in {}", o.app));
                             }
+                        }
+                        if let Some(t) = TABS.lock().unwrap().get_mut(id) {
+                            t.theirs = true;
                         }
                         open.push(format!("{label}, as the user has more open in it"));
                         stays.insert(pid);
@@ -647,6 +687,35 @@ impl Engine {
                         }
                         closed.push(format!("{} itself", o.app));
                     }
+                }
+            }
+        }
+        for (id, pid, app) in pages {
+            let shown = wins.iter().find(|w| w["windowId"] == id.as_str());
+            let others = JOURNAL
+                .lock()
+                .unwrap()
+                .values()
+                .flatten()
+                .any(|o| matches!(&o.what, What::Window(w) | What::Tab(w, _) if *w == id));
+            if shown.is_none_or(protected)
+                || others
+                || taken.contains(&id.as_str())
+                || !keep.is_empty() && open.iter().any(|o| o.starts_with(&app))
+            {
+                continue;
+            }
+            self.look_at_tabs(&id, false).await?;
+            let tabs = TABS.lock().unwrap().get(&id).cloned();
+            let links = tabs.filter(|t| t.browser).map(|t| t.links);
+            for tab in links.into_iter().flatten() {
+                self.check()?;
+                let wid = number(&id);
+                let n = blocking(move || native::tab_by(pid, wid, tab)).await?;
+                if let Some(n) = n
+                    && self.close_tab(pid, &id, n).await
+                {
+                    closed.push(format!("a tab in {app}"));
                 }
             }
         }
@@ -744,7 +813,12 @@ impl Engine {
             && (!first || since.elapsed() > Duration::from_millis(4500))
         {
             if !show {
-                self.came_up(r, string(&one["app"]), before, wins, since, !first);
+                let id = string(&one["windowId"]).to_owned();
+                let (pid, wid) = (pid_of(one), number(&id));
+                // With one page in it, nothing came back from the last time.
+                let sure = !first || blocking(move || native::tab_ids(pid, wid)).await?.len() == 1;
+                self.came_up(r, string(&one["app"]), before, wins, since, sure);
+                self.look_at_tabs(&id, false).await?;
             }
             return Ok(Some((*one).clone()));
         }
@@ -781,12 +855,12 @@ impl Engine {
                             let more = native::tab_ids(pid, wid).len() > 1;
                             more.then(|| native::tab_shown(pid, wid))
                         });
-                        let what = match tab.await? {
-                            None => What::Window(id),
-                            Some(Some(n)) => What::Tab(id, n),
-                            Some(None) => return Ok(Some(one.clone())),
-                        };
-                        journal(&own, string(&one["app"]), pid, what);
+                        let app = string(&one["app"]);
+                        match tab.await? {
+                            None => journal(&own, app, pid, What::Window(id)),
+                            Some(Some(n)) => self.page_in(&own, app, pid, id, n).await,
+                            Some(None) => {}
+                        }
                     }
                 }
                 return Ok(Some(one.clone()));
@@ -812,7 +886,7 @@ impl Engine {
         if show {
             native::tab_forget(*n);
         } else {
-            journal(&own, string(&w["app"]), *pid, What::Tab(id, *n));
+            self.page_in(&own, string(&w["app"]), *pid, id, *n).await;
         }
         Ok(Some(w.clone()))
     }
@@ -847,13 +921,21 @@ impl Engine {
 #[test]
 fn tabs_of_the_user_and_of_the_agent() {
     let mut t = Tabs::new(1, "Notepad.exe");
-    assert!(!t.look(vec![1], true)); // It came up with one.
-    assert!(!t.look(vec![1, 2], false)); // A link opened the second one.
-    assert!(t.look(vec![1, 2, 3], true)); // The user opened a file.
-    assert!(t.look(vec![2, 3], false)); // The agent closed one of its own.
-    assert!(!t.look(vec![2], false));
+    assert!(!t.look(vec![1], true, false)); // It came up with one.
+    assert!(!t.look(vec![1, 2], false, false)); // A link opened the second one.
+    assert_eq!(t.links, [2]);
+    assert!(t.look(vec![1, 2, 3], true, false)); // The user opened a file.
+    assert!(t.look(vec![2, 3], false, false)); // The agent closed one of its own.
+    assert!(!t.look(vec![2], false, false));
     // The user closed that one, and has a tab of theirs in the window now.
-    assert!(t.look(vec![4], false));
+    assert!(t.look(vec![4], false, false));
+
+    let mut t = Tabs::new(1, "Google Chrome");
+    (t.theirs, t.step, t.seen) = (true, false, vec![1, 2]);
+    assert!(t.look(vec![1, 2, 3], true, true)); // Opened by the user between two steps.
+    assert!(t.look(vec![1, 2, 3, 4], true, true)); // By a link, while nobody was there.
+    assert!(t.look(vec![1, 2, 3, 4, 5], false, false)); // The user did something then.
+    assert_eq!(t.links, [4]);
 }
 
 #[cfg(target_os = "macos")]
@@ -947,7 +1029,7 @@ pub mod native {
         let n = unsafe { zoop_tab_by(pid, wid as u32, id) };
         (n > 0).then_some(n)
     }
-    pub fn tab_title(n: i64) -> Option<String> {
+    pub fn tab_title(_: usize, n: i64) -> Option<String> {
         let mut buf = [0 as c_char; 1024];
         (unsafe { zoop_tab_title(n, buf.as_mut_ptr(), buf.len()) } == 1).then(|| text(&buf))
     }

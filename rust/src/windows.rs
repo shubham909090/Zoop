@@ -1114,9 +1114,15 @@ pub mod beside {
         ours.1.push((n, id));
         Some(n)
     }
-    /// The name of its window says it well enough here.
-    pub fn tab_title(_: i64) -> Option<String> {
-        None
+    pub fn tab_title(wid: usize, n: i64) -> Option<String> {
+        let id = ours(n)?;
+        let name = with(|ui| {
+            let tab = tabs(ui, wid).into_iter().find(|t| t.id == id)?;
+            unsafe { tab.element.CurrentName() }.ok()
+        })?;
+        let name = name.to_string();
+        let title = name.split(" - Memory usage").next()?.trim();
+        (!title.is_empty()).then(|| title.to_owned())
     }
     pub fn tab_forget(n: i64) {
         OURS.lock().unwrap().1.retain(|(k, _)| *k != n);
