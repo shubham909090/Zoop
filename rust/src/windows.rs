@@ -421,6 +421,109 @@ pub fn act_on_twin(wid: usize, twin: &crate::rows::Twin, act: &Act) -> Result<bo
     }
 }
 
+/// What became of an option in the open dropdown of a window.
+pub enum Choice {
+    /// Chosen; `seen` when the dropdown now shows it.
+    Made { seen: bool },
+    /// Not in the list. These are.
+    Missing(Vec<String>),
+}
+/// Chooses in the one dropdown of the window that is open, and closes it. An error means that
+/// nothing was chosen.
+pub fn choose(wid: usize, option: &str) -> Result<Choice> {
+    use ::windows::Win32::{
+        Foundation::HWND,
+        System::{
+            Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx},
+            Variant::VARIANT,
+        },
+        UI::Accessibility::*,
+    };
+    use ::windows::core::BSTR;
+    use std::time::{Duration, Instant};
+    let pause = || std::thread::sleep(Duration::from_millis(100));
+    unsafe {
+        CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
+        let _com = Apartment;
+        let ui: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
+        let root = ui.ElementFromHandle(HWND(wid as *mut _))?;
+        let is = |property, value: i32| ui.CreatePropertyCondition(property, &VARIANT::from(value));
+        let open = ui.CreateAndCondition(
+            &is(UIA_ControlTypePropertyId, UIA_ComboBoxControlTypeId.0)?,
+            &is(
+                UIA_ExpandCollapseExpandCollapseStatePropertyId,
+                ExpandCollapseState_Expanded.0,
+            )?,
+        )?;
+        let item = is(UIA_ControlTypePropertyId, UIA_ListItemControlTypeId.0)?;
+        let until = Instant::now() + Duration::from_millis(2500);
+        let mut before = 0;
+        let (list, items) = loop {
+            let lists = root.FindAll(TreeScope_Descendants, &open)?;
+            anyhow::ensure!(lists.Length()? < 2, "more than one list is open");
+            if lists.Length()? == 1 {
+                let list = lists.GetElement(0)?;
+                let items = list.FindAll(TreeScope_Descendants, &item)?;
+                let n = items.Length()?;
+                // Complete once it has stopped growing.
+                if n > 0 && n == before || Instant::now() > until {
+                    break (list, items);
+                }
+                before = n;
+            }
+            anyhow::ensure!(Instant::now() < until, "its list did not open");
+            pause();
+        };
+        let pick = || -> Result<Option<String>> {
+            let mut has = vec![];
+            for i in 0..items.Length()? {
+                let one = items.GetElement(i)?;
+                has.push((one.CurrentName()?.to_string(), one));
+            }
+            let plain = |s: &str| s.trim().to_lowercase();
+            let mut fits: Vec<_> = has.iter().filter(|(name, _)| name == option).collect();
+            if fits.is_empty() {
+                fits = has
+                    .iter()
+                    .filter(|(name, _)| plain(name) == plain(option))
+                    .collect();
+            }
+            anyhow::ensure!(fits.len() < 2, "several options have this name");
+            let Some((name, one)) = fits.first() else {
+                return Ok(None);
+            };
+            anyhow::ensure!(one.CurrentIsEnabled()?.as_bool(), "this option is disabled");
+            one.GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(
+                UIA_SelectionItemPatternId,
+            )?
+            .Select()?;
+            Ok(Some(name.clone()))
+        };
+        let picked = pick();
+        // Closed in any case: an open list covers the page. This is also what tells the page.
+        if let Ok(p) = list
+            .GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId)
+        {
+            let _ = p.Collapse();
+        }
+        let Some(name) = picked? else {
+            let names = (0..items.Length()?).filter_map(|i| items.GetElement(i).ok());
+            let names = names.filter_map(|e| Some(e.CurrentName().ok()?.to_string()));
+            return Ok(Choice::Missing(
+                names.filter(|n| !n.trim().is_empty()).collect(),
+            ));
+        };
+        for _ in 0..6 {
+            pause();
+            let shows = list.GetCurrentPropertyValue(UIA_ValueValuePropertyId)?;
+            if BSTR::try_from(&shows).is_ok_and(|v| v.to_string().trim() == name.trim()) {
+                return Ok(Choice::Made { seen: true });
+            }
+        }
+        Ok(Choice::Made { seen: false })
+    }
+}
+
 pub fn keyboard_target(pid: u32, wid: usize) -> Result<bool> {
     use ::windows::Win32::{
         System::Com::{

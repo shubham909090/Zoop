@@ -40,6 +40,7 @@ impl std::fmt::Display for InputRefusal {
 impl std::error::Error for InputRefusal {}
 
 /// What the desktop said when it refused, or null.
+#[cfg(windows)]
 fn refused(done: &Result<V>) -> &V {
     let e = done.as_ref().err().and_then(|e| e.downcast_ref());
     e.map_or(&V::Null, |InputRefusal(v)| v)
@@ -57,10 +58,7 @@ async fn in_its_row(
     if e["code"] != "AMBIGUOUS_TARGET" || e["disposition"]["delivery"] != "not_delivered" {
         return done;
     }
-    let (Some(twin), Some(wid)) = (
-        twins.get(reference).cloned(),
-        id.strip_prefix("w-").and_then(|n| n.parse::<usize>().ok()),
-    ) else {
+    let (Some(twin), Some(wid)) = (twins.get(reference).cloned(), window_number(id)) else {
         return done;
     };
     let acted =
@@ -80,19 +78,42 @@ async fn in_its_row(
         }),
     }
 }
-/// The options of an open dropdown.
-fn options(list: &V) -> Vec<String> {
-    fn collect(n: &V, out: &mut Vec<String>) {
-        if n["role"] == "option" && !string(&n["name"]).trim().is_empty() {
-            out.push(string(&n["name"]).into());
+/// The dropdown of a web page gets its list a moment after it opens. The desktop looks too early,
+/// and calls everything off screen while the list is open. So this chooses, and closes the list.
+#[cfg(windows)]
+async fn choose(id: &str, option: &str) -> Result<V> {
+    let (wid, wanted) = (
+        window_number(id).context("Invalid window")?,
+        option.to_owned(),
+    );
+    let chosen = tokio::task::spawn_blocking(move || crate::windows::choose(wid, &wanted)).await?;
+    let no = |code: &str, message: String| {
+        Err(InputRefusal(json!({
+            "code": code,
+            "message": message,
+            "disposition": {"delivery": "not_delivered", "retry": "safe"},
+        }))
+        .into())
+    };
+    match chosen {
+        Ok(crate::windows::Choice::Made { seen }) => Ok(json!({
+            "steps": [{"mechanism":"semantic_api","outcome":"succeeded","label":"SelectionItem"}],
+            "disposition": {"delivery": if seen { "delivered_verified" } else { "delivered_unverified" }},
+        })),
+        Ok(crate::windows::Choice::Missing(has)) => {
+            let all: Vec<_> = has.iter().take(40).map(|o| clip(&json!(o))).collect();
+            let m = format!("It has no such option. It has: {}.", all.join(", "));
+            no("ELEMENT_NOT_FOUND", m)
         }
-        for c in n["children"].as_array().into_iter().flatten() {
-            collect(c, out);
-        }
+        Err(e) => no(
+            "ACTION_FAILED",
+            format!("The option was not chosen: {e:#}."),
+        ),
     }
-    let mut all = vec![];
-    collect(list, &mut all);
-    all
+}
+#[cfg(windows)]
+fn window_number(id: &str) -> Option<usize> {
+    id.strip_prefix("w-")?.parse().ok()
 }
 fn foreground_needed(e: &V, action: &str) -> bool {
     let d = &e["details"];
@@ -267,54 +288,6 @@ impl Engine {
             return;
         };
         s.retain(|_, session| !session.expired());
-    }
-    /// The dropdown of a web page gets its list a moment after it opens, and keeps it open, over
-    /// the rest of the page. So: open, wait for the list, choose, close.
-    async fn pick(
-        &self,
-        home: &Path,
-        reference: &str,
-        option: &str,
-        wait: &str,
-        mut open: bool,
-    ) -> Result<V> {
-        let mut has = vec![];
-        for _ in 0..4 {
-            if !open {
-                let expand = ["expand", reference, wait, "--headed"];
-                self.desktop(home, &expand, "").await?;
-            }
-            open = false;
-            tokio::time::sleep(Duration::from_millis(250)).await;
-            self.check()?;
-            let root = ["snapshot", "--root", reference, "--timeout-ms=3000"];
-            let list = self.desktop(home, &root, "").await.unwrap_or_default();
-            has = options(&list["tree"]);
-            if !has.is_empty() {
-                break;
-            }
-        }
-        let same = |o: &&String| o.trim().to_lowercase() == option.trim().to_lowercase();
-        let exact = has.iter().find(|o| *o == option);
-        let done = match exact.or_else(|| has.iter().find(same)) {
-            None if !has.is_empty() => {
-                let all: Vec<_> = has.iter().take(40).map(|o| clip(&json!(o))).collect();
-                Err(InputRefusal(json!({
-                    "code": "ELEMENT_NOT_FOUND",
-                    "message": format!("It has no such option. It has: {}.", all.join(", ")),
-                    "disposition": {"delivery": "not_delivered", "retry": "safe"},
-                }))
-                .into())
-            }
-            found => {
-                let option = found.map_or(option, |o| o);
-                let choose = ["select", reference, option, wait, "--headed"];
-                self.desktop(home, &choose, "").await
-            }
-        };
-        let close = ["collapse", reference, wait, "--headed"];
-        let _ = self.desktop(home, &close, "").await;
-        done
     }
     pub async fn browser(&self, r: &V) -> Result<V> {
         self.check()?;
@@ -1628,26 +1601,31 @@ impl Engine {
                 args.push(ref_timeout);
                 // Popups (a Save panel's Where:, a font menu) must open in front:
                 // same guarded foreground retry as a click.
-                let web = r["action"] == "select"
-                    && cfg!(any(windows, test))
-                    && browser(&owner.1)
-                    && Box::pin(pointer(vec!["expand", reference, ref_timeout]))
-                        .await
-                        .is_ok();
-                let mut done = if web {
-                    Err(anyhow::anyhow!("Open"))
-                } else {
-                    Box::pin(pointer(args)).await
-                };
-                if web || refused(&done)["details"]["container_expanded"] == true {
-                    let option = string(&r["option"]);
-                    done = Box::pin(self.pick(&home, reference, option, ref_timeout, web)).await;
-                }
+                #[cfg(not(windows))]
+                let done = Box::pin(pointer(args)).await;
                 #[cfg(windows)]
-                if let "check" | "uncheck" = string(&r["action"]) {
-                    let act = crate::windows::Act::Set(r["action"] == "check");
-                    done = in_its_row(done, &w.twins, reference, &id, act).await;
-                }
+                let done = {
+                    let act = string(&r["action"]);
+                    let web = act == "select" && browser(&owner.1);
+                    let mut done = if web {
+                        Err(anyhow::anyhow!("The list is not open yet"))
+                    } else {
+                        Box::pin(pointer(args.clone())).await
+                    };
+                    if web || refused(&done)["details"]["container_expanded"] == true {
+                        let open = Box::pin(pointer(vec!["expand", reference, ref_timeout])).await;
+                        if open.is_ok() {
+                            done = choose(&id, string(&r["option"])).await;
+                        } else if web {
+                            done = Box::pin(pointer(args)).await;
+                        }
+                    }
+                    if let "check" | "uncheck" = act {
+                        let act = crate::windows::Act::Set(act == "check");
+                        done = in_its_row(done, &w.twins, reference, &id, act).await;
+                    }
+                    done
+                };
                 done?
             }
             "click" if w.menu.contains_key(reference) => {
@@ -2763,51 +2741,6 @@ esac
     assert!(string(&found["next"]).contains("plain text"));
     let whole = e.run(&json!({"op":"snapshot","windowId":"w-1"})).await;
     assert!(format!("{:#}", whole.unwrap_err()).contains("--query"));
-    Ok(())
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn a_dropdown_of_a_web_page_is_given_a_moment_and_closed_again() -> Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    let root = tempfile::tempdir()?;
-    let script = root.path().join("desktop");
-    fs::write(
-        &script,
-        r#"#!/bin/sh
-echo "$1" >> "$(dirname "$0")/log"
-case "$1" in
-list-windows) echo '{"ok":true,"data":[{"id":"w-1","app_name":"msedge.exe","pid":987654,"state":{"is_focused":true}}]}' ;;
-snapshot) case "$2" in
-  --root) echo '{"ok":true,"data":{"tree":{"role":"combobox","children":[{"role":"list","children":[{"role":"option","name":"Austria"},{"role":"option","name":"India"}]}]}}}' ;;
-  *) n=$(grep -c snapshot "$(dirname "$0")/log")
-    printf '{"ok":true,"data":{"snapshot_id":"snap%s","complete":true,"window":{"id":"w-1"},"tree":{"name":"Country","role":"combobox","ref_id":"@snap%s:e1"}}}' $n $n ;; esac ;;
-expand) touch "$(dirname "$0")/open"; echo '{"ok":true,"data":{}}' ;;
-select)
-  if test -e "$(dirname "$0")/open" && test "$3" = India; then echo '{"ok":true,"data":{"disposition":{"delivery":"delivered_verified"}}}'; exit 0; fi
-  touch "$(dirname "$0")/open"
-  echo '{"ok":false,"error":{"code":"ELEMENT_NOT_FOUND","message":"No selection item","details":{"container_expanded":true},"disposition":{"delivery":"not_delivered","retry":"safe"}}}' ;;
-collapse) rm "$(dirname "$0")/open"; echo '{"ok":true,"data":{}}' ;;
-*) exit 1 ;;
-esac
-"#,
-    )?;
-    fs::set_permissions(&script, fs::Permissions::from_mode(0o700))?;
-    let e = Engine::new(script);
-    let look = json!({"op":"snapshot","windowId":"w-1"});
-    let choose = |v: &V, o: &str| json!({"op":"control","action":"select","ref":v["controls"][0]["ref"],"option":o});
-    let v = e.run(&look).await?;
-    let done = e.run(&choose(&v, "india")).await?;
-    assert_eq!(done["delivery"], "delivered_verified");
-    let log = fs::read_to_string(root.path().join("log"))?;
-    assert!(
-        log.ends_with("windows\nexpand\nsnapshot\nselect\ncollapse\n"),
-        "{log}"
-    );
-    let v = e.run(&look).await?;
-    let none = format!("{:#}", e.run(&choose(&v, "Peru")).await.unwrap_err());
-    assert!(none.contains("It has: Austria, India."), "{none}");
-    assert!(!root.path().join("open").exists());
     Ok(())
 }
 

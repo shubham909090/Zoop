@@ -132,6 +132,37 @@ await job('wait for something slow', async () => {
   need(/42 pages/.test(r.text), 'it did not wait');
 });
 
+// The usual place of a browser while somebody works: behind the window they work in.
+await job('a web form behind another window', async () => {
+  done.length = 0;
+  const note = join(folder, 'in-front.txt');
+  writeFileSync(note, 'In front');
+  await call('open_website', { url: `${site}/form` });
+  if (win) execFileSync('cmd', ['/c', 'start', '/max', 'notepad', note]); else execFileSync('open', ['-a', 'TextEdit', note]);
+  await pause(3000);
+  if (win) {
+    // Windows lets nobody but the person take the front, except just after a key.
+    const front = `Add-Type -Name U -Namespace Z -MemberDefinition '[DllImport("user32.dll")] public static extern void keybd_event(byte k, byte s, uint f, IntPtr e); [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h); [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();'
+$h = (Get-Process notepad | ? { $_.MainWindowTitle -match 'in-front' } | select -First 1).MainWindowHandle
+[Z.U]::keybd_event(0x12,0,0,0); [Z.U]::SetForegroundWindow($h) | Out-Null; [Z.U]::keybd_event(0x12,0,2,0); Start-Sleep 1; [Z.U]::GetForegroundWindow() -eq $h`;
+    const covered = execFileSync('powershell', ['-NoProfile', '-Command', front], { encoding: 'utf8' }).trim();
+    console.log(`   [covered] ${covered}`);
+    need(covered === 'True', 'the test could not cover the browser');
+    await pause(3000);
+  }
+  let r = await call('read_window', { window: 'Sign up' });
+  need(/Full name/.test(r.text), 'the form is not readable there');
+  r = await call('click', { control: 'Send me news' });
+  need(!r.failed, 'the box was not checked');
+  await call('type_text', { control: 'Full name', text: 'Ben Okri' });
+  r = await call('select_option', { control: 'Country', option: 'peru' });
+  need(!r.failed, 'the country was not chosen');
+  await call('click', { control: 'Submit' });
+  need(await has('form '), 'the form was not sent');
+  const sent = done.find((d) => d.startsWith('form '));
+  for (const part of ['name=Ben Okri', 'country=Peru', 'news=on']) need(sent.includes(part), `missing ${part} in ${sent}`);
+});
+
 const editor = win ? 'Notepad' : 'TextEdit', words = 'Milk, eggs and 2 lemons';
 await job(`write and save in ${editor}`, async () => {
   let r = await call('open_app', { name: editor });
