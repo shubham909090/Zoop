@@ -28,6 +28,7 @@ const NOWHERE: &str = "Nothing in this whole window";
 const NOW: &str = " The window now:\n";
 const CHANGED: &str = "The window changed, so nothing was done.";
 const SAME: &str = " Nothing in the window changed.";
+const UNASKED: &str = " If this page asks before it does that, the browser said no: a page can only ask in the window that the user is working in now. Then try again when they are done, or ask them to do this step.";
 const NAMING: &str = " In Finder, return changes the name of the selected item: type_text the new name (without a control) and press return, or press escape. To open an item, click it with button double.";
 const NEW_FOLDER: &str = " Finder waits for the name of the new folder: type_text it (without a control) with enter true.";
 const RENAMED: &str = "(being renamed)";
@@ -617,6 +618,8 @@ pub struct Simple {
     frame: Option<(String, Option<String>)>,
     typing: Typing,
     saving: Option<Saving>,
+    /// A question of the page would have been answered by the browser, at the last step.
+    unasked: bool,
     /// A text that would have replaced one of somebody: the box, and the text. Not done yet.
     refused: Option<(String, String)>,
     /// The cursor was sent to the end of a document since then, and maybe on to a new line.
@@ -1551,6 +1554,7 @@ impl Simple {
             frame: None,
             typing: Typing::default(),
             saving: None,
+            unasked: false,
             refused: None,
             ended: None,
             parts: 1,
@@ -1705,7 +1709,20 @@ impl Simple {
         self.once(&ask).await
     }
     async fn once(&self, ask: &V) -> Result<V> {
-        let v = (self.backend)(ask.clone()).await?;
+        // ZOOP_TIMES=1 says how long each part of a step took.
+        static TIMES: std::sync::LazyLock<bool> =
+            std::sync::LazyLock::new(|| std::env::var_os("ZOOP_TIMES").is_some());
+        let start = std::time::Instant::now();
+        let v = (self.backend)(ask.clone()).await;
+        if *TIMES {
+            let what = ask["command"]["request"].to_string();
+            eprintln!(
+                "  {:>6} ms {}",
+                start.elapsed().as_millis(),
+                short(&what, 160)
+            );
+        }
+        let v = v?;
         ensure!(v["ok"] != false, "{v}");
         Ok(v)
     }
@@ -2350,6 +2367,7 @@ impl Simple {
             let _ = std::fs::write(format!("{to}/{id}.json"), v.to_string());
         }
         self.window = Some(id.to_owned());
+        self.unasked = v["unasked"] == true;
         self.looked = (id.to_owned(), find.to_owned(), page);
         // The engine drops this window's old refs on every read.
         self.controls.retain(|c| c.window != id);
@@ -2376,6 +2394,12 @@ impl Simple {
         // Safari takes the page away while a question of it is open, and Windows does.
         let asks = crate::validation::browser(string(&v["app"]))
             && (all.iter()).all(|c| !matches!(string(&c["role"]), "webarea" | "document"));
+        // All of a question is read before it is answered.
+        let find = if asks && top_sheet(&all, true).is_some() {
+            ""
+        } else {
+            find
+        };
         if let Some((name, on_top)) = top_sheet(&all, asks) {
             panel = true;
             out += &format!(
@@ -2515,6 +2539,7 @@ impl Simple {
         if validation::browser(&self.app) {
             noise(&mut all);
         }
+        at_rest(&mut all);
         labels(&mut all);
         one_cursor(&mut all);
         for c in &mut all {
@@ -3491,6 +3516,9 @@ impl Simple {
             }
             if before == self.seen && note.is_empty() {
                 note = self.picture_news(&next).await.unwrap_or(SAME.into());
+                if self.unasked {
+                    note += UNASKED;
+                }
             }
             Ok::<_, anyhow::Error>(format!("{done}{note}\n{now}"))
         }
@@ -3677,9 +3705,27 @@ impl Simple {
         if id == window && *title == self.title {
             return Some("It was in this window before, and is not there any more.".to_owned());
         }
-        let title = short(title, 60);
+        // One step back goes to what it showed just before, and to nothing else.
+        let mut shown = self.views.iter().rev().filter(|v| v.0 == window);
+        let last = shown.find(|v| v.1 != self.title).map(|v| &v.1);
+        let goes = validation::browser(&self.app) || FILES.contains(&self.app.as_str());
+        let whole = loose(title);
+        let tab = self.controls.iter().find(|c| {
+            let name = loose(&c.label);
+            c.window == window
+                && matches!(c.role.as_str(), "tab" | "radiobutton")
+                && (name == whole || name.len() > 3 && whole.starts_with(&name))
+        });
+        let (back, title) = (last == Some(title), short(title, 60));
         Some(match id == window {
-            true if validation::browser(&self.app) || FILES.contains(&self.app.as_str()) => {
+            true if tab.is_some() => {
+                let tab = tab.map_or("", |c| &c.label);
+                format!(
+                    "You saw it in another tab: click \"{}\" first.",
+                    short(tab, 60)
+                )
+            }
+            true if goes && back => {
                 let key = if MAC { "cmd+[" } else { "alt+left" };
                 format!(
                     "You saw it when this window showed \"{title}\". To go back there: press_key {key}."
@@ -4576,14 +4622,7 @@ impl Simple {
                 shown = self.read(&id, "", 1).await?;
             }
             if self.went_nowhere(&id, path).await {
-                // Small models put the folder of the task before the name of an app too.
-                if installed(&last).is_ok() {
-                    let shown = Box::pin(self.open_app(&last)).await?;
-                    return Ok(format!(
-                        "There is no file {path}, but an app has that name. {shown}"
-                    ));
-                }
-                bail!(none);
+                return self.app_named(path, &last, none).await;
             }
             shown
         } else {
@@ -4591,7 +4630,13 @@ impl Simple {
             self.remember(&wins);
             self.leave();
             let ask = json!({"op":"launch","app":path,"own":true});
-            let v = self.engine(ask).await?;
+            let v = match self.engine(ask).await {
+                Err(e) if e.to_string().contains("There is no folder or file") => {
+                    let last = path.trim_end_matches('\\').rsplit('\\').next();
+                    return self.app_named(path, last.unwrap_or_default(), none).await;
+                }
+                done => done?,
+            };
             if validation::document(path) && v["windows"].get(0).is_some() {
                 let name = path.rsplit('\\').next().unwrap_or(path);
                 let shown = self.opened(&format!("\"{name}\""), name, &v).await?;
@@ -4695,6 +4740,14 @@ impl Simple {
         shown.replacen(".\n", &note, 1)
     }
     /// Goes to a folder, or to a file in its folder, in a window or panel of Finder's.
+    /// Small models put the folder of the task before the name of an app too.
+    async fn app_named(&mut self, path: &str, name: &str, none: String) -> Result<String> {
+        ensure!(installed(name).is_ok(), none);
+        let shown = Box::pin(self.open_app(name)).await?;
+        Ok(format!(
+            "There is no file {path}, but an app has that name. {shown}"
+        ))
+    }
     async fn go_to(&mut self, id: &str, path: &str) -> Result<()> {
         let press = |k: &str, v: &str| json!({"op":"press","windowId":id,k:v});
         self.engine(press("key", "cmd+shift+g")).await?;
@@ -6014,6 +6067,14 @@ fn messages(all: &mut [V]) {
         one["name"] = json!(if short { &said } else { "answer" });
     }
 }
+/// The bar of Windows that a folder is read behind says "Loading" at rest too.
+fn at_rest(all: &mut [V]) {
+    for c in all {
+        if c["role"] == "progressbar" && c["value"] == "0" && c["name"] == "Loading" {
+            (c["name"], c["value"]) = (V::Null, V::Null);
+        }
+    }
+}
 /// What a browser adds by itself. The memory of a tab is another number with every look.
 fn noise(all: &mut [V]) {
     for c in all {
@@ -6366,7 +6427,8 @@ mod tests {
                             .cloned()
                             .collect();
                         let win = wins.lock().unwrap()[0].clone();
-                        json!({"ok":true,"complete":q.is_empty(),"found":true,"app":win["app"],"title":"T","controls":all,
+                        let title = win["shows"].as_str().unwrap_or("T");
+                        json!({"ok":true,"complete":q.is_empty(),"found":true,"app":win["app"],"title":title,"controls":all,"unasked":win["unasked"],
                             "ownerInputRequired":win["private"] == true})
                     }
                     "visual" => {
@@ -7554,7 +7616,7 @@ mod tests {
             "{text}"
         );
         s.views[0].1 = "Papers".into();
-        *view.lock().unwrap() = all;
+        *view.lock().unwrap() = all.clone();
         s.call("read_window", &json!({})).await;
         let (text, _, failed) = s.call("click", &json!({"control":"order.txt"})).await;
         assert!(
@@ -7562,6 +7624,16 @@ mod tests {
                 && text.contains(
                     "You saw it when this window showed \"Papers\". To go back there: press_key "
                 ),
+            "{text}"
+        );
+        // One step back goes somewhere else by now.
+        wins.lock().unwrap()[0]["shows"] = json!("U");
+        all.push(item("list.txt", 30));
+        *view.lock().unwrap() = all;
+        s.call("read_window", &json!({})).await;
+        let (text, ..) = s.call("click", &json!({"control":"order.txt"})).await;
+        assert!(
+            text.contains("showed \"Papers\".") && !text.contains("To go back"),
             "{text}"
         );
     }
@@ -7591,6 +7663,27 @@ mod tests {
         let asks = json!({"app":"msedge.exe","controls":[{"role":"window","name":"T","inside":3},
             {"role":"window","name":"shop says","inside":2},{"role":"textfield","name":"Name?","ref":"@a:3"},ok]});
         assert!(!pageless(&asks));
+    }
+    #[tokio::test]
+    async fn a_step_whose_question_the_browser_answered_says_so() {
+        let (mut s, _, wins, _) = scene(json!([
+            {"role":"webarea","name":"Cart"},
+            {"role":"button","name":"Empty","ref":"@a:1"}]));
+        wins.lock().unwrap()[0]["app"] = json!("Google Chrome");
+        s.call("read_window", &json!({"window":"w-1"})).await;
+        let (text, ..) = s.call("click", &json!({"control":"Empty"})).await;
+        assert!(text.contains(SAME) && !text.contains(UNASKED), "{text}");
+        wins.lock().unwrap()[0]["unasked"] = json!(true);
+        let (text, ..) = s.call("click", &json!({"control":"Empty"})).await;
+        assert!(text.contains(UNASKED), "{text}");
+    }
+    #[test]
+    fn a_folder_that_was_read_is_not_loading() {
+        let bar = |name: &str, value: &str| json!({"role":"progressbar","name":name,"value":value});
+        let mut all = [bar("Loading", "0"), bar("Loading", "40"), bar("Copy", "0")];
+        at_rest(&mut all);
+        assert!(all[0]["name"].is_null() && all[1]["name"] == "Loading");
+        assert_eq!(all[2]["name"], "Copy");
     }
     #[test]
     fn what_a_browser_adds_to_its_tabs_is_left_out() {

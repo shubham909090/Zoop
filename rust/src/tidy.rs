@@ -92,6 +92,15 @@ impl Drop for Own {
         }
     }
 }
+/// A page may only ask something in the window of its browser that was used last.
+pub enum Lead {
+    /// This one is that.
+    Is,
+    /// This one is that now, instead of the other one.
+    Was(usize),
+    /// This one is not: somebody works in another one.
+    Not,
+}
 /// Somebody is using this computer: with their hands, or watching something that fills the screen.
 pub fn at_work() -> bool {
     person().is_some_and(|t| t < AT_WORK) || native::full_screen()
@@ -693,7 +702,13 @@ impl Engine {
             t.step = false;
         }
         self.look_at_tabs(id, true).await?;
-        self.after_wait().await
+        let wins = self.after_wait().await?;
+        // Or it is a question of the page.
+        #[cfg(windows)]
+        if let Some(w) = wins.iter().find(|w| w["windowId"] == id) {
+            self.message_first(id, string(&w["app"]), true).await?;
+        }
+        Ok(wins)
     }
     /// Windows puts what is opened in front, whatever the person is doing, and some Mac apps come
     /// to the front by themselves. They get it back.
@@ -1841,12 +1856,17 @@ pub mod native {
         unsafe { zoop_main_window(pid) as usize }
     }
     /// A page may only ask something in the window of its browser that was used last, and gets a
-    /// "no" at once in any other. This one is that now, and the one that was it is returned.
-    pub fn lead(pid: u32, wid: usize) -> Option<usize> {
+    /// "no" at once in any other. This one is that now.
+    pub fn lead(pid: u32, wid: usize) -> super::Lead {
         // While somebody works in that very browser, their window stays the one in use.
         let alone = !super::at_work();
-        let before = unsafe { zoop_lead(pid, wid as u32, alone.into()) } as usize;
-        (before > 0).then_some(before)
+        match unsafe { zoop_lead(pid, wid as u32, alone.into()) } as usize {
+            0 if !alone && crate::system::in_front(pid) && main_window(pid) != wid => {
+                super::Lead::Not
+            }
+            0 => super::Lead::Is,
+            before => super::Lead::Was(before),
+        }
     }
     /// The one before is that again, unless somebody chose another one since.
     pub fn lead_back(pid: u32, wid: usize, before: usize) {

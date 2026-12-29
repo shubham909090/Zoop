@@ -304,13 +304,14 @@ pub struct Engine {
     arrivals: Mutex<Arrivals>,
     /// The small windows of browsers: since when they are there, and the page of a message.
     messages: Arc<Mutex<Messages>>,
-    /// The browser windows on Windows that count as the one used last, by process, and the window
-    /// that was in front at the last look.
-    #[cfg(windows)]
-    leads: Mutex<(HashMap<u64, usize>, String)>,
-    /// On a Mac the last step in such a window, by process. After it the one of before is that again.
-    #[cfg(target_os = "macos")]
+    /// The last step in a window of a browser that was made the one used last, by process. After it
+    /// the one of before is that again.
+    #[cfg(any(windows, target_os = "macos"))]
     leads: Arc<Mutex<HashMap<u32, Instant>>>,
+    /// The message inside of a window that its last read showed. Windows keeps those in the page's
+    /// window.
+    #[cfg(windows)]
+    shown: Mutex<HashMap<usize, String>>,
     terminal: AsyncMutex<()>,
     windows: Mutex<VecDeque<(String, Arc<AsyncMutex<Window>>)>>,
     cancel: watch::Sender<bool>,
@@ -449,9 +450,8 @@ struct Window {
     crowd: Option<(u64, Option<String>)>,
     /// Messages over it that a step was held back for, and when.
     told: HashMap<String, Instant>,
-    /// The message inside of it that its last read showed. Windows keeps those in the page's window.
-    #[cfg_attr(not(windows), allow(dead_code))]
-    message: Option<String>,
+    /// The browser answers a question of this page by itself: another window of it is in use.
+    unasked: bool,
     owner: Option<(u64, String)>,
 }
 /// A window of a browser that can be a message of its page, or a question over it.
@@ -485,6 +485,8 @@ impl Engine {
             messages: Default::default(),
             #[cfg(any(windows, target_os = "macos"))]
             leads: Default::default(),
+            #[cfg(windows)]
+            shown: Default::default(),
             terminal: AsyncMutex::new(()),
             windows: Mutex::default(),
             cancel: watch::channel(false).0,
@@ -1277,19 +1279,6 @@ impl Engine {
             }
         }
         self.messages.lock().unwrap().extend(known);
-        #[cfg(windows)]
-        {
-            let front = wins.iter().find(|w| w["focused"] == true);
-            let id = front.map_or("", |w| string(&w["windowId"]));
-            let mut leads = self.leads.lock().unwrap();
-            // Somebody went to another window of the browser since.
-            if leads.1 != id {
-                leads.1 = id.to_owned();
-                if let Some(pid) = front.and_then(|w| w["pid"].as_u64()) {
-                    leads.0.remove(&pid);
-                }
-            }
-        }
         let ids = wins.iter().map(|w| string(&w["windowId"]));
         self.arrivals.lock().unwrap().look(ids);
         Ok(wins)
@@ -1699,6 +1688,70 @@ impl Engine {
         let wins = self.live_windows().await;
         self.arrivals.lock().unwrap().waited = false;
         wins
+    }
+    /// The message of the page in this window of a browser. A step waits until it was read.
+    #[cfg(windows)]
+    pub async fn message_first(&self, id: &str, app: &str, step: bool) -> Result<Option<String>> {
+        let Some(wid) = window_number(id).filter(|_| browser(app)) else {
+            return Ok(None);
+        };
+        let look = move || crate::windows::beside::message(wid);
+        let message = tokio::task::spawn_blocking(look).await?;
+        if step
+            && let Some(said) = &message
+            && self.shown.lock().unwrap().get(&wid) != Some(said)
+        {
+            bail!(
+                "Nothing was done: \"{said}\" came up in this window before that. Read the window ({id}) and answer it first. (MESSAGE_FIRST)"
+            );
+        }
+        Ok(message)
+    }
+    /// Before a step in this window of a browser that is not in front: what its page asks is asked,
+    /// and not answered by the browser. False when that cannot be now.
+    #[cfg(any(windows, target_os = "macos"))]
+    async fn lead(&self, pid: u32, wid: usize) -> Result<bool> {
+        use crate::tidy::{Lead, native};
+        let before = match tokio::task::spawn_blocking(move || native::lead(pid, wid)).await? {
+            Lead::Not => return Ok(false),
+            Lead::Is => None,
+            Lead::Was(before) => Some(before),
+        };
+        let since = self.leads.clone();
+        #[cfg(target_os = "macos")]
+        let messages = self.messages.clone();
+        let going = since.lock().unwrap().insert(pid, Instant::now()).is_some();
+        if let (Some(before), false) = (before, going) {
+            tokio::spawn(async move {
+                // A page can take a moment to ask, and what it asks can only be read there.
+                let (rest, most) = (Duration::from_millis(1500), Duration::from_secs(120));
+                loop {
+                    let last = since.lock().unwrap().get(&pid).map(Instant::elapsed);
+                    let last = last.unwrap_or(most);
+                    #[cfg(target_os = "macos")]
+                    let asks = {
+                        let of_it = |(_, page): &(Instant, Option<usize>)| *page == Some(wid);
+                        messages.lock().unwrap().values().any(of_it)
+                    };
+                    #[cfg(windows)]
+                    let asks = {
+                        let look = move || crate::windows::beside::message(wid).is_some();
+                        tokio::task::spawn_blocking(look).await.unwrap_or(false)
+                    };
+                    if last >= rest && !(asks && last < most) {
+                        break;
+                    }
+                    let left = rest.saturating_sub(last);
+                    tokio::time::sleep(left.max(Duration::from_millis(300))).await;
+                }
+                since.lock().unwrap().remove(&pid);
+                let back = move || native::lead_back(pid, wid, before);
+                let _ = tokio::task::spawn_blocking(back).await;
+            });
+        } else if !going {
+            since.lock().unwrap().remove(&pid);
+        }
+        Ok(true)
     }
     /// It came up while no agent did anything.
     pub fn by_itself(&self, id: &str) -> bool {
@@ -2168,73 +2221,24 @@ impl Engine {
         if window_number(&id).is_some_and(crate::windows::awake::window_needed) {
             tokio::time::sleep(Duration::from_millis(300)).await;
         }
-        // A message of a page is a part of its window there, and all else in it waits.
         #[cfg(windows)]
-        let message = match window_number(&id).filter(|_| browser(&owner.1) && op != "window") {
-            Some(wid) => {
-                let look = move || crate::windows::beside::message(wid);
-                tokio::task::spawn_blocking(look).await?
-            }
-            None => None,
+        let message = match op {
+            "window" => None,
+            _ => self.message_first(&id, &owner.1, op != "snapshot").await?,
         };
-        #[cfg(windows)]
-        if op != "snapshot" {
-            if let Some(said) = &message
-                && w.message != message
-            {
-                bail!(
-                    "Nothing was done: \"{said}\" came up in this window before that. Read the window ({id}) and answer it first. (MESSAGE_FIRST)"
-                );
-            }
-            // Without a message, there is one of the windows that a page can ask a question in.
-            if let Some(wid) = window_number(&id)
-                && op != "window"
-                && browser(&owner.1)
-                && !owner.1.to_lowercase().contains("firefox")
-                && win["focused"] != true
-                && message.is_none()
-            {
-                let first = {
-                    let mut leads = self.leads.lock().unwrap();
-                    leads.0.insert(owner.0, wid) != Some(wid)
-                };
-                if first {
-                    tokio::task::spawn_blocking(move || crate::windows::beside::lead(wid)).await?;
-                }
-            }
-        }
-        #[cfg(target_os = "macos")]
+        #[cfg(any(windows, target_os = "macos"))]
         if !matches!(op, "snapshot" | "window")
-            && system::chromium(&owner.1)
-            && win["focused"] != true
+            && (system::chromium(&owner.1)
+                || cfg!(windows)
+                    && browser(&owner.1)
+                    && !owner.1.to_lowercase().contains("firefox"))
             && let (Ok(pid), Some(wid)) = (u32::try_from(owner.0), window_number(&id))
         {
-            let lead = move || crate::tidy::native::lead(pid, wid);
-            let before = tokio::task::spawn_blocking(lead).await?;
-            let (since, messages) = (self.leads.clone(), self.messages.clone());
-            let going = since.lock().unwrap().insert(pid, Instant::now()).is_some();
-            if let (Some(before), false) = (before, going) {
-                tokio::spawn(async move {
-                    // A page can take a moment to ask, and what it asks can only be read there.
-                    let (rest, most) = (Duration::from_millis(1500), Duration::from_secs(120));
-                    let asks = |(_, page): &(Instant, Option<usize>)| *page == Some(wid);
-                    loop {
-                        let last = since.lock().unwrap().get(&pid).map(Instant::elapsed);
-                        let last = last.unwrap_or(most);
-                        let open = last < most && messages.lock().unwrap().values().any(asks);
-                        if last >= rest && !open {
-                            break;
-                        }
-                        let left = rest.saturating_sub(last);
-                        tokio::time::sleep(left.max(Duration::from_millis(300))).await;
-                    }
-                    since.lock().unwrap().remove(&pid);
-                    let back = move || crate::tidy::native::lead_back(pid, wid, before);
-                    let _ = tokio::task::spawn_blocking(back).await;
-                });
-            } else if !going {
-                since.lock().unwrap().remove(&pid);
-            }
+            #[cfg(windows)]
+            let free = message.is_none();
+            #[cfg(target_os = "macos")]
+            let free = true;
+            w.unasked = win["focused"] != true && free && !self.lead(pid, wid).await?;
         }
         let _step = (op != "snapshot").then(|| Step::of(self, string(&r["for"]), owner.0));
         if matches!(op, "click" | "rightClick" | "drag" | "press" | "control") {
@@ -2329,8 +2333,16 @@ impl Engine {
                 .await;
             }
             #[cfg(windows)]
-            if !observe {
-                w.message.clone_from(&message);
+            if !observe && string(&r["query"]).is_empty() && string(&r["role"]).is_empty() {
+                let mut shown = self.shown.lock().unwrap();
+                if let Some(wid) = window_number(&id)
+                    && r["unseen"] != true
+                {
+                    match &message {
+                        Some(said) => shown.insert(wid, said.clone()),
+                        None => shown.remove(&wid),
+                    };
+                }
             }
             let started = Instant::now();
             let mut retried = false;
@@ -2665,6 +2677,9 @@ impl Engine {
                     }
                 }
                 let mut read = json!({"ok":true,"batchVerify":true,"ownerInputRequired":owner_input,"contentMissing":thin,"readRetried":retried,"searched":d["note"].is_string(),"next":if let Some(n)=d["note"].as_str().filter(|_| !owner_input && !thin){n}else if owner_input{"Let the owner take control for private input. Do not capture or type credentials."}else if thin{"Check the exact window and refresh a scoped snapshot. Only use a fresh photo with approved screen sharing. Never guess a target."}else{"Use only refs from this snapshot."},"windowId":id,"snapshotId":if observe{V::Null}else{json!(sid)},"title":win["title"],"app":win["app"],"complete":!thin&&d["complete"]==true&&controls.len()<600,"identityUnproven":d["identity_unproven"]==true,"controls":controls});
+                if w.unasked {
+                    read["unasked"] = json!(true);
+                }
                 if w.crowd.is_some() {
                     read["filesLeftOut"] = json!(true);
                 }

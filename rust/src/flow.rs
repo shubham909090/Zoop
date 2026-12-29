@@ -66,7 +66,7 @@ fn locate(s: &V, v: &V) -> Result<Option<V>> {
 impl Engine {
     async fn flow_read(&self, id: &V, menu: bool) -> Result<V> {
         let v = self
-            .one(&json!({"op":"snapshot","windowId":id,"menu":menu}))
+            .one(&json!({"op":"snapshot","windowId":id,"menu":menu,"unseen":true}))
             .await?;
         let guard = self.fallback.lock().unwrap();
         ensure!(

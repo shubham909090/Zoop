@@ -1108,6 +1108,7 @@ fn integrity(pid: u32) -> Option<u32> {
 pub mod beside {
     use super::Apartment;
     use crate::system::Part;
+    use crate::tidy::Lead;
     use crate::*;
     use ::windows::Win32::{
         Foundation::{CloseHandle, FILETIME, HWND, LPARAM, POINT, WPARAM},
@@ -1127,6 +1128,7 @@ pub mod beside {
             WindowsAndMessaging::*,
         },
     };
+    use std::sync::{LazyLock, Once};
     use std::time::{Duration, SystemTime};
 
     fn hwnd(wid: usize) -> HWND {
@@ -1226,29 +1228,90 @@ pub mod beside {
         let page = unsafe { GetWindow(hwnd(wid), GW_OWNER) }.ok()?.0 as usize;
         (page > 0).then_some(page)
     }
-    /// The message or question of a page that is in front in this window of a browser.
+    /// The message or question of a page that is in front in this window of a browser: who asks,
+    /// and what.
     pub fn message(wid: usize) -> Option<String> {
         with(|ui| unsafe {
             let root = ui.ElementFromHandle(hwnd(wid)).ok()?;
-            let mut said = None;
-            walk(
-                &ui.RawViewWalker().ok()?,
-                &root,
-                0,
-                &mut 60,
-                &mut |e, kind, depth| {
-                    if said.is_none() && kind == UIA_WindowControlTypeId {
-                        said = e.CurrentName().ok().map(|n| n.to_string());
-                    }
-                    said.is_none() && depth < 1 && kind != UIA_DocumentControlTypeId
-                },
-            );
-            said
+            let walker = ui.RawViewWalker().ok()?;
+            let mut asks = None;
+            walk(&walker, &root, 0, &mut 60, &mut |e, kind, depth| {
+                if asks.is_none() && kind == UIA_WindowControlTypeId {
+                    asks = Some(e.clone());
+                }
+                asks.is_none() && depth < 1 && kind != UIA_DocumentControlTypeId
+            });
+            let asks = asks?;
+            let mut said = vec![asks.CurrentName().ok()?.to_string()];
+            walk(&walker, &asks, 0, &mut 40, &mut |e, kind, _| {
+                if kind == UIA_TextControlTypeId {
+                    said.extend(e.CurrentName().ok().map(|n| n.to_string()));
+                }
+                true
+            });
+            said.retain(|s| !s.trim().is_empty());
+            said.dedup();
+            Some(said.join(": "))
         })
+    }
+    /// The window of each browser that a page can ask something in, by process, until somebody
+    /// goes to one of them.
+    static LEADS: LazyLock<Mutex<HashMap<u32, usize>>> = LazyLock::new(Default::default);
+    unsafe extern "system" fn went(
+        _: HWINEVENTHOOK,
+        _: u32,
+        to: HWND,
+        _: i32,
+        _: i32,
+        _: u32,
+        _: u32,
+    ) {
+        let mut pid = 0;
+        unsafe { GetWindowThreadProcessId(to, Some(&mut pid)) };
+        LEADS.lock().unwrap().remove(&pid);
+    }
+    fn watch() {
+        static WATCH: Once = Once::new();
+        WATCH.call_once(|| {
+            let (tell, told) = std::sync::mpsc::channel();
+            std::thread::spawn(move || unsafe {
+                let on = EVENT_SYSTEM_FOREGROUND;
+                SetWinEventHook(on, on, None, Some(went), 0, 0, WINEVENT_OUTOFCONTEXT);
+                let _ = tell.send(());
+                let mut message = MSG::default();
+                while GetMessageW(&mut message, None, 0, 0).0 > 0 {
+                    DispatchMessageW(&message);
+                }
+            });
+            let _ = told.recv_timeout(Duration::from_secs(2));
+        });
     }
     /// A page may only ask something in the window of its browser that was used last, and gets a
     /// "no" at once in any other. This one is that now. The front and the keys stay where they are.
-    pub fn lead(wid: usize) {
+    pub fn lead(pid: u32, wid: usize) -> Lead {
+        watch();
+        let front = unsafe { GetForegroundWindow() };
+        let mut of = 0;
+        unsafe { GetWindowThreadProcessId(front, Some(&mut of)) };
+        let theirs = (of == pid && front.0 as usize != wid).then_some(front.0 as usize);
+        // While somebody works in that very browser, their window stays the one in use.
+        if theirs.is_some() && crate::tidy::at_work() {
+            return Lead::Not;
+        }
+        if LEADS.lock().unwrap().insert(pid, wid) == Some(wid) {
+            return Lead::Is;
+        }
+        in_use(wid);
+        theirs.map_or(Lead::Is, Lead::Was)
+    }
+    /// The one before is that again, unless somebody went on to another one.
+    pub fn lead_back(pid: u32, _: usize, before: usize) {
+        if unsafe { GetForegroundWindow() }.0 as usize == before {
+            LEADS.lock().unwrap().remove(&pid);
+            in_use(before);
+        }
+    }
+    fn in_use(wid: usize) {
         // Only a change counts. Left inactive, it would take no keys when it needs the front next.
         for on in [WA_INACTIVE, WA_ACTIVE] {
             unsafe {
