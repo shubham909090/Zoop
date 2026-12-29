@@ -1857,6 +1857,10 @@ pub mod beside {
             .find(|(k, _)| *k == n)
             .map(|(_, id)| id.clone())
     }
+    /// The number that this tab has among those of its window.
+    pub fn tab_id(n: i64) -> Option<i64> {
+        ours(n).map(|id| number(&id))
+    }
     pub fn tab_there(_: u32, wid: usize, n: i64) -> bool {
         let Some(id) = ours(n) else { return false };
         with(|ui| {

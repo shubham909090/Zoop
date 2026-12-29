@@ -1148,6 +1148,13 @@ int zoop_tab_close(unsigned int pid, unsigned int wid, long number) {
         return zoop_tab_on(tab) ? -1 : -2;
     }
 }
+// What zoop_tab_ids says for it.
+long zoop_tab_id(long number) {
+    [zoop_tab_lock() lock];
+    id tab = zoop_tabs_ours[@(number)];
+    [zoop_tab_lock() unlock];
+    return tab ? (long)CFHash((__bridge CFTypeRef)tab) : 0;
+}
 int zoop_tab_there(unsigned int pid, unsigned int wid, long number) {
     @autoreleasepool {
         if (!AXIsProcessTrusted()) return 0;

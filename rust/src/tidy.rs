@@ -183,6 +183,8 @@ struct Tabs {
     used: bool,
     /// They did that once, however long ago.
     been: bool,
+    /// Its tabs were read once. What a browser brings back is there by then.
+    looked: bool,
 }
 const LATE: Duration = Duration::from_secs(5);
 static TABS: LazyLock<Mutex<HashMap<String, Tabs>>> = LazyLock::new(Default::default);
@@ -206,6 +208,7 @@ impl Tabs {
             front: None,
             used: false,
             been: false,
+            looked: false,
         }
     }
     /// A step of an agent leaves it in front only while nobody is there.
@@ -228,7 +231,23 @@ impl Tabs {
         self.seen.sort_unstable();
         self.seen.dedup();
         self.at = Instant::now();
+        self.looked = true;
         (self.blind, self.lost) = (false, false);
+    }
+    /// A page was opened in it as this tab. `mine`: by the agent whose window it is.
+    fn opened(&mut self, now: &[i64], tab: i64, mine: bool) {
+        // Safari shows no tab for a single page. The one that it had has a tab only now.
+        if self.seen.is_empty()
+            && !(self.theirs || self.blind || self.been)
+            && let [first] = now.iter().filter(|t| **t != tab).collect::<Vec<_>>()[..]
+        {
+            self.own.push(*first);
+            self.seen.push(*first);
+        }
+        if mine {
+            self.own.push(tab);
+        }
+        self.seen.push(tab);
     }
     /// True when one of them is the user's, or that cannot be told. `alone`: they did nothing since
     /// the tabs were read last. In a window of theirs only what came up then is surely not theirs.
@@ -246,10 +265,15 @@ impl Tabs {
             } else {
                 self.know(vec![]);
             }
-            return self.theirs
+            let users = self.theirs
                 || self.browser && unread
                 || self.strip && !self.seen.is_empty()
                 || self.seen.iter().any(|t| !self.own.contains(t));
+            if !users && !unread {
+                // The page of the agent that is left gets a new tab when there are more again.
+                (self.seen, self.own, self.links) = (vec![], vec![], vec![]);
+            }
+            return users;
         };
         let agents = if self.blind {
             alone && !self.lost
@@ -279,7 +303,7 @@ impl Tabs {
 async fn brought_back(t: &Tabs, wid: usize, now: Option<&[i64]>) -> Result<Vec<i64>> {
     let mut all = now.unwrap_or_default().to_vec();
     let first = t.browser && !t.theirs && !t.blind && t.seen.is_empty();
-    if !first || all.len() < 2 && !t.bare {
+    if !first || !t.bare && (t.looked || all.len() < 2) {
         return Ok(vec![]);
     }
     if !t.bare {
@@ -772,7 +796,7 @@ fn write_down() -> V {
         .iter()
         .map(|(id, t)| {
             let t = json!({"pid":t.pid,"browser":t.browser,"strip":t.strip,"theirs":t.theirs,
-                "seen":t.seen,"own":t.own,"links":t.links,"used":t.used,
+                "seen":t.seen,"own":t.own,"links":t.links,"used":t.used,"been":t.been,
                 "restored":t.restored,"bare":t.bare});
             (id.clone(), t)
         })
@@ -859,7 +883,8 @@ fn read_back(had: &V, born: impl Fn(u32) -> Option<u64>) {
             tabs.bare = t["bare"] == true;
             tabs.theirs = t["theirs"] == true;
             tabs.used = t["used"] == true;
-            tabs.step = false;
+            tabs.been = t["been"] == true || tabs.used;
+            (tabs.step, tabs.looked) = (false, true);
             // What came since then was not from a step.
             (tabs.blind, tabs.lost) = (true, true);
         }
@@ -1343,12 +1368,24 @@ impl Engine {
             }
         }
     }
+    /// Writes down in a window that is known whose this new page is. Returns the tabs it has now.
+    async fn page_of(&self, id: &str, pid: u32, n: i64, mine: bool) -> Option<Vec<i64>> {
+        let wid = number(id);
+        let now = blocking(move || native::tab_ids(pid, wid)).await;
+        let now = now.ok().flatten();
+        let been = been_there(id);
+        if let Some(t) = TABS.lock().unwrap().get_mut(id)
+            && let Some(tab) = native::tab_id(n)
+        {
+            t.been |= been;
+            t.opened(now.as_deref().unwrap_or_default(), tab, mine);
+        }
+        now
+    }
     /// An agent opened a page in a window that was there. Links in it can open more.
     async fn page_in(&self, who: &str, app: &str, pid: u32, id: String, n: i64) {
         journal(who, app, pid, What::Tab(id.clone(), n));
-        let wid = number(&id);
-        let seen = blocking(move || native::tab_ids(pid, wid)).await;
-        let seen = seen.ok().flatten();
+        let seen = self.page_of(&id, pid, n, owns(who, &id)).await;
         let mut t = Tabs::new(pid, app);
         (t.theirs, t.step) = (true, false);
         // Without them all in it would be new at the next look.
@@ -2253,6 +2290,7 @@ impl Engine {
         let id = format!("w-{wid}");
         let w = wins.iter().find(|w| w["windowId"] == id.as_str())?;
         if show {
+            self.page_of(&id, pid, n, false).await;
             native::tab_forget(n);
         } else {
             self.page_in(own, string(&w["app"]), pid, id, n).await;
@@ -2411,6 +2449,44 @@ fn tabs_of_the_user_and_of_the_agent() {
     assert!(t.look(Some(vec![1, 4]), false, false));
     assert!(t.look(Some(vec![]), false, false));
 }
+#[test]
+fn a_page_that_is_opened_has_an_owner() {
+    // The person works in other windows all the time, and the pages open long after the last step.
+    let safari = || {
+        let mut t = Tabs::new(1, "Safari");
+        assert!(!t.look(Some(vec![]), false, false));
+        t
+    };
+    let mut t = safari();
+    t.opened(&[1, 2], 2, true);
+    t.know(vec![1, 2]);
+    t.opened(&[1, 2, 3], 3, true);
+    t.know(vec![1, 2, 3]);
+    assert!(!t.look(Some(vec![1, 2, 3]), false, false));
+    // They are closed one by one, up to the first page. Then it goes on with more.
+    assert!(!t.look(Some(vec![1, 2]), false, false));
+    assert!(!t.look(Some(vec![]), false, false));
+    t.opened(&[7, 8], 8, true);
+    assert!(!t.look(Some(vec![7, 8]), false, false));
+    // One for the user, or of another agent.
+    t.opened(&[7, 8, 9], 9, false);
+    assert!(t.look(Some(vec![7, 8, 9]), false, false));
+    assert_eq!(t.closing(), [7, 8]);
+    let mut t = safari();
+    t.opened(&[1, 2], 2, false);
+    assert!(t.look(Some(vec![1, 2]), false, false));
+    assert_eq!(t.closing(), [1]);
+    // The user was in that window, or has opened one more in it: the first page can be theirs.
+    let mut t = safari();
+    t.been = true;
+    t.opened(&[1, 2], 2, true);
+    assert!(t.look(Some(vec![1, 2]), false, false));
+    assert_eq!(t.closing(), [2]);
+    let mut t = safari();
+    t.opened(&[1, 2, 3], 3, true);
+    assert!(t.look(Some(vec![1, 2, 3]), false, false));
+    assert_eq!(t.closing(), [3]);
+}
 
 #[cfg(target_os = "macos")]
 pub mod native {
@@ -2438,6 +2514,7 @@ pub mod native {
         fn zoop_tab_shown(pid: u32, wid: u32) -> std::ffi::c_long;
         fn zoop_tab_title(n: std::ffi::c_long, buf: *mut c_char, cap: usize) -> i32;
         fn zoop_tab_forget(n: std::ffi::c_long);
+        fn zoop_tab_id(n: i64) -> i64;
         fn zoop_tab_there(pid: u32, wid: u32, n: std::ffi::c_long) -> i32;
         fn zoop_tab_close(pid: u32, wid: u32, n: std::ffi::c_long) -> i32;
         fn zoop_tab_by(pid: u32, wid: u32, id: std::ffi::c_long) -> std::ffi::c_long;
@@ -2594,6 +2671,11 @@ pub mod native {
     }
     pub fn tab_forget(n: i64) {
         unsafe { zoop_tab_forget(n) }
+    }
+    /// The number that this tab has among those of its window.
+    pub fn tab_id(n: i64) -> Option<i64> {
+        let id = unsafe { zoop_tab_id(n) };
+        (id != 0).then_some(id)
     }
     pub fn tab_there(pid: u32, wid: usize, n: i64) -> bool {
         unsafe { zoop_tab_there(pid, wid as u32, n) > 0 }
