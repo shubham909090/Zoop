@@ -1579,6 +1579,10 @@ int zoop_picked(unsigned int pid, unsigned int wid, char *buffer, size_t capacit
         return [[lines componentsJoinedByString:@"\n"] getCString:buffer maxLength:capacity encoding:NSUTF8StringEncoding];
     }
 }
+// Goes up each time somebody copies something. What that is, is not read.
+long zoop_copies(void) {
+    @autoreleasepool { return (long)NSPasteboard.generalPasteboard.changeCount; }
+}
 // The window of an app that is in front already, over those of other apps.
 int zoop_raise(unsigned int pid, unsigned int wid) {
     @autoreleasepool {

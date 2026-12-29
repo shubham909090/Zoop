@@ -2399,6 +2399,7 @@ pub mod native {
         fn zoop_let_go(x: f64, y: f64);
         fn zoop_peek(pid: u32, wid: u32) -> i32;
         fn zoop_raise(pid: u32, wid: u32) -> i32;
+        fn zoop_copies() -> std::ffi::c_long;
         fn zoop_only(pid: u32, wid: u32, x: f64, y: f64) -> i32;
         fn zoop_bring_text(pid: u32, wid: u32, words: *const c_char) -> i32;
         fn zoop_text_at(pid: u32, x: f64, y: f64, buffer: *mut c_char, capacity: usize) -> i32;
@@ -2589,6 +2590,10 @@ pub mod native {
     /// Puts the window of the app in front over those of other apps.
     pub fn raise(pid: u32, wid: usize) -> bool {
         unsafe { zoop_raise(pid, wid as u32) == 1 }
+    }
+    /// Another number means that something was copied since.
+    pub fn copies() -> i64 {
+        unsafe { zoop_copies() }
     }
     /// Of all that is chosen in a list of files, only the one at this place stays chosen.
     pub fn only(pid: u32, wid: usize, (x, y): (i64, i64)) -> bool {

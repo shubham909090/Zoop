@@ -30,7 +30,7 @@ export type Navigation =
   | { op: 'scroll'; ref: string; direction: string; amount: number }
   | { op: 'scroll'; ref: string; to: string }
   // part: words in that text box, which are selected first. What is typed takes their place.
-  | { op: 'press'; windowId: string; key: string; into?: string; part?: string; picked?: string }
+  | { op: 'press'; windowId: string; key: string; into?: string; part?: string; picked?: string; copies?: number }
   | { op: 'press'; windowId: string; text: string; into?: string; part?: string }
   // A table cell by cell, or several lines, where nothing takes them in one go.
   // over: what is in the box goes first.
@@ -167,7 +167,10 @@ export function navigation(r: Record<string, unknown>): Navigation {
       const picked = r.picked === undefined ? {} : { picked: r.picked };
       if (r.picked !== undefined && (typeof r.picked !== 'string' || !r.picked || r.picked.length > 2000 || /\p{Cc}/u.test(r.picked)))
         throw new Error('Give the full path of the file that is selected.');
-      return { op: 'press', windowId: field('windowId'), key, ...inBox, ...picked as { picked?: string } };
+      // Only while nothing else was copied since.
+      if (r.copies !== undefined && !Number.isSafeInteger(r.copies)) throw new Error('Give the number of copies.');
+      const copies = r.copies === undefined ? {} : { copies: r.copies as number };
+      return { op: 'press', windowId: field('windowId'), key, ...inBox, ...picked as { picked?: string }, ...copies };
     }
     default: throw new Error('Unknown navigation action.');
   }

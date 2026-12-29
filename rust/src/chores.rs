@@ -444,15 +444,25 @@ impl Simple {
         // this folder just now: the person can have gone to another one with such a file.
         let (dir, last) = split(path).context("Path")?;
         let alone = |s: &Self, one: &str| {
-            let new = |f: &Folder| f.new && same_path(&f.path, dir);
             no_path(one).is_some_and(|(place, name)| {
+                let there = |f: &Folder| f.new && same_path(&f.path, dir);
                 same_path(name, last)
-                    && s.folder.as_ref().is_some_and(new)
+                    && s.folder.as_ref().is_some_and(there)
                     && (place.is_empty() || same_path(place, dir) || s.went(place, dir))
             })
         };
+        // Some disks have a Photo.png next to a photo.png.
+        let label = one.label.as_str();
+        let twin = |real: &str| {
+            let name = real.rsplit(SEP).next().unwrap_or(real);
+            let other = |n: &str| n != label && n.to_lowercase() == label.to_lowercase();
+            other(name) || other(stem(name))
+        };
         let only = |s: &Self, link: bool| match s.picked.as_slice() {
-            [one] if same_path(one, path) || alone(s, one) || link && s.linked(one, path) => {
+            [one]
+                if !twin(one)
+                    && (same_path(one, path) || alone(s, one) || link && s.linked(one, path)) =>
+            {
                 Some(one.clone())
             }
             _ => None,
@@ -489,15 +499,19 @@ impl Simple {
         let Some(((dir, name), (asked, last))) = split(real).zip(split(path)) else {
             return false;
         };
-        same_path(dir, &self.place.1)
-            && bare(name) == bare(last)
+        bare(name) == bare(last)
             && self.folder.as_ref().is_some_and(|f| f.new)
             && self.went(dir, asked)
     }
     /// Asked for this folder, Finder went to `place`, which it says is another one with that name.
     #[cfg(target_os = "macos")]
     fn went(&self, place: &str, asked: &str) -> bool {
-        same_end(place, asked) && !self.before.as_deref().is_some_and(|b| same_path(b, place))
+        // In columns the last one can be in the folder that is selected. An empty one says nothing.
+        let there = self.folder.as_ref().map_or("", |f| f.place.as_str());
+        let there = [there, &self.place.1][usize::from(there.is_empty())];
+        same_end(place, asked)
+            && same_path(place, there)
+            && !self.before.as_deref().is_some_and(|b| same_path(b, place))
     }
     /// The copy that Finder made of this one, by its path. It is selected then, and nothing that
     /// comes into the folder at the same moment is.
@@ -656,6 +670,7 @@ impl Simple {
         self.folder = Some(Folder {
             window: id.clone(),
             path: path.to_owned(),
+            place: self.place.1.clone(),
             new: true,
         });
         Ok(id)
@@ -768,7 +783,9 @@ impl Simple {
                 self.until(&id, &goal, true).await?;
             }
             _ => {
-                self.engine(on(&id, "cmd+c", &real)).await?;
+                let mut copy = on(&id, "cmd+c", &real);
+                copy["copies"] = json!(0);
+                let copied = self.engine(copy).await?["copies"].take();
                 let to = self.folder(&plan.folder, false).await?;
                 for name in [was, &plan.name] {
                     self.in_list(&to, name).await?;
@@ -778,7 +795,7 @@ impl Simple {
                     What::Copy => "cmd+v",
                     _ => "cmd+option+v",
                 };
-                self.engine(json!({"op":"press","windowId":to,"key":paste}))
+                self.engine(json!({"op":"press","windowId":to,"key":paste,"copies":copied}))
                     .await?;
                 let there = format!("{}{SEP}{was}", plan.folder);
                 self.until(&to, &there, true).await?;
@@ -872,6 +889,8 @@ fn finder_asks(w: &&V) -> bool {
 pub(super) struct Folder {
     window: String,
     path: String,
+    /// Where that is, as Finder says.
+    place: String,
     /// Finder went there for this very chore.
     new: bool,
 }

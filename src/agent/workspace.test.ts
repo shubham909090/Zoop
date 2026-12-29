@@ -376,6 +376,10 @@ test('CLI options', () => {
   );
   assert.deepEqual(parseCliArgs(['type', 'w-1', 'Trip', 'Plan']), engine({ op: 'press', windowId: 'w-1', text: 'Trip Plan' }));
   assert.throws(() => parseEngineRequest({ op: 'press', windowId: 'w-1', text: 'a\nb' }), /one line/);
+  // A file is pasted only while nothing else was copied since.
+  const paste = { op: 'press', windowId: 'w-1', key: 'cmd+v', copies: 7 };
+  assert.deepEqual(parseEngineRequest(paste), paste);
+  assert.throws(() => parseEngineRequest({ ...paste, copies: 'x' }), /number of copies/);
   assert.throws(() => parseEngineRequest({ op: 'press', windowId: 'w-1', text: 'a', key: 'return' }), /one line/);
   assert.deepEqual(parseCliArgs(['terminal', 'ls', '--all']), engine({ op: 'terminal', command: 'ls --all' }));
   assert.throws(() => parseCliArgs(['windows', '--bogus']), /Unknown option/);

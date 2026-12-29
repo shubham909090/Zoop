@@ -2287,7 +2287,24 @@ impl Engine {
     }
     // The action state machine is large; keep it on the heap so callers stay small.
     pub async fn one(&self, r: &V) -> Result<V> {
-        let done = Box::pin(self.one_inner(r)).await;
+        #[cfg(target_os = "macos")]
+        let copies =
+            (r["key"] == "cmd+c" && r["copies"].is_i64()).then(crate::tidy::native::copies);
+        #[cfg_attr(windows, allow(unused_mut))]
+        let mut done = Box::pin(self.one_inner(r)).await;
+        // Finder takes a moment to copy. The paste after it is only for this copy.
+        #[cfg(target_os = "macos")]
+        if let (Some(before), Ok(v)) = (copies, &mut done) {
+            let start = Instant::now();
+            while crate::tidy::native::copies() == before {
+                ensure!(
+                    start.elapsed() < Duration::from_secs(4),
+                    "Nothing was copied. Try again in a moment."
+                );
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            v["copies"] = json!(crate::tidy::native::copies());
+        }
         if !matches!(string(&r["op"]), "status" | "windows" | "snapshot" | "look") {
             let did = self.did.lock().unwrap().take();
             if let Some((id, did, title)) = did.filter(|_| done.is_ok()) {
@@ -3931,6 +3948,14 @@ impl Engine {
                     ensure!(
                         matches!(now.as_slice(), [one] if one == file),
                         "Another file is selected there now. No key sent."
+                    );
+                }
+                #[cfg(target_os = "macos")]
+                if let Some(n) = r["copies"].as_i64().filter(|_| key != "cmd+c") {
+                    let now = tokio::task::spawn_blocking(crate::tidy::native::copies).await?;
+                    ensure!(
+                        now == n,
+                        "The user copied something else just now, so nothing was put there. Send the same call again."
                     );
                 }
                 if let Some(t) = text {
