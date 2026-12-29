@@ -408,9 +408,9 @@ await job('the menu of a file', async () => {
   const file = /notes\.txt/.test(r.text) ? 'notes.txt' : 'notes';
   r = await call('click', { control: file, how: 'right' });
   if (win) {
-    need(r.failed && /press_key f2/.test(r.text), 'it does not say which key does it');
+    need(r.failed && /delete a file: files/.test(r.text), 'it does not say what does it');
     r = await call('click', { control: file });
-    need(/press_key f2/.test(r.text), 'a click on a file does not say what comes next');
+    need(/delete it: files/.test(r.text), 'a click on a file does not say what comes next');
     // To write into the name of a file is to rename it.
     r = await call('type_text', { control: file, text: file.replace('notes', 'old notes') });
     need(await until(() => existsSync(join(place, 'old notes.txt'))), 'the file has not got its new name');
@@ -471,9 +471,7 @@ await job('open a file by its path, and one that is not there', async () => {
 await job('make a folder', async () => {
   const papers = join(folder, 'Papers');
   let r = await call('open_app', { name: papers });
-  const way = r.text.match(/To make a new folder here: (click|press_key) ([^\n]+?)\.(?:\s|$)/);
-  need(way, 'the way is not told');
-  r = way[1] === 'click' ? await call('click', { control: way[2] }) : await call('press_key', { key: way[2] });
+  r = await call('press_key', { key: win ? 'ctrl+shift+n' : 'cmd+shift+n' });
   need(!r.failed, 'no new folder came');
   r = await call('type_text', { text: 'Old letters', enter: true });
   need(await until(() => existsSync(join(papers, 'Old letters'))), 'the folder is not there');
@@ -482,6 +480,41 @@ await job('make a folder', async () => {
   r = await call('press_key', { key: win ? 'ctrl+shift+n' : 'cmd+shift+n' });
   r = await call('type_text', { control: win ? 'New folder' : 'untitled folder', text: 'Bills', enter: true });
   need(!r.failed && await until(() => existsSync(join(papers, 'Bills'))), 'the second folder has not got its name');
+});
+
+await job('file chores, each in one step', async () => {
+  const place = join(folder, 'Chores'), at = (...n) => join(place, ...n);
+  mkdirSync(place, { recursive: true });
+  for (const n of ['guests', 'order', 'keep']) writeFileSync(at(`${n}.txt`), n);
+  const files = (action, name, to) => call('files', { action, path: at(name), ...(to && { to }) });
+  const right = async (r, done, what) => need(!r.failed && await until(done), what);
+  await right(await files('new_folder', 'Archive'), () => existsSync(at('Archive')), 'no folder');
+  await right(await files('rename', 'guests.txt', 'friends.txt'), () => existsSync(at('friends.txt')) && !existsSync(at('guests.txt')), 'no new name');
+  await right(await files('copy', 'friends.txt', 'party.txt'), () => existsSync(at('party.txt')) && existsSync(at('friends.txt')), 'no copy');
+  await right(await files('move', 'order.txt', at('Archive')), () => existsSync(at('Archive', 'order.txt')) && !existsSync(at('order.txt')), 'not moved');
+  await right(await files('copy', 'friends.txt', at('Archive')), () => existsSync(at('Archive', 'friends.txt')) && existsSync(at('friends.txt')), 'no copy in the other folder');
+  await right(await files('zip', 'party.txt'), () => readdirSync(place).some((n) => /party.*\.zip$/.test(n)), 'no zip file');
+  await right(await files('delete', 'party.txt'), () => !existsSync(at('party.txt')), 'not deleted');
+  // Nothing is ever replaced, and what is not there is said.
+  for (const [action, name, to] of [['rename', 'friends.txt', 'keep.txt'], ['copy', 'friends.txt', 'keep.txt'], ['move', 'friends.txt', at('Archive')], ['new_folder', 'Archive'], ['rename', 'nobody.txt', 'x.txt']]) {
+    const r = await files(action, name, to);
+    need(r.failed, `${action} ${name} was not refused`);
+  }
+  await pause(500);
+  need(['keep', 'friends'].every((n) => existsSync(at(`${n}.txt`))) && readFileSync(at('keep.txt'), 'utf8') === 'keep', 'a file was lost');
+});
+
+await job('change words of a text, and add a line', async () => {
+  const file = join(folder, 'Papers', 'visit.txt');
+  writeFileSync(file, ['Dear Ana', 'the plumber comes on Thursday', 'Bye'].join(win ? '\r\n' : '\n'));
+  await call('open_app', { name: file });
+  let r = await call('change_text', { old: 'plumber', new: 'electrician' });
+  need(!r.failed, 'the word was not changed');
+  r = await call('change_text', { new: 'P.S. Bring a key' });
+  need(!r.failed, 'the line was not added');
+  await call('press_key', { key: `${mod}+s` });
+  const right = 'Dear Ana\nthe electrician comes on Thursday\nBye\nP.S. Bring a key';
+  need(await until(() => readFileSync(file, 'utf8').replace(/\r\n?/g, '\n').trim() === right), `the file says: ${readFileSync(file, 'utf8')}`);
 });
 
 await job('drag a file into a folder', async () => {

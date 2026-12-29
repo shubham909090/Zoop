@@ -815,6 +815,8 @@ pub struct Simple {
     warned: std::collections::HashSet<String>,
     /// The box for the name of this file was opened with the last key.
     naming: Option<(String, String)>,
+    /// This window asks whether a file may be replaced, and whether a yes was held back already.
+    taken: Option<(String, bool)>,
 }
 struct Boxed {
     window: String,
@@ -1992,6 +1994,7 @@ impl Simple {
             cursor: None,
             boxed: None,
             naming: None,
+            taken: None,
             warned: Default::default(),
         }
     }
@@ -2941,8 +2944,10 @@ impl Simple {
             said.iter()
                 .any(|s| s.contains("already exists") && s.contains("replace"))
         };
+        let held = self.taken.take().filter(|(window, _)| window == id);
         if all.len() < 30 && all.iter().any(taken) {
             out += TAKEN;
+            self.taken = Some(held.unwrap_or((id.to_owned(), false)));
         }
         if v["filesLeftOut"] == true {
             out += "This folder has too many files to list them here.\n";
@@ -4661,6 +4666,17 @@ impl Simple {
                     }
                 }
                 let c = self.control(args, Kind::Any).await?;
+                // This is how small models lose a file of the user that they only had to change.
+                let yes = ["yes", "replace", "overwrite", "ok"].contains(&c.name.as_str());
+                if let Some((window, held)) = &mut self.taken
+                    && yes
+                    && *window == c.window
+                    && !std::mem::replace(held, true)
+                {
+                    bail!(
+                        "Nothing was clicked yet, because this deletes all that is in that file now. Only if the user asked you to replace the file: send the same call again. If not: click No or Cancel, and open_app the file itself to change it."
+                    );
+                }
                 // In a menu every click only picks.
                 let pick = c.role == "menuitem";
                 let right = !(pick && self.menu) && (kind.contains("right") || kind == "secondary");
@@ -8594,6 +8610,26 @@ mod tests {
         assert!(unsaved("TextEdit", "Untitled 2") && unsaved("WINWORD.EXE", "Document1 - Word"));
         assert!(unsaved("Notepad.exe", "*Shopping list - Notepad"));
         assert!(!unsaved("TextEdit", "notes.txt") && !unsaved("Safari", "Untitled"));
+    }
+    #[tokio::test]
+    async fn a_file_is_not_replaced_by_one_yes() {
+        let (mut s, _, _, log) = scene(json!([
+            {"role":"statictext","name":"plan.txt already exists.\nDo you want to replace it?"},
+            {"role":"button","name":"Yes","ref":"@a:1"},{"role":"button","name":"No","ref":"@a:2"}]));
+        let clicks = || {
+            log.lock()
+                .unwrap()
+                .iter()
+                .filter(|r| r["op"] == "click")
+                .count()
+        };
+        s.call("read_window", &json!({})).await;
+        let (text, _, failed) = s.call("click", &json!({"control":"Yes"})).await;
+        assert!(failed && text.contains("Only if the user asked"), "{text}");
+        assert_eq!(clicks(), 0);
+        assert!(!s.call("click", &json!({"control":"No"})).await.2);
+        assert!(!s.call("click", &json!({"control":"Yes"})).await.2);
+        assert_eq!(clicks(), 2);
     }
     #[tokio::test]
     async fn a_number_on_the_page_is_no_number_of_a_control() {
