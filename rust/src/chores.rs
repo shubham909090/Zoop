@@ -528,15 +528,24 @@ impl Simple {
                     .zip(split(path))
                     .is_some_and(|((a, x), (b, y))| same_path(a, b) && bare(stem(x)) == bare(y))
         };
-        // Finder does not always tell what is selected, and then the list still shows it.
-        let on = |c: &Control| c.window == self.place.0 && self.is_file(c) && is_file(c, last);
         same_path(place, path)
             || matches!(self.picked.as_slice(), [one] if file(one))
-            || self.picked.is_empty()
-                && split(path).is_some_and(|(dir, _)| same_path(place, dir))
-                && self.controls.iter().any(on)
+            || self.on_it(path)
             // Nothing in an empty folder tells where it is. And a link has another path.
             || bare(&self.title) == bare(last) && (place.is_empty() || !same_path(place, was))
+    }
+    /// This file is selected in its folder. Finder does not always tell, and then the list still shows
+    /// it.
+    #[cfg(target_os = "macos")]
+    fn on_it(&self, path: &str) -> bool {
+        self.picked.iter().any(|p| same_path(p, path))
+            || self.picked.is_empty()
+                && split(path).is_some_and(|(dir, name)| {
+                    let on = |c: &Control| {
+                        c.window == self.place.0 && self.is_file(c) && is_file(c, name)
+                    };
+                    same_path(&self.place.1, dir) && self.controls.iter().any(on)
+                })
     }
     /// Where Finder went when there is no such place.
     pub(super) fn instead(&self) -> String {
@@ -573,7 +582,7 @@ impl Simple {
         let id = self.target("").await?;
         // A file is not opened but selected in its folder.
         ensure!(
-            same_path(&self.place.1, path) || !self.picked.iter().any(|p| same_path(p, path)),
+            same_path(&self.place.1, path) || !self.on_it(path),
             "Nothing was done: {path} is not a folder."
         );
         self.folder = Some(Folder {

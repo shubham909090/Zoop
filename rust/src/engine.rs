@@ -331,7 +331,7 @@ pub struct Engine {
     pub file: Mutex<Option<Instant>>,
     /// The window each file was opened in, by its path.
     #[cfg(windows)]
-    shows: Mutex<HashMap<String, String>>,
+    shows: Mutex<HashMap<String, Shown>>,
     /// The shortcut that put the cursor in a box of a browser or the Explorer, and what was typed there.
     pub way: Mutex<HashMap<String, Way>>,
     /// What the step that is on now does in the page of a browser window.
@@ -420,6 +420,37 @@ impl Way {
             }
         }
         steps
+    }
+}
+/// The window a file was opened in.
+#[cfg(any(windows, test))]
+struct Shown {
+    window: String,
+    /// It had changes that were not saved, and when the file was written last before that.
+    changed: bool,
+    written: Option<std::time::SystemTime>,
+}
+#[cfg(any(windows, test))]
+impl Shown {
+    fn new(window: &str, path: &str) -> Self {
+        Self {
+            window: window.to_owned(),
+            changed: false,
+            written: Self::written(path),
+        }
+    }
+    fn written(path: &str) -> Option<std::time::SystemTime> {
+        fs::metadata(path).and_then(|m| m.modified()).ok()
+    }
+    /// Its changes are saved now, and this file is as old as before: it was saved as another one, which
+    /// can have the same name. False when the window no longer shows this file.
+    fn still(&mut self, path: &str, title: &str) -> bool {
+        if title.starts_with('*') {
+            self.changed = true;
+            return true;
+        }
+        let was = std::mem::replace(&mut self.written, Self::written(path));
+        !std::mem::take(&mut self.changed) || was != self.written
     }
 }
 /// A menu that a step can have opened in a window.
@@ -640,7 +671,7 @@ impl Engine {
     #[cfg(windows)]
     fn not_saved(&self, path: &str, wins: &[V]) -> Option<V> {
         let shows = self.shows.lock().unwrap();
-        let id = shows.get(&path.to_lowercase())?;
+        let id = &shows.get(&path.to_lowercase())?.window;
         let w = wins.iter().find(|w| w["windowId"] == id.as_str())?;
         let title = string(&w["title"]);
         let same = title.starts_with('*') && w["minimized"] != true;
@@ -653,23 +684,15 @@ impl Engine {
         let Some(w) = wins.iter().find(of_it) else {
             return;
         };
-        let id = string(&w["windowId"]).to_owned();
+        let id = string(&w["windowId"]);
         let mut shows = self.shows.lock().unwrap();
-        shows.retain(|_, w| *w != id);
-        shows.insert(path.to_lowercase(), id);
+        shows.retain(|_, w| w.window != id);
+        shows.insert(path.to_lowercase(), Shown::new(id, path));
     }
     /// The words that can be seen in a window. The system's own reader finds them in its picture, in
     /// a process that ends with it. Nothing is kept.
     async fn words(&self, id: &str, pid: u64) -> Result<V> {
-        let public = || {
-            let guard = self.fallback.lock().unwrap();
-            ensure!(
-                !guard.full && !guard.blocked.contains(id),
-                "Owner input required. No picture was read."
-            );
-            Ok(())
-        };
-        public()?;
+        self.public(id)?;
         ensure!(
             !no_pictures(),
             "Zoop has no Screen Recording, so this window has no picture. (PERM_DENIED)"
@@ -723,12 +746,22 @@ impl Engine {
             .await
             .context("The picture of this window could not be read.")?;
         // The list of the window can have said so only just now.
-        public()?;
+        self.public(id)?;
         Ok(seen)
+    }
+    /// Nothing in this window is only for the user to see, as far as is known.
+    fn public(&self, id: &str) -> Result<()> {
+        let guard = self.fallback.lock().unwrap();
+        ensure!(
+            !guard.full && !guard.blocked.contains(id),
+            "Owner input required. No picture was read."
+        );
+        Ok(())
     }
     /// The words that show in a window. `told`: also the texts it says are there, where its
     /// picture could not be read.
     async fn shown(&self, id: &str, owner: &(u64, String), told: bool) -> Result<V> {
+        self.public(id)?;
         let picture = self.words(id, owner.0).await;
         // The window still says which texts it has, and where.
         let blind = told && picture.is_err() && no_pictures();
@@ -1555,6 +1588,11 @@ impl Engine {
             }
         }
         self.messages.lock().unwrap().extend(known);
+        #[cfg(windows)]
+        self.shows.lock().unwrap().retain(|path, shown| {
+            let w = wins.iter().find(|w| w["windowId"] == shown.window.as_str());
+            w.is_none_or(|w| shown.still(path, string(&w["title"])))
+        });
         let ids = wins.iter().map(|w| string(&w["windowId"]));
         let mut arrivals = self.arrivals.lock().unwrap();
         // A browser keeps windows that nobody sees, and shows them again now and then.
@@ -4181,8 +4219,9 @@ impl Engine {
         }
         #[cfg(target_os = "macos")]
         self.menu_away(r).await;
-        // What several steps do to a window is not followed.
-        if matches!(op, "batch" | "flow") {
+        // What several steps do to a window is not followed. And a new page can open in any of them, so
+        // that what was typed was for the one before.
+        if matches!(op, "batch" | "flow" | "launch") {
             self.way.lock().unwrap().clear();
         }
         let done = match op {
@@ -5516,6 +5555,29 @@ esac
     assert!(string(&found["next"]).contains("plain text"));
     let whole = e.run(&json!({"op":"snapshot","windowId":"w-1"})).await;
     assert!(format!("{:#}", whole.unwrap_err()).contains("--query"));
+    Ok(())
+}
+
+#[test]
+fn a_file_saved_as_another_one_is_not_what_its_window_shows() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("plan.txt");
+    fs::write(&file, "one")?;
+    let path = file.to_str().context("Path")?;
+    let mut shown = Shown::new("w-1", path);
+    assert_eq!(shown.window, "w-1");
+    for title in ["plan.txt", "*plan.txt", "*plan.txt"] {
+        assert!(shown.still(path, title));
+    }
+    // Saved, and changed once more.
+    let later = std::time::SystemTime::now() + Duration::from_secs(5);
+    fs::File::options()
+        .write(true)
+        .open(&file)?
+        .set_modified(later)?;
+    assert!(shown.still(path, "plan.txt") && shown.still(path, "*plan.txt"));
+    // Saved in another folder, with the same name.
+    assert!(!shown.still(path, "plan.txt"));
     Ok(())
 }
 

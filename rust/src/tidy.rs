@@ -748,7 +748,8 @@ fn write_down() -> V {
         .iter()
         .map(|(id, t)| {
             let t = json!({"pid":t.pid,"browser":t.browser,"strip":t.strip,"theirs":t.theirs,
-                "seen":t.seen,"own":t.own,"links":t.links,"used":t.used});
+                "seen":t.seen,"own":t.own,"links":t.links,"used":t.used,
+                "restored":t.restored,"bare":t.bare});
             (id.clone(), t)
         })
         .collect();
@@ -830,7 +831,8 @@ fn read_back(had: &V, born: impl Fn(u32) -> Option<u64>) {
     for (id, t) in had["tabs"].as_object().into_iter().flatten() {
         if let Some(tabs) = TABS.lock().unwrap().get_mut(id) {
             (tabs.seen, tabs.own) = (numbers(&t["seen"]), numbers(&t["own"]));
-            tabs.links = numbers(&t["links"]);
+            (tabs.links, tabs.restored) = (numbers(&t["links"]), numbers(&t["restored"]));
+            tabs.bare = t["bare"] == true;
             tabs.theirs = t["theirs"] == true;
             tabs.used = t["used"] == true;
             tabs.step = false;
@@ -847,6 +849,7 @@ fn what_agents_opened_is_known_after_a_new_start() {
     journal(who, "Notes", 72, What::Window("w-7002".into()));
     STARTED.lock().unwrap().insert(71, who.to_owned());
     TABS.lock().unwrap().get_mut("w-7001").unwrap().own = vec![5];
+    TABS.lock().unwrap().get_mut("w-7001").unwrap().restored = vec![4];
     let mut book = write_down();
     for o in book["opened"][who].as_array_mut().unwrap() {
         o["born"] = json!(1000);
@@ -863,7 +866,7 @@ fn what_agents_opened_is_known_after_a_new_start() {
     assert!(mine.iter().all(|o| o.pid == 71));
     assert_eq!(STARTED.lock().unwrap().remove(&71).as_deref(), Some(who));
     let tabs = TABS.lock().unwrap().remove("w-7001").unwrap();
-    assert!(tabs.own == [5] && tabs.lost && !tabs.step);
+    assert!(tabs.own == [5] && tabs.restored == [4] && tabs.lost && !tabs.step);
     // A tab that came up while Zoop was away is the person's.
     let mut tabs = tabs;
     assert!(tabs.look(Some(vec![5, 6]), false, true));
