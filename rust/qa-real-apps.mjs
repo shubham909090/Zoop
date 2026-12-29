@@ -92,6 +92,8 @@ const pages = {
 <canvas id=c width=420 height=150 onclick="did(event.offsetY<75?'drawing start':'drawing stop')"></canvas>
 <div contenteditable=true role=textbox aria-label=Message style="border:1px solid;min-height:40px" onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();did('sent '+this.innerText.trim().split(/\\n+/).join(' / '))}"></div>
 <script>const k=c.getContext('2d');k.font='28px sans-serif';k.fillText('Start game',20,45);k.fillText('Leave table',20,120)</script>`,
+  '/letter': `<title>Letter</title><h1>Letter</h1><p><label>Notes<br><textarea rows=5 cols=50>Ring twice.\nLeave it at the back door.\nCall before Monday.</textarea></label>
+<div contenteditable role=textbox aria-multiline=true aria-label=Letter style="border:1px solid;padding:8px"><p>Dear Ben,</p><p>see you on <b>Monday</b> at noon.</p><p>Ana</p></div><button onclick="did('letter '+[...document.querySelectorAll('[contenteditable] p')].map(x=>x.textContent.replace(/\\s/g,' ')).join(' / ')+' | '+document.querySelector('textarea').value.split('\\n').join(' / '))">Send</button>`,
   '/theirs': `<title>Of the person</title><h1>Of the person</h1>`,
   '/slow': `<title>Report</title><h1>Report</h1><button onclick="setTimeout(()=>{document.querySelector('p').textContent='Report ready: 42 pages'},2500)">Make report</button><p>Nothing yet</p>`,
 };
@@ -219,6 +221,18 @@ await job('several lines into a box that Enter sends', async () => {
   need(done.includes('sent Hello Ana / see you at five sharp'), `something else was sent: ${done.at(-1)}`);
 });
 
+await job('change a few words of a letter on a page', async () => {
+  await call('open_website', { url: `${site}/letter` });
+  for (const [was, now] of [['at noon', 'at ten'], ['Dear Ben,', 'Dear Bella,'], ['Ring twice.', 'Ring once.'], ['Call before Monday.', 'Call on Friday.']]) {
+    const r = await call('type_text', { control: was, text: now });
+    need(!r.failed, `"${was}" was not changed`);
+  }
+  await call('click', { control: 'Send' });
+  need(await has('letter '), 'the letter was not sent');
+  const sent = done.findLast((d) => d.startsWith('letter ')), right = 'letter Dear Bella, / see you on Monday at ten. / Ana | Ring once. / Leave it at the back door. / Call on Friday.';
+  need(sent === right, `it says: ${sent}`);
+});
+
 if (win) await job('the person keeps the front', async () => {
   works('in-front');
   let r = await call('open_app', { name: 'Calculator' });
@@ -325,6 +339,23 @@ await job('go to a folder and rename a file', async () => {
   await call('press_key', { key: win ? 'f2' : 'enter' });
   await call('type_text', { text: file.replace('bills', 'January bills'), enter: true });
   need(await until(() => existsSync(join(place, 'January bills.txt'))), 'the file has not got its new name');
+});
+
+await job('read a long file to its end, change one line, save it', async () => {
+  const file = join(folder, 'Papers', 'plan.txt'), nl = win ? '\r\n' : '\n';
+  const all = Array.from({ length: 90 }, (_, i) => `Point ${i + 1} of the plan`);
+  all.splice(40, 0, 'Day: Tuesday');
+  all.push('The code word is marble');
+  writeFileSync(file, all.join(nl));
+  let r = await call('open_app', { name: file });
+  need(!r.failed, 'the file was not opened');
+  r = await call('read_window', { find: 'code word' });
+  need(/marble/.test(r.text), 'its last line is not shown');
+  r = await call('type_text', { control: 'Day: Tuesday', text: 'Day: Friday' });
+  need(!r.failed, 'the line was not changed');
+  await call('press_key', { key: `${mod}+s` });
+  const right = all.join('\n').replace('Tuesday', 'Friday');
+  need(await until(() => readFileSync(file, 'utf8').replace(/\r\n?/g, '\n').trim() === right), `the file says: ${readFileSync(file, 'utf8').slice(900, 1200)}`);
 });
 
 await job('open a file by its path, and one that is not there', async () => {
