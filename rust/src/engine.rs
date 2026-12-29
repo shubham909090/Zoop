@@ -228,7 +228,7 @@ async fn only_this(pid: u64, id: &str, at: (i64, i64)) -> Result<bool> {
     }
 }
 /// A page of the browser itself about its new version.
-fn news(url: &str) -> bool {
+pub fn news(url: &str) -> bool {
     let own = url.split_once("://");
     own.is_some_and(|(of, page)| {
         !of.starts_with("http") && ["whats-new", "welcome"].iter().any(|p| page.starts_with(p))

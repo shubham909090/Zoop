@@ -1628,10 +1628,7 @@ impl Engine {
                     } else {
                         // A question from last time is still there: closing again adds nothing.
                         let asked = blocking(move || native::window_asks(pid, wid)).await?;
-                        !asked
-                            && blocking(move || native::window_close(pid, wid)).await?
-                            && (self.gone(&mut wins, pid, id).await?
-                                || !alone_now && self.leave_pages(&mut wins, pid, id).await?)
+                        !asked && self.close_window(&mut wins, pid, id, alone_now).await?
                     };
                     if gone {
                         closed.push(label);
@@ -1905,23 +1902,41 @@ impl Engine {
         }
         Ok(false)
     }
-    /// Safari asks for each tab with typed text, one after the other. After an answer the window
-    /// can still be there, and is told to close again.
-    async fn leave_pages(&self, wins: &mut Vec<V>, pid: u32, id: &str) -> Result<bool> {
+    /// Safari asks for each tab with typed text, one after the other. After an answer, or without
+    /// any question, its window can still be there with an empty page, and is told to close again.
+    /// `alone`: no agent asked for it, so nothing is answered.
+    async fn close_window(
+        &self,
+        wins: &mut Vec<V>,
+        pid: u32,
+        id: &str,
+        alone: bool,
+    ) -> Result<bool> {
         let wid = number(id);
-        for _ in 0..8 {
-            if !blocking(move || native::leave_page(pid, wid)).await? {
-                return Ok(false);
+        let asks = move || native::window_asks(pid, wid);
+        // Other apps can have a question in the window that is not seen as one. Told to close a second
+        // time, they could throw away what was typed.
+        let safari = |w: &V| w["windowId"] == id && w["app"] == "Safari";
+        let again = cfg!(target_os = "macos") && wins.iter().any(safari);
+        let mut told = 0;
+        for _ in 0..12 {
+            self.check()?;
+            if blocking(asks).await? {
+                if alone || !blocking(move || native::leave_page(pid, wid)).await? {
+                    return Ok(false);
+                }
+            } else {
+                // The person can have gone to it meanwhile.
+                if told == 4 || told > 0 && (!again || used(id)) {
+                    return Ok(false);
+                }
+                if !blocking(move || native::window_close(pid, wid)).await? {
+                    return self.gone(wins, pid, id).await;
+                }
+                told += 1;
             }
             if self.gone(wins, pid, id).await? {
                 return Ok(true);
-            }
-            self.check()?;
-            if !blocking(move || native::window_asks(pid, wid)).await?
-                && (!blocking(move || native::window_close(pid, wid)).await?
-                    || self.gone(wins, pid, id).await?)
-            {
-                return Ok(wins.iter().all(|w| w["windowId"] != id));
             }
         }
         Ok(false)
@@ -2193,7 +2208,8 @@ impl Engine {
             let (at, loaded) = blocking(move || native::page(pid, wid))
                 .await?
                 .unwrap_or_default();
-            let page = at.starts_with("http") || at.starts_with("file:");
+            let page =
+                at.starts_with("http") || at.starts_with("file:") || crate::engine::news(&at);
             if page && loaded && at == last {
                 return Ok((at, true));
             }
