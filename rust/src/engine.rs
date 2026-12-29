@@ -1010,6 +1010,18 @@ impl Engine {
         };
         Ok([x, y, wide, high])
     }
+    /// It is still where it was. The person can scroll the list at that moment, and then another
+    /// file is there.
+    async fn stayed(&self, home: &Path, reference: &str, was: [f64; 4]) -> Result<()> {
+        let Ok(now) = self.frame(home, reference).await else {
+            return Ok(());
+        };
+        ensure!(
+            now.iter().zip(was).all(|(a, b)| (a - b).abs() < 4.),
+            "The list moved just now, and another file can be selected. Read the window again."
+        );
+        Ok(())
+    }
     /// One click on the words of something that Windows would click twice (see `pressed_twice`),
     /// and only when these words are what is there.
     async fn click_words(
@@ -3552,10 +3564,15 @@ impl Engine {
             && w.files.get(reference).is_some_and(|f| !f.hidden)
             && w.together.contains(reference)
             && {
-                let [x, y, wide, high] = self.frame(&home, reference).await?;
+                let frame = self.frame(&home, reference).await?;
+                let [x, y, wide, high] = frame;
                 let at = (x + (wide / 2.).min(high * 0.8), y + high / 2.);
                 self.check()?;
-                only_this(owner.0, &id, (at.0 as i64, at.1 as i64)).await?
+                let done = only_this(owner.0, &id, (at.0 as i64, at.1 as i64)).await?;
+                if done {
+                    self.stayed(&home, reference, frame).await?;
+                }
+                done
             };
         let d = match op {
             "click" if alone => {
@@ -3996,16 +4013,25 @@ impl Engine {
                             system::real_key(pid, proven, &k)
                         })
                     };
+                    #[cfg_attr(not(windows), allow(unused_mut))]
                     let mut sent = press().await?;
                     // The app was just moving the cursor by itself, or the computer is busy. No key
-                    // went out, so again, while the cursor is there and the person does nothing.
+                    // went out, so again. Never once the person did anything: they can have chosen
+                    // something else, and the key would go to that.
+                    #[cfg(windows)]
                     for wait in [300, 700, 1200] {
-                        if !cfg!(windows) || sent != Some(false) {
+                        use std::time::Instant;
+                        let theirs = || crate::windows::THEIRS.load(Ordering::Relaxed);
+                        if sent != Some(false) || theirs() {
                             break;
                         }
+                        let last = || Instant::now().checked_sub(crate::tidy::native::idle());
+                        // Until ctrl, which went up again, counts as such.
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                        let before = last().map(|at| at + Duration::from_millis(40));
                         tokio::time::sleep(Duration::from_millis(wait)).await;
                         self.check()?;
-                        if self.pause().await? || !ready().await? {
+                        if last() > before || self.pause().await? || !ready().await? {
                             break;
                         }
                         sent = press().await?;
@@ -4272,7 +4298,8 @@ impl Engine {
                     true => letters(at),
                     false => (at[0] + at[2] / 2., at[1] + at[3] / 2.),
                 };
-                let from = spot(reference, self.frame(&home, reference).await?);
+                let frame = self.frame(&home, reference).await?;
+                let from = spot(reference, frame);
                 let end = self.frame(&home, to).await?;
                 let target = match place {
                     "" => spot(to, end),
@@ -4288,6 +4315,9 @@ impl Engine {
                 // one of several, they stay chosen until a second click cannot come any more.
                 let several = w.together.contains(reference);
                 let alone = several && file.is_some() && only_this(owner.0, &id, from).await?;
+                if alone {
+                    self.stayed(&home, reference, frame).await?;
+                }
                 if !alone && (file.is_some() || several) {
                     done = self.hand(&id, owner.0, from, None, "").await?;
                     let wait = if several || file.is_some_and(|f| f.chosen) {

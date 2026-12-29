@@ -498,12 +498,17 @@ pub fn focus_kind() -> i32 {
     }
 }
 
+/// The last key was held back because the person did something at that moment.
+pub static THEIRS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Sends one shortcut to the app in front, as a hand does it: ctrl is down for a moment before the
 /// letter comes. `front` is the window it is for. A window that has just come to the front hands
 /// the keyboard on to a part of it. When ctrl arrives before that and the letter after it, it is
 /// a letter that is typed. So the keyboard has to stay in one place from before ctrl to the
 /// letter. None for what takes the front away or ends the session.
 pub fn real_key(front: usize, combo: &str) -> Option<bool> {
+    use std::sync::atomic::Ordering::Relaxed;
+    THEIRS.store(false, Relaxed);
+    use ::windows::Win32::System::SystemInformation::GetTickCount;
     use ::windows::Win32::UI::{
         Input::KeyboardAndMouse::{
             GetAsyncKeyState, GetLastInputInfo, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS,
@@ -560,7 +565,9 @@ pub fn real_key(front: usize, combo: &str) -> Option<bool> {
         let _ = unsafe { GetLastInputInfo(&mut last) };
         last.dwTime
     };
-    for _ in 0..4 {
+    for round in 0..4 {
+        // Until ctrl, which just went up again, is the last input.
+        pause(if round > 0 { 40 } else { 0 });
         let (mut place, mut same) = (focus(), 0);
         let (first, before) = (place, input());
         for _ in 0..50 {
@@ -574,11 +581,13 @@ pub fn real_key(front: usize, combo: &str) -> Option<bool> {
         }
         // The app moves the cursor by itself, and the shortcut follows it. Not when the person did.
         if place != first && input() != before {
+            THEIRS.store(true, Relaxed);
             return Some(false);
         }
         let mut ready = held.iter().all(|code| send(*code, false));
+        // What comes after that is the person's. A busy computer tells of ctrl itself late, too.
+        let own = unsafe { GetTickCount() };
         pause(10);
-        let own = input();
         // On a busy computer it takes a moment until ctrl counts as held.
         for _ in 0..12 {
             if held.is_empty() {
@@ -592,7 +601,7 @@ pub fn real_key(front: usize, combo: &str) -> Option<bool> {
         // Without ctrl it would be a letter, and in another app it would be a wrong one.
         ready = ready && held.iter().all(down) && in_front();
         let there = focus() == place;
-        let theirs = !there && input() != own;
+        let theirs = !there && input().wrapping_sub(own).cast_signed() > 30;
         let done = ready && there && send(code, false);
         if done {
             pause(30);
@@ -602,6 +611,7 @@ pub fn real_key(front: usize, combo: &str) -> Option<bool> {
             send(*code, true);
         }
         if done || !ready || theirs {
+            THEIRS.store(theirs, Relaxed);
             return Some(done);
         }
     }

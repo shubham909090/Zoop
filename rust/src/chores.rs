@@ -86,6 +86,13 @@ pub(super) fn same_path(a: &str, b: &str) -> bool {
 fn split(path: &str) -> Option<(&str, &str)> {
     path.rsplit_once(SEP).filter(|(_, name)| !name.is_empty())
 }
+/// Finder tells only the name of a file that an app just saved anew, as "/name".
+#[cfg(target_os = "macos")]
+fn nameless_place(one: &str, path: &str) -> bool {
+    split(one)
+        .zip(split(path))
+        .is_some_and(|((dir, a), (_, b))| dir.is_empty() && same_path(a, b))
+}
 /// "txt" of list.txt. The 5 of "Trip 2.5" is none.
 fn ending(name: &str) -> Option<&str> {
     let (stem, end) = name.rsplit_once('.')?;
@@ -341,6 +348,9 @@ impl Simple {
         } else {
             self.doomed.clear();
         }
+        #[cfg(target_os = "macos")]
+        let now = self.do_chore(&plan, true).await?;
+        #[cfg(not(target_os = "macos"))]
         let now = self.do_chore(&plan).await?;
         self.typed = true;
         // In columns another folder can be shown after it.
@@ -425,12 +435,15 @@ impl Simple {
     #[cfg(target_os = "macos")]
     async fn pick(&mut self, id: &str, one: &Control, path: &str) -> Result<String> {
         // Finder takes one more click on a selected name for a wish to change it.
-        // The only file there, just saved anew: then it tells the name alone.
+        // Just saved anew, it tells the name alone. That is enough only in a window that went to
+        // this folder just now: the person can have gone to another one with such a file.
+        let dir = split(path).map_or("", |(dir, _)| dir);
         let alone = |s: &Self, one: &str| {
-            s.place.1.is_empty()
-                && split(one)
-                    .zip(split(path))
-                    .is_some_and(|((dir, a), (_, b))| dir.is_empty() && a == b)
+            nameless_place(one, path)
+                && s.folder
+                    .as_ref()
+                    .is_some_and(|f| f.new && same_path(&f.path, dir))
+                && (s.place.1.is_empty() || same_path(&s.place.1, dir))
         };
         let only = |s: &Self, link: bool| match s.picked.as_slice() {
             [one] if same_path(one, path) || alone(s, one) || link && s.linked(one, path) => {
@@ -449,8 +462,9 @@ impl Simple {
             if let Some(real) = only(self, true) {
                 return Ok(real);
             }
+            let name = matches!(self.picked.as_slice(), [one] if nameless_place(one, path));
             ensure!(
-                start.elapsed() < Duration::from_millis(2500),
+                start.elapsed() < Duration::from_millis(if name { 0 } else { 2500 }),
                 "Nothing was done: there is no {path} in Finder. Selected there now: {}.",
                 match self.picked.as_slice() {
                     [] => "nothing".to_owned(),
@@ -547,7 +561,15 @@ impl Simple {
     /// it.
     #[cfg(target_os = "macos")]
     fn on_it(&self, path: &str) -> bool {
-        self.picked.iter().any(|p| same_path(p, path))
+        let near = |p: &str| {
+            let Some((dir, _)) = split(path).filter(|_| nameless_place(p, path)) else {
+                return false;
+            };
+            let place = self.place.1.as_str();
+            let last = split(dir).map_or(dir, |(_, name)| name);
+            same_path(place, dir) || place.is_empty() && bare(&self.title) == bare(last)
+        };
+        self.picked.iter().any(|p| same_path(p, path) || near(p))
             || self.picked.is_empty()
                 && split(path).is_some_and(|(dir, name)| {
                     let on = |c: &Control| {
@@ -563,6 +585,31 @@ impl Simple {
             return format!(" Finder shows {} now.", self.place.1);
         }
         String::new()
+    }
+    /// Two folders can have one name. When this window shows one with the name of the folder it goes
+    /// to, and nothing in there tells where it is, the change could not be seen. So it goes to
+    /// another place first.
+    #[cfg(target_os = "macos")]
+    pub(super) async fn step_out(&mut self, id: &str, title: &str, path: &str) -> Result<()> {
+        let last = split(path).map_or(path, |(_, name)| name);
+        if bare(title) != bare(last) {
+            return Ok(());
+        }
+        self.read(id, "", 1).await?;
+        if !self.place.1.is_empty() || bare(&self.title) != bare(last) {
+            return Ok(());
+        }
+        self.go_to(id, "/").await?;
+        let start = tokio::time::Instant::now();
+        while bare(&self.title) == bare(last) {
+            ensure!(
+                start.elapsed() < Duration::from_secs(6),
+                "Finder did not go to another folder. Nothing was done. Try again in a moment."
+            );
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            self.read(id, "", 1).await?;
+        }
+        Ok(())
     }
     /// Finder shows this folder now. `again`: the window of the last chore will do, as `pick` proves
     /// what is in it.
@@ -601,8 +648,10 @@ impl Simple {
         });
         Ok(id)
     }
+    /// `again`: the window of the last chore will do. When that does not prove which file this is,
+    /// Finder goes to the folder once more, and all is looked at anew.
     #[cfg(target_os = "macos")]
-    async fn do_chore(&mut self, plan: &Plan) -> Result<Vec<String>> {
+    async fn do_chore(&mut self, plan: &Plan, again: bool) -> Result<Vec<String>> {
         let taken = |name: &str| {
             let new = plan.what == What::Folder && same_path(&plan.from, &plan.goal());
             let more = if new { NAMELESS } else { "" };
@@ -617,8 +666,9 @@ impl Simple {
         let (here, goal) = (plan.folder == dir, plan.goal());
         let id = match plan.what {
             What::Folder => self.folder(&plan.folder, false).await?,
-            _ => self.folder(dir, true).await?,
+            _ => self.folder(dir, again).await?,
         };
+        let old = |s: &Self| again && s.folder.as_ref().is_some_and(|f| !f.new);
         let key = |k: &str| json!({"op":"press","windowId":id,"key":k});
         // A name box that is still open would take what is typed for another file.
         if self.renaming(&id) {
@@ -633,11 +683,10 @@ impl Simple {
             self.until(&id, &goal, true).await?;
             return Ok(labels(self.listed(&id)));
         }
-        let mut one = self.in_list(&id, was).await?;
+        let one = self.in_list(&id, was).await?;
         // The person can have gone on in that window.
-        if one.is_none() && self.folder.as_ref().is_some_and(|f| !f.new) {
-            self.folder(dir, false).await?;
-            one = self.in_list(&id, was).await?;
+        if one.is_none() && old(self) {
+            return Box::pin(self.do_chore(plan, false)).await;
         }
         let one = one.with_context(|| {
             let has = names(&labels(self.listed(&id)));
@@ -659,7 +708,11 @@ impl Simple {
         let kind = |name: &str| ending(name).map(plain);
         let other = kind(&plan.name) != kind(was);
         let before = labels(self.listed(&id));
-        let real = self.pick(&id, &one, &plan.from).await?;
+        let real = self.pick(&id, &one, &plan.from).await;
+        if real.is_err() && old(self) {
+            return Box::pin(self.do_chore(plan, false)).await;
+        }
+        let real = real?;
         // The person can go to another file in this window before the key is sent.
         let on = |id: &str, k: &str, file: &str| json!({"op":"press","windowId":id,"key":k,"picked":file});
         match plan.what {
@@ -968,6 +1021,14 @@ mod here {
             "Windows did not delete it. A file that is open in an app has to be closed first."
         );
         Ok(())
+    }
+}
+#[cfg(target_os = "macos")]
+#[test]
+fn a_name_alone_is_no_other_file() {
+    assert!(nameless_place("/budget.pdf", "/a/Reports/budget.pdf"));
+    for one in ["/b/Reports/budget.pdf", "/budget 2.pdf", "budget.pdf", ""] {
+        assert!(!nameless_place(one, "/a/Reports/budget.pdf"), "{one}");
     }
 }
 #[test]

@@ -181,6 +181,8 @@ struct Tabs {
     /// Whether the window was in front at the last look, and whether the user has brought it there.
     front: Option<bool>,
     used: bool,
+    /// They did that once, however long ago.
+    been: bool,
 }
 const LATE: Duration = Duration::from_secs(5);
 static TABS: LazyLock<Mutex<HashMap<String, Tabs>>> = LazyLock::new(Default::default);
@@ -203,11 +205,13 @@ impl Tabs {
             late: None,
             front: None,
             used: false,
+            been: false,
         }
     }
     /// A step of an agent leaves it in front only while nobody is there.
     fn in_front(&mut self, now: bool, work: bool) {
         self.used = now && (self.used || work && self.front == Some(false));
+        self.been |= self.used;
         self.front = Some(now);
     }
     /// Zoop brings it to the front now, from behind: nobody went to it.
@@ -294,6 +298,13 @@ async fn brought_back(t: &Tabs, wid: usize, now: Option<&[i64]>) -> Result<Vec<i
 }
 fn used(id: &str) -> bool {
     TABS.lock().unwrap().get(id).is_some_and(|t| t.used)
+}
+/// The person was in this window, now or before. What is typed in there can be theirs, so no
+/// question about it is answered for them.
+fn been_there(id: &str) -> bool {
+    let of = |k: &String| k.split('#').next() == Some(id);
+    let been = |t: &Tabs| t.used || t.been;
+    TABS.lock().unwrap().get(id).is_some_and(been) || VISITED.lock().unwrap().iter().any(of)
 }
 /// The agent opened this window, so what it does in there is in nobody's way.
 pub fn owns(who: &str, id: &str) -> bool {
@@ -1913,6 +1924,7 @@ impl Engine {
         alone: bool,
     ) -> Result<bool> {
         let wid = number(id);
+        let alone = alone || been_there(id);
         let asks = move || native::window_asks(pid, wid);
         // Other apps can have a question in the window that is not seen as one. Told to close a second
         // time, they could throw away what was typed.
@@ -1944,6 +1956,7 @@ impl Engine {
     /// `alone`: no agent asked for it, so a question of the page is not answered.
     async fn close_tab(&self, pid: u32, id: &str, n: i64, alone: bool) -> bool {
         let wid = number(id);
+        let alone = alone || been_there(id);
         let asks = move || native::window_asks(pid, wid);
         let asked = blocking(asks).await.unwrap_or(true);
         let close = move || native::tab_close(pid, wid, n);
@@ -2337,6 +2350,8 @@ fn tabs_of_the_user_and_of_the_agent() {
         t.in_front(now, true);
         assert_eq!(t.used, used);
     }
+    // What is typed in there can still be theirs.
+    assert!(t.been);
     // A step brought it there. Before that they did something in their own window.
     t.fetched();
     t.in_front(true, true);

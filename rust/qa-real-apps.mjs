@@ -4,7 +4,7 @@
 // Prints every call with its time and answer, and at the end what worked. Exit code 1 if anything did not.
 import { spawn, execFileSync } from 'node:child_process';
 import { createServer } from 'node:http';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 
@@ -67,7 +67,10 @@ $h = (Get-Process notepad | ? { $_.MainWindowTitle -match '${title}' } | select 
 // Any key of theirs (F24 does nothing).
 const touches = () => execFileSync('powershell', ['-NoProfile', '-Command', `Add-Type -Name K -Namespace Z -MemberDefinition '[DllImport("user32.dll")] public static extern void keybd_event(byte k, byte s, uint f, IntPtr e);'; [Z.K]::keybd_event(0x87,0,0,0); [Z.K]::keybd_event(0x87,0,2,0)`]);
 const results = [];
+// ONLY=words does the jobs with these words in their name.
+const only = new RegExp(process.env.ONLY ?? '');
 async function job(name, run) {
+  if (!only.test(name)) return;
   console.log(`\n================ ${name}`);
   let problem = '';
   try { await run(); } catch (e) { problem = String(e.message ?? e).slice(0, 300); }
@@ -608,6 +611,49 @@ await job('file chores, each in one step', async () => {
   }
   await pause(500);
   need(['keep', 'friends'].every((n) => existsSync(at(`${n}.txt`))) && readFileSync(at('keep.txt'), 'utf8') === 'keep', 'a file was lost');
+});
+
+// Finder gives a file that an app just saved without its folder. Another one with that name stays.
+if (!win) await job('a file that was just saved, and others with its name', async () => {
+  const at = (...n) => join(folder, 'Twins', ...n);
+  const save = (path, text) => { writeFileSync(`${path}.new`, text); renameSync(`${path}.new`, path); };
+  const files = (action, path, to) => call('files', { action, path, ...(to && { to }) });
+  const [a, b] = ['A', 'B'].map((n) => at(n, 'Reports'));
+  for (const [n, d] of [['a', a], ['b', b]]) {
+    mkdirSync(d, { recursive: true });
+    writeFileSync(join(d, 'budget.txt'), n);
+    need(!(await call('open_app', { name: d })).failed, 'the folder is not shown');
+    await pause(1000);
+    save(join(d, 'budget.txt'), `${n} again`);
+  }
+  await pause(1000);
+  // The window shows the second folder, with the same name and such a file.
+  let r = await files('rename', join(a, 'budget.txt'), 'plan.txt');
+  need(readdirSync(b).join() === 'budget.txt', 'the file of the other folder got the name');
+  need(!r.failed && await until(() => existsSync(join(a, 'plan.txt'))), 'a file that was just saved got no new name');
+  save(join(a, 'plan.txt'), 'a, a third time');
+  await pause(1000);
+  for (const time of [1, 2]) r = await files('delete', join(b, 'budget.txt'));
+  need(existsSync(join(a, 'plan.txt')), 'the wrong file was deleted');
+  need(!r.failed && await until(() => !existsSync(join(b, 'budget.txt'))), 'the file is still there');
+  // In a list, with a folder in it opened: what is in there is not in the folder of the window.
+  const list = at('List');
+  mkdirSync(join(list, 'Archive'), { recursive: true });
+  for (const f of [['Archive', 'budget.txt'], ['note.txt']]) writeFileSync(join(list, ...f), 'one');
+  await call('open_app', { name: list });
+  await call('press_key', { key: 'cmd+2' });
+  await call('click', { control: 'Archive' });
+  await call('press_key', { key: 'right' });
+  await pause(1000);
+  save(join(list, 'Archive', 'budget.txt'), 'two');
+  save(join(list, 'note.txt'), 'two');
+  await pause(1000);
+  need(/budget/.test((await call('read_window')).text), 'the test did not open the folder in the list');
+  for (const time of [1, 2]) need((await files('delete', join(list, 'budget.txt'))).failed, 'what is not there was deleted');
+  need(existsSync(join(list, 'Archive', 'budget.txt')), 'the file in the open folder was deleted');
+  r = await files('rename', join(list, 'note.txt'), 'done.txt');
+  await call('press_key', { key: 'cmd+1' });
+  need(!r.failed && await until(() => existsSync(join(list, 'done.txt'))), 'no new name in a list');
 });
 
 await job('change words of a text, and add a line', async () => {

@@ -5795,6 +5795,7 @@ impl Simple {
         self.on(&id);
         let was = std::mem::take(&mut self.place);
         let was = if was.0 == id { was.1 } else { String::new() };
+        self.step_out(&id, string(&there["title"]), path).await?;
         self.go_to(&id, path).await?;
         let start = tokio::time::Instant::now();
         let mut shown = self.after(&format!("Opened {path}."), 350).await?;
