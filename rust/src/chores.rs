@@ -288,7 +288,7 @@ impl Plan {
 }
 fn whole_file(path: &str) -> String {
     format!(
-        "Nothing was deleted yet, because this deletes the whole file with all that is in it. To delete only a line or some words: open_app \"{path}\", then change_text with old = those words and new = \"\", and save. Only if the user wants the file itself gone: send the same call again."
+        "Nothing was deleted yet, because this deletes all of \"{path}\" with everything in it. To delete only a line or some words of a file: open_app with its path, then change_text with old = those words and new = \"\", and save. Only if the user wants all of it gone: send the same call again."
     )
 }
 impl Simple {
@@ -315,13 +315,14 @@ impl Simple {
             );
         }
         // This is how a small model loses a file of the user in which only a line had to go.
-        if plan.what == What::Delete
-            && validation::written(&plan.from)
-            && self.doomed.replace(plan.from.clone()).as_ref() != Some(&plan.from)
-        {
+        if plan.what != What::Delete {
+            self.doomed.clear();
+        } else if let Some(asked) = self.doomed.iter().position(|p| *p == plan.from) {
+            self.doomed.remove(asked);
+        } else if validation::written(&plan.from) {
+            self.doomed.push(plan.from.clone());
             bail!(whole_file(&plan.from));
         }
-        self.doomed = None;
         let now = self.do_chore(&plan).await?;
         self.typed = true;
         // In columns another folder can be shown after it.

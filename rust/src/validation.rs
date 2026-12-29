@@ -38,26 +38,27 @@ pub fn document(path: &str) -> bool {
     let kind = file.rsplit_once('.').map(|(_, kind)| kind.to_lowercase());
     kind.is_some_and(|k| KINDS.contains(&k.as_str()))
 }
-/// The endings of files that are nothing but text, so that any editor shows them.
-pub fn plain_text(kind: &str) -> bool {
-    const KINDS: [&str; 10] = [
-        "txt", "md", "csv", "tsv", "json", "xml", "log", "yaml", "yml", "ini",
-    ];
-    KINDS.contains(&kind)
-}
-/// A file with words in it that can be changed, by its ending.
+/// What can have words in it that a user would miss: all but these, by its ending. So also a
+/// folder, and a file whose ending was left away.
 pub fn written(path: &str) -> bool {
-    const KINDS: [&str; 14] = [
-        "rtf", "html", "htm", "doc", "docx", "odt", "pages", "xls", "xlsx", "ods", "numbers",
-        "ppt", "pptx", "odp",
+    const NONE: [&str; 23] = [
+        "pdf", "epub", "png", "jpg", "jpeg", "gif", "heic", "webp", "bmp", "tif", "tiff", "mp3",
+        "m4a", "wav", "mp4", "mov", "avi", "mkv", "zip", "dmg", "pkg", "exe", "msi",
     ];
     let kind = path.rsplit('.').next().unwrap_or_default().to_lowercase();
-    document(path) && (plain_text(&kind) || KINDS.contains(&kind.as_str()))
+    !NONE.contains(&kind.as_str())
 }
 #[test]
 fn only_plain_windows_paths() {
-    assert!(written(r"C:\P\guests.TXT") && written("/P/Budget.xlsx"));
-    assert!(!written("/P/photo.png") && !written("/P/txt") && !written("/P/old.zip"));
+    for own in [
+        r"C:\P\guests.TXT",
+        r"C:\P\guests",
+        "/P/Talk.key",
+        "/a.zip/P",
+    ] {
+        assert!(written(own), "{own}");
+    }
+    assert!(!written("/P/photo.PNG") && !written("/P/old.zip"));
     assert!(document(r"C:\a.b\My list.TXT") && document("/a/b.pdf"));
     for program in [
         "/a.txt/run",

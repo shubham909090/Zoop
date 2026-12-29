@@ -822,8 +822,8 @@ pub struct Simple {
     naming: Option<(String, String)>,
     /// This window asks whether a file may be replaced, and whether a yes was held back already.
     taken: Option<(String, bool)>,
-    /// The file whose deletion was held back once.
-    doomed: Option<String>,
+    /// The files whose deletion was held back once.
+    doomed: Vec<String>,
     /// The folder that a chore was done in, and its window.
     #[cfg(target_os = "macos")]
     folder: Option<chores::Folder>,
@@ -1418,6 +1418,12 @@ fn grown(now: &str, was: &str) -> bool {
 fn number_name(name: &str) -> bool {
     name.strip_prefix('#')
         .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+/// `link "#12"`: links to issues have such labels, and in quotes that is meant, not our number.
+fn quoted_number(said: &str) -> Option<(&str, &str)> {
+    let (kind, rest) = said.split_once(['"', '\'', '“'])?;
+    let label = rest.strip_suffix(['"', '\'', '”'])?;
+    number_name(label).then_some((kind.trim(), label))
 }
 /// This file is selected in its folder, where its ending can be hidden.
 fn is_file(c: &Control, file: &str) -> bool {
@@ -2023,7 +2029,7 @@ impl Simple {
             boxed: None,
             naming: None,
             taken: None,
-            doomed: None,
+            doomed: vec![],
             #[cfg(target_os = "macos")]
             folder: None,
             #[cfg(target_os = "macos")]
@@ -4507,6 +4513,13 @@ impl Simple {
         // The very label first: "Report (1)" is not "Report 1".
         let (whole, said) = (plain(raw), loose(raw));
         let mut all: Vec<&Control> = here().filter(|c| c.exact().contains(&whole)).collect();
+        if all.is_empty()
+            && let Some((kind, label)) = quoted_number(&whole)
+        {
+            let is =
+                |c: &&Control| c.name == label && (kind.is_empty() || kind_of(&c.role) == kind);
+            all = here().filter(is).collect();
+        }
         if all.is_empty() {
             all = pick(&said);
             // A 7 on a button, or the control with the number 7: only one of them can be meant.
@@ -4597,6 +4610,10 @@ impl Simple {
         };
         if !matches!(name, "read_window" | "type_text") {
             self.naming = None;
+        }
+        // The yes was for the file as it is, not for one that gets its name later.
+        if !matches!(name, "files" | "read_window" | "list_windows" | "look") {
+            self.doomed.clear();
         }
         // Anything else done to a window can move its cursor.
         if matches!(
@@ -5392,7 +5409,9 @@ impl Simple {
     }
     /// To change a file, small models open its app, and then write into an empty document.
     fn of_none(&self, shown: String) -> String {
-        if !unsaved(&self.app, &self.title) {
+        // Notepad brings back what was not saved the last time.
+        let blank = self.texts.iter().all(|(_, text)| text.trim().is_empty());
+        if !blank || !unsaved(&self.app, &self.title) {
             return shown;
         }
         let note = "\nThis is a new, empty document. To read or change a file that is there already: open_app with its full path.\nWindow w-";
@@ -6756,14 +6775,17 @@ impl Simple {
         said: &str,
         only: Option<&str>,
     ) -> Result<Option<(Control, String)>> {
-        // Several lines as they were shown, each with its "| ".
         let said = lines_of(said);
-        let said: Vec<&str> = said.lines().map(|l| l.trim_start_matches("| ")).collect();
-        let said = said.join("\n");
-        let said = said.trim();
-        let bare = said.trim_matches(['"', '“', '”']);
+        // The lines as they were shown, each after its "| ".
+        let own = |l: &str| match l.strip_prefix(QUOTE) {
+            Some(own) => own.to_owned(),
+            None => (if l.trim() == QUOTE.trim() { "" } else { l }).to_owned(),
+        };
+        let shown = said.lines().map(own).collect::<Vec<_>>().join("\n");
+        let (said, shown) = (said.trim(), shown.trim());
+        let bare = shown.trim_matches(['"', '“', '”']);
         let mut hits = vec![];
-        for words in [said, bare] {
+        for words in [said, shown, bare] {
             let texts = self.texts.iter();
             for (reference, all) in texts.filter(|(r, _)| only.is_none_or(|one| one == r)) {
                 let own = |c: &&Control| {
@@ -6792,13 +6814,44 @@ impl Simple {
                     }
                 }
             }
+            // A line of the text can start with "| " itself.
+            if !hits.is_empty() && words != shown && words == said {
+                let other = format!("\n{shown}");
+                let mut texts = self.texts.iter();
+                ensure!(
+                    texts.all(|(_, all)| !format!("\n{all}").contains(&other)),
+                    "Nothing was changed: \"{}\" is there with and without a \"| \" of its own. Give old without the \"| \" that is shown in front of each line.",
+                    short(shown, 80)
+                );
+            }
             if !hits.is_empty() {
                 break;
             }
         }
+        // A long line is shown in several, and an empty one is easily left out.
+        if hits.is_empty() && bare.contains('\n') {
+            let lines = bare.lines().map(str::trim).filter(|l| !l.is_empty());
+            let lines: Vec<String> = lines.map(regex::escape).collect();
+            let like = regex::Regex::new(&lines.join(r"\s+"))?;
+            for (reference, all) in self
+                .texts
+                .iter()
+                .filter(|(r, _)| only.is_none_or(|o| o == r))
+            {
+                let own = |c: &&Control| {
+                    c.window == window && c.inner.as_ref().unwrap_or(&c.reference) == reference
+                };
+                if let Some(c) = self.controls.iter().find(own) {
+                    hits.extend(
+                        like.find_iter(all)
+                            .map(|m| (c.clone(), m.as_str().to_owned())),
+                    );
+                }
+            }
+        }
         ensure!(
             hits.len() < 2,
-            "\"{said}\" is in more than one text box, so nothing was changed. Say more of the text around it."
+            "\"{said}\" is there more than once, so nothing was changed. Say more of the text around it."
         );
         Ok(hits.pop())
     }
@@ -6834,7 +6887,10 @@ impl Simple {
         }
         // A line that goes leaves no empty one behind.
         let had = self.texts.iter().find(|(r, _)| *r == at);
-        let line = had.is_some_and(|(_, all)| all.lines().skip(1).any(|l| l.trim() == old));
+        let line = had.is_some_and(|(_, all)| {
+            let all: Vec<&str> = all.lines().map(str::trim).chain([""]).collect();
+            all.join("\n").contains(&format!("\n{old}\n"))
+        });
         self.act(c, press).await?;
         if new.is_empty() && line {
             self.read(&c.window, "", 1).await?;
@@ -8787,15 +8843,68 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let at = |name: &str| dir.path().join(name).to_string_lossy().into_owned();
         let ask = |name: &str| json!({"action":"delete","path":at(name)});
-        let held = |text: &str| text.contains("whole file") && text.contains("change_text");
-        let (text, _, failed) = s.call("files", &ask("guests.txt")).await;
+        let held = |text: &str| text.contains("deletes all of") && text.contains("change_text");
+        // Also when its ending is left away, as in the file manager.
+        let (text, _, failed) = s.call("files", &ask("guests")).await;
         assert!(failed && held(&text), "{text}");
-        // Another file is another question. The same one again is a yes.
+        // Another file is another question. The same one again is a yes, for each of them.
         assert!(held(&s.call("files", &ask("order.docx")).await.0));
+        assert!(!held(&s.call("files", &ask("guests")).await.0));
         assert!(!held(&s.call("files", &ask("order.docx")).await.0));
         // And it was a yes for that one time. In a picture there is no line to delete.
         assert!(held(&s.call("files", &ask("order.docx")).await.0));
         assert!(!held(&s.call("files", &ask("photo.png")).await.0));
+        // Not for another file that has this name by now.
+        s.call("press_key", &json!({"key":"cmd+s"})).await;
+        assert!(held(&s.call("files", &ask("order.docx")).await.0));
+    }
+    #[tokio::test]
+    async fn lines_are_found_as_they_are_shown() {
+        let long = "word ".repeat(120);
+        let all = format!("Hello\n\nGoodbye\nSum\n| Total\nSum\nTotal\n| Tea | 5 |\n{long}end");
+        let (mut s, _, _, log) = scene(json!([
+            {"role":"textarea","name":"","ref":"@a:1","value":all}]));
+        let (text, _, _) = s.call("read_window", &json!({"window":"w-1"})).await;
+        assert!(text.contains("| Hello\n|\n| Goodbye"), "{text}");
+        let shown = text.split_once("| word").unwrap().1;
+        let shown = format!("| word{}", shown.split_once("end").unwrap().0);
+        assert!(shown.contains("\n| word"), "{shown}");
+        for (old, part) in [
+            ("| Hello\n|\n| Goodbye", "Hello\n\nGoodbye"),
+            ("| Hello\n| Goodbye", "Hello\n\nGoodbye"),
+            ("| Tea | 5 |", "| Tea | 5 |"),
+            ("Sum\nTotal", "Sum\nTotal"),
+            (&shown, long.trim()),
+        ] {
+            let ask = json!({"old":old,"new":"Updated"});
+            let (text, _, failed) = s.call("change_text", &ask).await;
+            assert!(!failed, "{old}: {text}");
+            let sent = log.lock().unwrap();
+            let press = sent.iter().rfind(|r| r["op"] == "press").unwrap();
+            assert_eq!(press["part"], part, "{old}");
+        }
+        // The lines with a bar of its own, or the two others as they are shown?
+        let n = log.lock().unwrap().len();
+        let ask = json!({"old":"Sum\n| Total","new":"Updated"});
+        let (text, _, failed) = s.call("change_text", &ask).await;
+        assert!(failed && text.contains("with and without"), "{text}");
+        let sent = log.lock().unwrap()[n..].to_vec();
+        assert!(sent.iter().all(|r| r["op"] != "press"), "{sent:?}");
+    }
+    #[tokio::test]
+    async fn a_label_like_our_numbers_is_meant_in_quotes() {
+        let (mut s, _, _, log) = scene(json!([
+            {"role":"link","name":"#2","ref":"@a:1"},
+            {"role":"link","name":"#1","ref":"@a:2"},
+            {"role":"button","name":"","ref":"@a:3"}]));
+        s.call("read_window", &json!({"window":"w-1"})).await;
+        for (said, want) in [("link '#1'", "@a:2"), ("link \"#2\"", "@a:1")] {
+            let (text, _, failed) = s.call("click", &json!({"control":said})).await;
+            assert!(!failed, "{said}: {text}");
+            let sent = log.lock().unwrap();
+            let click = sent.iter().rfind(|r| r["op"] == "click").unwrap();
+            assert_eq!(click["ref"], want, "{said}");
+        }
     }
     #[tokio::test]
     async fn a_line_goes_into_the_box_in_use_also_when_it_is_empty() {
@@ -10019,6 +10128,15 @@ mod tests {
                 "{text}"
             );
         }
+        // Notepad opens with a draft of the user that was never saved.
+        (s.app, s.title) = ("notepad.exe".into(), "*Shopping list - Notepad".into());
+        let own = |s: &Simple| {
+            s.of_none("Opened it.\nWindow w-1".into())
+                .contains("new, empty")
+        };
+        assert!(own(&s));
+        s.texts.push(("@a:1".into(), "Milk".into()));
+        assert!(!own(&s));
     }
     #[tokio::test]
     async fn reading_the_same_short_window_again_is_told() {

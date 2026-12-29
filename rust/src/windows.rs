@@ -117,10 +117,17 @@ pub fn open_document(path: &str) -> Result<String> {
         return open(path, "").map(|_| String::new()).or_else(|_| folder());
     }
     anyhow::ensure!(
-        crate::validation::plain_text(&kind),
+        plain_text(&kind),
         "No app on this computer opens .{kind} files, so nothing was opened. Tell the user."
     );
     open("notepad.exe", &format!("\"{path}\"")).map(|_| String::new())
+}
+/// The endings of files that are nothing but text, so that any editor shows them.
+fn plain_text(kind: &str) -> bool {
+    const KINDS: [&str; 10] = [
+        "txt", "md", "csv", "tsv", "json", "xml", "log", "yaml", "yml", "ini",
+    ];
+    KINDS.contains(&kind)
 }
 /// Whether an app here opens files with this ending. Without one Windows puts up its box "Pick an
 /// app". That box is in no list of windows, and while it is there no other window gets any keys.

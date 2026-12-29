@@ -515,6 +515,11 @@ await job('file chores, each in one step', async () => {
   // Only a line of it may have been meant, so the first time it is asked back.
   need((await files('delete', 'party.txt')).failed && existsSync(at('party.txt')), 'the whole file went at the first call');
   await right(await files('delete', 'party.txt'), () => !existsSync(at('party.txt')), 'not deleted');
+  if (win) { // Its ending can be left away, as in File Explorer.
+    writeFileSync(at('solo.txt'), 'solo');
+    need((await files('delete', 'solo')).failed && existsSync(at('solo.txt')), 'without its ending the whole file went at the first call');
+    await right(await files('delete', 'solo'), () => !existsSync(at('solo.txt')), 'not deleted without its ending');
+  }
   // Letters with an accent are one name, however the computer writes them.
   await right(await files('rename', 'friends.txt', 'Übung é.txt'), () => readdirSync(place).some((n) => n.normalize('NFC') === 'Übung é.txt'), 'no accents');
   await right(await files('rename', 'Übung é.txt', 'friends.md'), () => existsSync(at('friends.md')) && !existsSync(at('friends.txt')), 'no other ending');
@@ -522,7 +527,7 @@ await job('file chores, each in one step', async () => {
   // Another file with almost that name is not meant, nor what lies next to a file.
   mkdirSync(at('Report'));
   for (const n of ['plan.pdf.bak', 'box.zip']) writeFileSync(at(n), n);
-  for (const n of ['Report.pdf', 'plan.pdf', 'plan', join('box.zip', 'keep.txt')]) need((await files('delete', n)).failed, `delete ${n} was not refused`);
+  for (const n of ['Report.pdf', 'plan.pdf', 'plan', join('box.zip', 'keep.txt')]) for (const time of [1, 2]) need((await files('delete', n)).failed, `delete ${n} was not refused the time ${time}`);
   need(['Report', 'plan.pdf.bak', 'box.zip', 'keep.txt'].every((n) => existsSync(at(n))), 'the wrong file was deleted');
   need((await files('move', 'keep.txt', at('Nowhere'))).failed, 'moved to a folder that is not there');
   // Nothing is ever replaced, and what is not there is said.
