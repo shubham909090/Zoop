@@ -86,12 +86,17 @@ pub(super) fn same_path(a: &str, b: &str) -> bool {
 fn split(path: &str) -> Option<(&str, &str)> {
     path.rsplit_once(SEP).filter(|(_, name)| !name.is_empty())
 }
-/// Finder tells only the name of a file that an app just saved anew, as "/name".
+/// Finder has no path for a file that an app just saved anew: "/a/P//list.txt" is one with this name
+/// in the list of a folder /a/P, and "//list.txt" when it does not say which folder that is.
 #[cfg(target_os = "macos")]
-fn nameless_place(one: &str, path: &str) -> bool {
-    split(one)
-        .zip(split(path))
-        .is_some_and(|((dir, a), (_, b))| dir.is_empty() && same_path(a, b))
+fn no_path(one: &str) -> Option<(&str, &str)> {
+    one.rsplit_once("//").filter(|(_, name)| !name.is_empty())
+}
+/// A folder like Dropbox can be a link: then it has another path, with the same end.
+#[cfg(target_os = "macos")]
+fn same_end(a: &str, b: &str) -> bool {
+    let last = |p: &str| split(p).map(|(_, name)| bare(name));
+    last(a).is_some_and(|a| Some(a) == last(b))
 }
 /// "txt" of list.txt. The 5 of "Trip 2.5" is none.
 fn ending(name: &str) -> Option<&str> {
@@ -437,13 +442,14 @@ impl Simple {
         // Finder takes one more click on a selected name for a wish to change it.
         // Just saved anew, it tells the name alone. That is enough only in a window that went to
         // this folder just now: the person can have gone to another one with such a file.
-        let dir = split(path).map_or("", |(dir, _)| dir);
+        let (dir, last) = split(path).context("Path")?;
         let alone = |s: &Self, one: &str| {
-            nameless_place(one, path)
-                && s.folder
-                    .as_ref()
-                    .is_some_and(|f| f.new && same_path(&f.path, dir))
-                && (s.place.1.is_empty() || same_path(&s.place.1, dir))
+            let new = |f: &Folder| f.new && same_path(&f.path, dir);
+            no_path(one).is_some_and(|(place, name)| {
+                same_path(name, last)
+                    && s.folder.as_ref().is_some_and(new)
+                    && (place.is_empty() || same_path(place, dir) || s.went(place, dir))
+            })
         };
         let only = |s: &Self, link: bool| match s.picked.as_slice() {
             [one] if same_path(one, path) || alone(s, one) || link && s.linked(one, path) => {
@@ -462,13 +468,14 @@ impl Simple {
             if let Some(real) = only(self, true) {
                 return Ok(real);
             }
-            let name = matches!(self.picked.as_slice(), [one] if nameless_place(one, path));
+            let name = |one: &str| no_path(one).is_some_and(|(_, name)| same_path(name, last));
+            let name = matches!(self.picked.as_slice(), [one] if name(one));
             ensure!(
                 start.elapsed() < Duration::from_millis(if name { 0 } else { 2500 }),
                 "Nothing was done: there is no {path} in Finder. Selected there now: {}.",
                 match self.picked.as_slice() {
                     [] => "nothing".to_owned(),
-                    all => all.join(", "),
+                    all => all.join(", ").replace("//", "/"),
                 }
             );
             tokio::time::sleep(Duration::from_millis(150)).await;
@@ -478,14 +485,19 @@ impl Simple {
     /// is not the folder that was in this window before.
     #[cfg(target_os = "macos")]
     fn linked(&self, real: &str, path: &str) -> bool {
-        let ends = |p: &str| {
-            let (dir, name) = split(p)?;
-            Some((bare(split(dir)?.1), bare(name)))
+        // Not in a folder of the same name that is open in the list.
+        let Some(((dir, name), (asked, last))) = split(real).zip(split(path)) else {
+            return false;
         };
-        let dir = split(real).map_or("", |(dir, _)| dir);
-        ends(real).is_some_and(|e| Some(e) == ends(path))
+        same_path(dir, &self.place.1)
+            && bare(name) == bare(last)
             && self.folder.as_ref().is_some_and(|f| f.new)
-            && !self.before.as_deref().is_some_and(|b| same_path(b, dir))
+            && self.went(dir, asked)
+    }
+    /// Asked for this folder, Finder went to `place`, which it says is another one with that name.
+    #[cfg(target_os = "macos")]
+    fn went(&self, place: &str, asked: &str) -> bool {
+        same_end(place, asked) && !self.before.as_deref().is_some_and(|b| same_path(b, place))
     }
     /// The copy that Finder made of this one, by its path. It is selected then, and nothing that
     /// comes into the folder at the same moment is.
@@ -562,12 +574,12 @@ impl Simple {
     #[cfg(target_os = "macos")]
     fn on_it(&self, path: &str) -> bool {
         let near = |p: &str| {
-            let Some((dir, _)) = split(path).filter(|_| nameless_place(p, path)) else {
+            let Some(((place, name), (dir, file))) = no_path(p).zip(split(path)) else {
                 return false;
             };
-            let place = self.place.1.as_str();
             let last = split(dir).map_or(dir, |(_, name)| name);
-            same_path(place, dir) || place.is_empty() && bare(&self.title) == bare(last)
+            same_path(name, file)
+                && (same_path(place, dir) || place.is_empty() && bare(&self.title) == bare(last))
         };
         self.picked.iter().any(|p| same_path(p, path) || near(p))
             || self.picked.is_empty()
@@ -746,9 +758,11 @@ impl Simple {
             }
             What::Copy if here => {
                 self.engine(on(&id, "cmd+d", &real)).await?;
-                let alone = split(&real).is_some_and(|(dir, _)| dir.is_empty());
-                let from = if alone { &plan.from } else { &real };
-                let copy = self.copied(&id, from, &before).await?;
+                let from = match no_path(&real) {
+                    Some(("", _)) => plan.from.clone(),
+                    _ => real.replace("//", "/"),
+                };
+                let copy = self.copied(&id, &from, &before).await?;
                 self.engine(on(&id, "return", &copy)).await?;
                 self.name_it(&id, &copy, &plan.name, other).await?;
                 self.until(&id, &goal, true).await?;
@@ -1025,11 +1039,23 @@ mod here {
 }
 #[cfg(target_os = "macos")]
 #[test]
-fn a_name_alone_is_no_other_file() {
-    assert!(nameless_place("/budget.pdf", "/a/Reports/budget.pdf"));
-    for one in ["/b/Reports/budget.pdf", "/budget 2.pdf", "budget.pdf", ""] {
-        assert!(!nameless_place(one, "/a/Reports/budget.pdf"), "{one}");
-    }
+fn a_file_without_a_path_is_told_apart() {
+    assert_eq!(
+        no_path("/a/Reports//budget.pdf"),
+        Some(("/a/Reports", "budget.pdf"))
+    );
+    assert_eq!(no_path("//budget.pdf"), Some(("", "budget.pdf")));
+    assert!(no_path("/a/Reports/budget.pdf").is_none() && no_path("?").is_none());
+    // It is never taken for the path itself.
+    assert!(!same_path(
+        "/a/Reports//budget.pdf",
+        "/a/Reports/budget.pdf"
+    ));
+    assert!(same_end(
+        "/Users/a/Library/CloudStorage/Dropbox",
+        "/Users/a/Dropbox"
+    ));
+    assert!(!same_end("/a/Reports/Old", "/a/Reports"));
 }
 #[test]
 fn a_chore_is_understood_as_small_models_say_it() {

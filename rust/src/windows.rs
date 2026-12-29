@@ -498,8 +498,23 @@ pub fn focus_kind() -> i32 {
     }
 }
 
-/// The last key was held back because the person did something at that moment.
-pub static THEIRS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The person did something since `real_key` began, other than its own keys, the last of which went
+/// out at this time. A busy computer tells of those a little late.
+static KEYED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static THEIRS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub fn theirs() -> bool {
+    use std::sync::atomic::Ordering::Relaxed;
+    THEIRS.load(Relaxed) || last_input().wrapping_sub(KEYED.load(Relaxed)).cast_signed() > 30
+}
+fn last_input() -> u32 {
+    use ::windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+    let mut last = LASTINPUTINFO {
+        cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
+        ..Default::default()
+    };
+    let _ = unsafe { GetLastInputInfo(&mut last) };
+    last.dwTime
+}
 /// Sends one shortcut to the app in front, as a hand does it: ctrl is down for a moment before the
 /// letter comes. `front` is the window it is for. A window that has just come to the front hands
 /// the keyboard on to a part of it. When ctrl arrives before that and the letter after it, it is
@@ -511,9 +526,9 @@ pub fn real_key(front: usize, combo: &str) -> Option<bool> {
     use ::windows::Win32::System::SystemInformation::GetTickCount;
     use ::windows::Win32::UI::{
         Input::KeyboardAndMouse::{
-            GetAsyncKeyState, GetLastInputInfo, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS,
-            KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, LASTINPUTINFO, MAPVK_VK_TO_VSC,
-            MapVirtualKeyW, SendInput, VIRTUAL_KEY,
+            GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT,
+            KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, MapVirtualKeyW, SendInput,
+            VIRTUAL_KEY,
         },
         WindowsAndMessaging::{GUITHREADINFO, GetForegroundWindow, GetGUIThreadInfo},
     };
@@ -557,17 +572,10 @@ pub fn real_key(front: usize, combo: &str) -> Option<bool> {
     }
     let in_front = || unsafe { GetForegroundWindow() }.0 as usize == front;
     let down = |code: &u16| unsafe { GetAsyncKeyState((*code).into()) } < 0;
-    let input = || {
-        let mut last = LASTINPUTINFO {
-            cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
-            ..Default::default()
-        };
-        let _ = unsafe { GetLastInputInfo(&mut last) };
-        last.dwTime
-    };
+    let input = last_input;
+    let tick = || unsafe { GetTickCount() };
+    KEYED.store(tick(), Relaxed);
     for round in 0..4 {
-        // Until ctrl, which just went up again, is the last input.
-        pause(if round > 0 { 40 } else { 0 });
         let (mut place, mut same) = (focus(), 0);
         let (first, before) = (place, input());
         for _ in 0..50 {
@@ -580,13 +588,16 @@ pub fn real_key(front: usize, combo: &str) -> Option<bool> {
             }
         }
         // The app moves the cursor by itself, and the shortcut follows it. Not when the person did.
-        if place != first && input() != before {
+        if round > 0 && theirs() || place != first && input() != before {
             THEIRS.store(true, Relaxed);
             return Some(false);
         }
+        // It does not hold this try back, but another one.
+        let moved = theirs();
         let mut ready = held.iter().all(|code| send(*code, false));
         // What comes after that is the person's. A busy computer tells of ctrl itself late, too.
-        let own = unsafe { GetTickCount() };
+        let own = tick();
+        KEYED.store(own, Relaxed);
         pause(10);
         // On a busy computer it takes a moment until ctrl counts as held.
         for _ in 0..12 {
@@ -601,17 +612,21 @@ pub fn real_key(front: usize, combo: &str) -> Option<bool> {
         // Without ctrl it would be a letter, and in another app it would be a wrong one.
         ready = ready && held.iter().all(down) && in_front();
         let there = focus() == place;
-        let theirs = !there && input().wrapping_sub(own).cast_signed() > 30;
+        let person = input().wrapping_sub(own).cast_signed() > 30;
+        let theirs = !there && person;
         let done = ready && there && send(code, false);
         if done {
             pause(30);
             send(code, true);
         }
+        THEIRS.store(moved || person, Relaxed);
         for code in held.iter().rev() {
             send(*code, true);
         }
+        if !held.is_empty() {
+            KEYED.store(tick(), Relaxed);
+        }
         if done || !ready || theirs {
-            THEIRS.store(theirs, Relaxed);
             return Some(done);
         }
     }
@@ -1070,6 +1085,7 @@ pub enum Choice {
     /// Not in the list. These are.
     Missing(Vec<String>),
 }
+pub const CLOSED: &str = "its list did not open";
 /// Chooses in the one dropdown of the window that is open, and closes it. An error means that
 /// nothing was chosen.
 pub fn choose(wid: usize, option: &str, go: &dyn Fn() -> bool) -> Result<Choice> {
@@ -1106,7 +1122,7 @@ pub fn choose(wid: usize, option: &str, go: &dyn Fn() -> bool) -> Result<Choice>
             if lists.Length()? == 1 {
                 break lists.GetElement(0)?;
             }
-            anyhow::ensure!(Instant::now() < until, "its list did not open");
+            anyhow::ensure!(Instant::now() < until, CLOSED);
             pause();
         };
         let items = loop {

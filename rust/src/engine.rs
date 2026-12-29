@@ -1013,11 +1013,10 @@ impl Engine {
     /// It is still where it was. The person can scroll the list at that moment, and then another
     /// file is there.
     async fn stayed(&self, home: &Path, reference: &str, was: [f64; 4]) -> Result<()> {
-        let Ok(now) = self.frame(home, reference).await else {
-            return Ok(());
-        };
+        let now = self.frame(home, reference).await;
+        let same = |now: [f64; 4]| now.iter().zip(was).all(|(a, b)| (a - b).abs() < 4.);
         ensure!(
-            now.iter().zip(was).all(|(a, b)| (a - b).abs() < 4.),
+            now.is_ok_and(same),
             "The list moved just now, and another file can be selected. Read the window again."
         );
         Ok(())
@@ -1400,16 +1399,22 @@ impl Engine {
         // It can click or press keys for any of them, also where nothing was said of that.
         let reads = matches!(args[0], "snapshot" | "get" | "find") || args[0].starts_with("list-");
         let own = (!reads).then(crate::tidy::Own::new);
-        let done = match ask().await {
+        let mut done = match ask().await {
             Err(e) if args[0] == "click" => chosen_unseen(e),
-            // An app that is just starting does not answer yet. A look can be repeated.
-            Err(e) if reads && e.to_string().contains("surface read failed") => {
-                tokio::time::sleep(Duration::from_millis(700)).await;
-                self.check()?;
-                ask().await
-            }
             done => done,
         };
+        // An app that is just starting, or busy, does not answer yet. Nothing was done so far.
+        let silent = |e: &anyhow::Error| {
+            e.to_string().contains("surface read failed") && (reads || not_begun(e))
+        };
+        for wait in [700, 1500] {
+            if !done.as_ref().is_err_and(silent) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(wait)).await;
+            self.check()?;
+            done = ask().await;
+        }
         // Most steps ask the app, and use no key or pointer.
         let asked = |s: &V| s["mechanism"] == "semantic_api" || s["outcome"] == "skipped";
         let steps = done.as_ref().ok().and_then(|d| d["steps"].as_array());
@@ -4020,18 +4025,12 @@ impl Engine {
                     // something else, and the key would go to that.
                     #[cfg(windows)]
                     for wait in [300, 700, 1200] {
-                        use std::time::Instant;
-                        let theirs = || crate::windows::THEIRS.load(Ordering::Relaxed);
-                        if sent != Some(false) || theirs() {
+                        if sent != Some(false) {
                             break;
                         }
-                        let last = || Instant::now().checked_sub(crate::tidy::native::idle());
-                        // Until ctrl, which went up again, counts as such.
-                        tokio::time::sleep(Duration::from_millis(100)).await;
-                        let before = last().map(|at| at + Duration::from_millis(40));
                         tokio::time::sleep(Duration::from_millis(wait)).await;
                         self.check()?;
-                        if last() > before || self.pause().await? || !ready().await? {
+                        if self.pause().await? || !ready().await? || crate::windows::theirs() {
                             break;
                         }
                         sent = press().await?;
@@ -4112,7 +4111,16 @@ impl Engine {
                             open = Box::pin(pointer(expand())).await;
                         }
                         if open.is_ok() {
-                            done = choose(&id, string(&r["option"]), self.cancel.subscribe()).await;
+                            let option = string(&r["option"]);
+                            done = choose(&id, option, self.cancel.subscribe()).await;
+                            // It can close again when the window has only just come to the front.
+                            let closed =
+                                |e: &anyhow::Error| e.to_string().contains(crate::windows::CLOSED);
+                            if done.as_ref().is_err_and(closed) {
+                                self.check()?;
+                                Box::pin(pointer(expand())).await?;
+                                done = choose(&id, option, self.cancel.subscribe()).await;
+                            }
                         } else if web {
                             done = Box::pin(pointer(args)).await;
                         }

@@ -1486,19 +1486,17 @@ unsigned int zoop_question(unsigned int pid) {
     }
 }
 // Finder tells a file by its number on the disk. An app that saves puts a new file in its place, and
-// Finder goes on telling the old number, which has no path any more. `named`: then it is told as
-// "/name". Where that is has to be known in another way, and is never guessed from its neighbours.
-static NSURL *zoop_file_of(AXUIElementRef e, BOOL named, int depth, int *left) {
+// Finder goes on telling the old number, which has no path any more. Then `name` is the name of it.
+static NSURL *zoop_file_of(AXUIElementRef e, int depth, int *left, NSString **name) {
     if (depth > 5 || --*left < 0) return nil;
     id at = zoop_attr(e,kAXURLAttribute);
     if ([at isKindOfClass:NSString.class]) at = [NSURL URLWithString:at];
     if ([at isKindOfClass:NSURL.class] && [at isFileURL]) {
-        NSString *name = [at path] || !named ? nil : zoop_words(e,kAXFilenameAttribute);
-        if (!name.length || [name containsString:@"/"]) return at;
-        return [NSURL fileURLWithPath:[@"/" stringByAppendingString:name] isDirectory:NO];
+        if (![at path]) *name = zoop_words(e,kAXFilenameAttribute);
+        return at;
     }
     for (id kid in zoop_children(e)) {
-        NSURL *found = zoop_file_of((__bridge AXUIElementRef)kid,named,depth+1,left);
+        NSURL *found = zoop_file_of((__bridge AXUIElementRef)kid,depth+1,left,name);
         if (found) return found;
     }
     return nil;
@@ -1514,25 +1512,46 @@ static void zoop_lists_in(AXUIElementRef e, int depth, int *left, NSMutableArray
     }
     for (id kid in zoop_children(e)) zoop_lists_in((__bridge AXUIElementRef)kid,depth+1,left,found);
 }
-static NSArray<NSURL *> *zoop_files_of(AXUIElementRef list, BOOL named, BOOL selected, NSUInteger most) {
+static NSArray *zoop_rows_of(AXUIElementRef list, BOOL selected) {
     BOOL rows = ![zoop_words(list,kAXRoleAttribute) isEqual:@"AXList"];
     id all = zoop_attr(list, selected ? (rows ? kAXSelectedRowsAttribute : kAXSelectedChildrenAttribute)
         : (rows ? kAXRowsAttribute : kAXChildrenAttribute));
+    return [all isKindOfClass:NSArray.class] ? all : @[];
+}
+// The first file of a list with a path. A folder in it can be open, and is before what is in it.
+static NSURL *zoop_first_file(AXUIElementRef list) {
+    for (id one in zoop_rows_of(list,NO)) {
+        int some = 60;
+        NSString *name = nil;
+        NSURL *at = zoop_file_of((__bridge AXUIElementRef)one,0,&some,&name);
+        if (at.path) return at;
+    }
+    return nil;
+}
+// All that is selected in a list, one line each, whatever it is: the next key goes to all of it. Its
+// path, or the folder `place` of the list, "//" and its name when Finder has no path for it. "?" when
+// nothing tells what it is, as in a folder that is open in the list.
+static NSArray<NSString *> *zoop_selected(AXUIElementRef list, NSString *place, BOOL *folder) {
+    BOOL rows = ![zoop_words(list,kAXRoleAttribute) isEqual:@"AXList"];
+    id first = rows ? [zoop_rows_of(list,NO) firstObject] : nil;
+    id top = first ? zoop_attr((__bridge AXUIElementRef)first,kAXDisclosureLevelAttribute) : nil;
     NSMutableArray *found = [NSMutableArray array];
-    if ([all isKindOfClass:NSArray.class])
-        for (id one in all) {
-            int some = 60;
-            // In a list a folder can be open, and what is in there is not in the folder of the window.
-            BOOL top = named && (!rows || [zoop_attr((__bridge AXUIElementRef)one,kAXDisclosureLevelAttribute) isEqual:@0]);
-            NSURL *at = zoop_file_of((__bridge AXUIElementRef)one,top,0,&some);
-            if (at.path) [found addObject:at];
-            if (found.count >= most) break;
-        }
+    for (id one in zoop_rows_of(list,YES)) {
+        int some = 60;
+        NSString *name = nil, *line = @"?";
+        NSURL *at = zoop_file_of((__bridge AXUIElementRef)one,0,&some,&name);
+        BOOL own = !rows || (top && [zoop_attr((__bridge AXUIElementRef)one,kAXDisclosureLevelAttribute) isEqual:top]);
+        if (at.path) line = at.path;
+        else if (place && own && name.length && ![name containsString:@"/"]) line = [NSString stringWithFormat:@"%@//%@",place,name];
+        [found addObject:line];
+        if (found.count == 1) *folder = at.path && at.hasDirectoryPath;
+        if (found.count >= 200) break;
+    }
     return found;
 }
-// The folder that a window of Finder shows, and in the lines after it the full paths of what is
-// selected there, as Finder itself tells them, or "/name" (see zoop_file_of). Nothing is read from
-// the disk. The first line is empty when nothing in the folder tells where it is.
+// The folder that a window of Finder shows, and in the lines after it all that is selected there, as
+// Finder itself tells it (see zoop_selected). Nothing is read from the disk. The first line is empty
+// when nothing in the folder tells where it is.
 int zoop_picked(unsigned int pid, unsigned int wid, char *buffer, size_t capacity) {
     @autoreleasepool {
         buffer[0] = 0;
@@ -1542,21 +1561,21 @@ int zoop_picked(unsigned int pid, unsigned int wid, char *buffer, size_t capacit
         id w = zoop_window(app, wid);
         CFRelease(app);
         int left = 400;
-        NSMutableArray *lists = [NSMutableArray array], *lines = [NSMutableArray array];
+        NSMutableArray *lists = [NSMutableArray array];
         if (!w) return 0;
         zoop_lists_in((__bridge AXUIElementRef)w,0,&left,lists);
-        NSArray<NSURL *> *on = @[];
+        NSArray<NSString *> *on = @[];
+        BOOL folder = NO;
         id last = lists.lastObject;
-        NSString *one = last ? zoop_files_of((__bridge AXUIElementRef)last,NO,NO,1).firstObject.path : nil;
+        NSString *place = last ? zoop_first_file((__bridge AXUIElementRef)last).path.stringByDeletingLastPathComponent : nil;
         for (id list in lists.reverseObjectEnumerator) {
-            on = zoop_files_of((__bridge AXUIElementRef)list,list==last,YES,200);
+            on = zoop_selected((__bridge AXUIElementRef)list,list==last ? place ?: @"" : nil,&folder);
             if (on.count) break;
         }
         // In columns an empty folder is the one that is selected before it.
-        if (!one && lists.count > 1 && on.count == 1 && ![on[0].path.stringByDeletingLastPathComponent isEqual:@"/"])
-            one = on[0].hasDirectoryPath ? [on[0].path stringByAppendingPathComponent:@"-"] : on[0].path;
-        [lines addObject:one ? one.stringByDeletingLastPathComponent : @""];
-        for (NSURL *at in on) [lines addObject:at.path];
+        if (!place && lists.count > 1 && on.count == 1 && ![on[0] isEqual:@"?"] && ![on[0] containsString:@"//"])
+            place = folder ? on[0] : on[0].stringByDeletingLastPathComponent;
+        NSArray *lines = [@[place ?: @""] arrayByAddingObjectsFromArray:on];
         return [[lines componentsJoinedByString:@"\n"] getCString:buffer maxLength:capacity encoding:NSUTF8StringEncoding];
     }
 }
