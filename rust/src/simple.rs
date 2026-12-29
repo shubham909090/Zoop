@@ -41,8 +41,9 @@ fn taken(path: Option<&str>) -> String {
         Some(path) => format!("open_app with name=\"{path}\""),
         None => "open_app the file itself".to_owned(),
     };
+    let no = if MAC { "Cancel" } else { "No" };
     format!(
-        "To replace the file deletes all that is in it now. If the task is to add to it or to change it: do not replace it, close this without saving, then {file} and make the change there.\n"
+        "To replace the file deletes all that is in it now. If the task is to add to it or to change it: do not replace it, click {no}, close this without saving, then {file} and make the change there.\n"
     )
 }
 /// What the Save panel says after that.

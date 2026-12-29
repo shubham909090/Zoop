@@ -179,13 +179,37 @@ pub fn add_texts(seen: &mut V, tree: &V, area: [f64; 4]) {
     all(tree, &mut texts);
     let n = |v: &V| v.as_f64().unwrap_or(0.);
     let (left, top) = (n(&seen["x"]), n(&seen["y"]));
-    let (mut new, mut away) = (vec![], vec![]);
-    for text in texts {
+    let own = |text: &V| -> Option<String> {
         let own = ["value", "name"].map(|k| string(&text[k]).trim());
-        let Some(own) = own.into_iter().find(|t| !t.is_empty()) else {
+        own.into_iter().find(|t| !t.is_empty()).map(str::to_owned)
+    };
+    let place = |text: &V| ["x", "y", "width", "height"].map(|k| n(&text["bounds"][k]));
+    // Two cells of a narrow table are read as one line: "Peru Lima". The window knows them apart.
+    let one_line = |i: &V| {
+        let (x, y) = (n(&i["x"]) + left, n(&i["y"]) + top);
+        let (w, h) = (n(&i["w"]), n(&i["h"]));
+        let mut parts: Vec<(f64, String)> = texts
+            .iter()
+            .filter_map(|t| {
+                let [at_x, at_y, wide, high] = place(t);
+                let mid = (at_x + wide / 2., at_y + high / 2.);
+                let inside = (x..=x + w).contains(&mid.0) && (y..=y + h).contains(&mid.1);
+                Some((at_x, own(t).filter(|_| inside && wide >= 3. && high >= 3.)?))
+            })
+            .collect();
+        parts.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let all: Vec<_> = parts.iter().map(|(_, t)| t.as_str()).collect();
+        all.len() > 1 && split(&all.join(" ")) == split(string(&i["text"]))
+    };
+    if let Some(items) = seen["items"].as_array_mut() {
+        items.retain(|i| !one_line(i));
+    }
+    let (mut new, mut away) = (vec![], vec![]);
+    for text in &texts {
+        let Some(own) = own(text) else {
             continue;
         };
-        let [x, y, wide, high] = ["x", "y", "width", "height"].map(|k| n(&text["bounds"][k]));
+        let [x, y, wide, high] = place(text);
         let (mid_x, mid_y) = (x + wide / 2., y + high / 2.);
         // A browser puts what is outside at the edge, with no size.
         let way = match () {
@@ -211,7 +235,7 @@ pub fn add_texts(seen: &mut V, tree: &V, area: [f64; 4]) {
         };
         // One sign can be read as another: 0 as O. The window knows which it is.
         let sign = |t: &str| t.chars().count() < 2;
-        let own_place = items(seen).all(|i| !read(i) || sign(own) && sign(string(&i["text"])));
+        let own_place = items(seen).all(|i| !read(i) || sign(&own) && sign(string(&i["text"])));
         if own_place {
             if let Some(items) = seen["items"].as_array_mut() {
                 items.retain(|i| !read(i));
@@ -589,6 +613,18 @@ fn what_the_picture_misses_the_window_knows() {
         (Some("down"), None)
     );
     assert_eq!(way_to(&seen, "z"), Some("down"));
+}
+#[test]
+fn cells_that_are_read_as_one_line_are_told_apart() {
+    let line = |t: &str, y: i64| json!({"text":t,"words":[],"x":10,"y":y,"w":90,"h":14});
+    let mut seen = json!({"x":100,"y":50,"items":[line("Peru Lima", 20), line("Call Ana", 60)]});
+    let text = |t: &str, x: i64, y: i64, w: i64| json!({"role":"statictext","name":t,"bounds":{"x":x,"y":y,"width":w,"height":16}});
+    let tree = json!({"role":"window","children":[
+        text("Lima", 155, 69, 40), text("Peru", 110, 69, 40), text("Call", 110, 109, 30)]});
+    add_texts(&mut seen, &tree, [100., 50., 800., 600.]);
+    let at = |t: &str| places(&seen, t).iter().map(|s| s.x).collect::<Vec<_>>();
+    assert_eq!((at("Peru"), at("Lima")), (vec![30], vec![75]));
+    assert_eq!((at("Peru Lima").len(), at("Call Ana").len()), (0, 1));
 }
 #[test]
 fn a_place_next_to_words() {
