@@ -29,23 +29,54 @@ static HANDS: Mutex<Hands> = Mutex::new(Hands {
     seen: None,
     ours: vec![],
 });
-fn person_at(h: &mut Hands, last: Option<Instant>) -> Option<Instant> {
-    const SAME: Duration = Duration::from_millis(20);
-    let own = |at: Instant| {
-        h.ours.iter().any(|(from, to)| {
+const SAME: Duration = Duration::from_millis(20);
+impl Hands {
+    fn own(&self, at: Instant) -> bool {
+        self.ours.iter().any(|(from, to)| {
             at + SAME >= *from && to.is_none_or(|to| at <= to + Duration::from_millis(250))
         })
-    };
+    }
+}
+fn person_at(h: &mut Hands, last: Option<Instant>) -> Option<Instant> {
     if let Some(at) = last
         && h.seen.is_none_or(|seen| at > seen + SAME)
     {
-        let own = own(at);
+        let own = h.own(at);
         h.seen = last;
         if !own {
             h.person = last;
         }
     }
     h.person
+}
+/// macOS 27 tells of a key or a click only every half a second, and dates it up to that much too
+/// early. It knows exactly when something was `touched`, but that can be a mouse that only moved.
+#[cfg(target_os = "macos")]
+const TOLD: f64 = 0.51;
+#[cfg(target_os = "macos")]
+fn exactly(told: f64, touched: f64) -> f64 {
+    match (0.0..told).contains(&touched) && told - touched <= 2.0 * TOLD {
+        true => touched,
+        false => told,
+    }
+}
+#[cfg(target_os = "macos")]
+#[test]
+fn a_click_is_dated_to_when_it_was() {
+    assert_eq!(exactly(0.504, 0.003), 0.003);
+    assert_eq!(exactly(0.9, 0.05), 0.05); // Somebody types: the next key is not told yet.
+    assert_eq!(exactly(60.0, 0.1), 60.0); // Only the mouse moved.
+    assert_eq!(exactly(60.0, 60.0), 60.0);
+    assert_eq!(exactly(3.0, -1.0), 3.0); // It is not known here.
+}
+/// Something was touched just now, and nobody can say yet what it was.
+#[cfg(target_os = "macos")]
+fn unclear() -> bool {
+    let ago = native::touched();
+    (0.0..TOLD).contains(&ago)
+        && Instant::now()
+            .checked_sub(Duration::from_secs_f64(ago))
+            .is_some_and(|at| !HANDS.lock().unwrap().own(at))
 }
 /// How long ago the person used the keyboard or mouse. None when they did not so far.
 pub fn person() -> Option<Duration> {
@@ -1017,6 +1048,13 @@ impl Engine {
     pub async fn pause(&self) -> Result<bool> {
         let start = Instant::now();
         let mut waited = false;
+        #[cfg(target_os = "macos")]
+        for _ in 0..6 {
+            if person().is_some_and(|t| t < PAUSE) || !unclear() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
         while person().is_some_and(|t| t < PAUSE) {
             ensure!(
                 start.elapsed() < Duration::from_secs(20),
@@ -2494,6 +2532,7 @@ pub mod native {
     use std::ffi::{CStr, c_char};
     unsafe extern "C" {
         fn zoop_idle() -> f64;
+        fn zoop_touched() -> f64;
         fn zoop_front_app(buf: *mut c_char, n: usize) -> i32;
         fn zoop_pointer(x: *mut f64, y: *mut f64, back: i32);
         fn zoop_app_age(pid: i32) -> f64;
@@ -2544,7 +2583,11 @@ pub mod native {
             .into_owned()
     }
     pub fn idle() -> Duration {
-        Duration::from_secs_f64(unsafe { zoop_idle() }.clamp(0.0, 1e8))
+        let told = unsafe { zoop_idle() }.clamp(0.0, 1e8);
+        Duration::from_secs_f64(super::exactly(told, touched()))
+    }
+    pub fn touched() -> f64 {
+        unsafe { zoop_touched() }
     }
     /// The app in front, also when it has no window: its process and its name.
     pub fn front_app() -> (u32, String) {

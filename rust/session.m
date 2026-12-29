@@ -3,6 +3,7 @@
 #import <ApplicationServices/ApplicationServices.h>
 #import <Carbon/Carbon.h>
 #import <IOKit/pwr_mgt/IOPMLib.h>
+#import <IOKit/IOKitLib.h>
 #import <dlfcn.h>
 
 // Notify Rust synchronously on lock, fast user switch, sleep or display changes.
@@ -746,6 +747,13 @@ double zoop_idle(void) {
     for (size_t i = 0; i < sizeof kinds / sizeof *kinds; i++)
         least = MIN(least, CGEventSourceSecondsSinceLastEventType(kCGEventSourceStateHIDSystemState, kinds[i]));
     return least;
+}
+// Seconds since anything was touched, also a mouse that only moved. -1 when it is not told.
+double zoop_touched(void) {
+    static io_service_t hid; static dispatch_once_t once;
+    dispatch_once(&once, ^{ hid = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOHIDSystem")); });
+    NSNumber *ago = hid ? CFBridgingRelease(IORegistryEntryCreateCFProperty(hid, CFSTR("HIDIdleTime"), kCFAllocatorDefault, 0)) : nil;
+    return [ago isKindOfClass:NSNumber.class] ? ago.doubleValue / 1e9 : -1;
 }
 // Where the pointer is, and back there without a click or a move that an app would notice.
 void zoop_pointer(double *x, double *y, int back) {
