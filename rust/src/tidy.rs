@@ -158,7 +158,7 @@ struct Tabs {
     strip: bool,
     /// A window of the user, in which an agent opened a page.
     theirs: bool,
-    /// All that were ever there, and when they were read last.
+    /// All that were ever there, but for the agent's own that are gone, and when they were read last.
     seen: Vec<i64>,
     at: Instant,
     /// Those that came up in steps of an agent.
@@ -264,6 +264,9 @@ impl Tabs {
             }
             self.own.extend(new);
         }
+        // Its own that are gone leave no page behind that could be the user's.
+        self.seen
+            .retain(|t| now.contains(t) || !self.own.contains(t));
         self.own.retain(|t| now.contains(t));
         self.links.retain(|t| now.contains(t));
         let users = now.iter().any(|t| !self.own.contains(t));
@@ -1998,30 +2001,30 @@ impl Engine {
             if self.one(&press).await.is_ok() {
                 done = -2;
                 tokio::time::sleep(Duration::from_millis(400)).await;
-                let there = blocking(move || native::tab_there(pid, wid, n)).await;
-                if !there.unwrap_or(true) {
-                    done = 1;
-                }
             }
         }
-        let leave = move || native::window_asks(pid, wid) && native::leave_page(pid, wid);
-        // What the user wrote in there is theirs to give up, and so is any other question.
+        // It was told to. A slow browser takes a moment, or asks before a page with typed text goes.
         let mut left = false;
-        if done == -2 && !alone && !asked && !used(id) {
-            for _ in 0..6 {
-                left = blocking(leave).await.unwrap_or(false);
-                if left {
+        for _ in 0..12 {
+            if done != -2 {
+                break;
+            }
+            // With the last tab goes the window.
+            let there = move || native::window_there(wid) && native::tab_there(pid, wid, n);
+            if !blocking(there).await.unwrap_or(true) {
+                done = 1;
+                break;
+            }
+            let asks = blocking(move || native::window_asks(pid, wid)).await;
+            if !left && asks.unwrap_or(true) {
+                // What the user wrote in there is theirs to give up, and so is any other question.
+                if alone || asked || used(id) {
                     break;
                 }
-                tokio::time::sleep(Duration::from_millis(200)).await;
+                let leave = move || native::leave_page(pid, wid);
+                left = blocking(leave).await.unwrap_or(false);
             }
-        }
-        if left {
-            tokio::time::sleep(Duration::from_millis(500)).await;
-            let there = blocking(move || native::tab_there(pid, wid, n)).await;
-            if !there.unwrap_or(true) {
-                done = 1;
-            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
         }
         if done >= 0 {
             native::tab_forget(n);
@@ -2401,6 +2404,12 @@ fn tabs_of_the_user_and_of_the_agent() {
     assert!(!t.look(Some(vec![1, 2]), false, false));
     assert!(!t.look(Some(vec![]), true, false));
     assert!(!t.look(Some(vec![1, 3]), false, false));
+    // A page of the agent is gone, then the next one, and its first page is left.
+    assert!(!t.look(Some(vec![]), false, false));
+    // The page that is left can be the user's.
+    assert!(t.look(Some(vec![1, 3, 4]), false, false));
+    assert!(t.look(Some(vec![1, 4]), false, false));
+    assert!(t.look(Some(vec![]), false, false));
 }
 
 #[cfg(target_os = "macos")]
