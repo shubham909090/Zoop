@@ -94,6 +94,8 @@ const pages = {
 <script>const k=c.getContext('2d');k.font='28px sans-serif';k.fillText('Start game',20,45);k.fillText('Leave table',20,120)</script>`,
   '/letter': `<title>Letter</title><h1>Letter</h1><p><label>Notes<br><textarea rows=5 cols=50>Ring twice.\nLeave it at the back door.\nCall before Monday.</textarea></label>
 <div contenteditable role=textbox aria-multiline=true aria-label=Letter style="border:1px solid;padding:8px"><p>Dear Ben,</p><p>see you on <b>Monday</b> at noon.</p><p>Ana</p></div><button onclick="did('letter '+[...document.querySelectorAll('[contenteditable] p')].map(x=>x.textContent.replace(/\\s/g,' ')).join(' / ')+' | '+document.querySelector('textarea').value.split('\\n').join(' / '))">Send</button>`,
+  // Its message comes when the next step is on its way.
+  '/late': `<title>Late shop</title><h1>Late shop</h1><button onclick="setTimeout(()=>alert('Lamp added'),4000)">Add lamp</button> <button onclick="did('cart');document.querySelector('p').textContent='Total 45'">Open cart</button><p>Closed</p>`,
   '/theirs': `<title>Of the person</title><h1>Of the person</h1>`,
   '/slow': `<title>Report</title><h1>Report</h1><button onclick="setTimeout(()=>{document.querySelector('p').textContent='Report ready: 42 pages'},2500)">Make report</button><p>Nothing yet</p>`,
 };
@@ -231,6 +233,21 @@ await job('change a few words of a letter on a page', async () => {
   need(await has('letter '), 'the letter was not sent');
   const sent = done.findLast((d) => d.startsWith('letter ')), right = 'letter Dear Bella, / see you on Monday at ten. / Ana | Ring once. / Leave it at the back door. / Call on Friday.';
   need(sent === right, `it says: ${sent}`);
+});
+
+await job('a message of a page that comes late', async () => {
+  done.length = 0;
+  await call('open_website', { url: `${site}/late` });
+  await call('click', { control: 'Add lamp' });
+  await pause(5500);
+  let r = await call('click', { control: 'Open cart' });
+  need(/Lamp added/.test(r.text), 'the message is not shown');
+  need(r.failed || !/^Clicked "Open cart"/.test(r.text) || done.includes('cart'), 'it says "Clicked", and nothing was');
+  r = await call('click', { control: r.text.match(/button "(OK|Close)"/)?.[1] ?? 'OK' });
+  need(!r.failed && !/Lamp added/.test(r.text), 'the message is still there');
+  if (!done.includes('cart')) r = await call('click', { control: 'Open cart' });
+  need(await has('cart'), 'the cart was not opened');
+  need(/Total 45/.test(r.text) || /Total 45/.test((await call('read_window')).text), 'the cart is not shown');
 });
 
 if (win) await job('the person keeps the front', async () => {
