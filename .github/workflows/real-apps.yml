@@ -166,6 +166,8 @@ jobs:
           # Chrome greets nobody here: its first pages are not what is tested.
           c="$HOME/Library/Application Support/Google/Chrome"
           mkdir -p "$c" && touch "$c/First Run"
+          # Else macOS asks whether to open it, and its question lies over all that follows.
+          sudo xattr -dr com.apple.quarantine "/Applications/Google Chrome.app" || true
           defaults write com.google.Chrome DefaultBrowserSettingEnabled -bool false
           open -g -a /Applications/Zoop.app --args --background
           sleep 6
