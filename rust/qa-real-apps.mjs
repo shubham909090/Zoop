@@ -96,6 +96,7 @@ const pages = {
 <div contenteditable role=textbox aria-multiline=true aria-label=Letter style="border:1px solid;padding:8px"><p>Dear Ben,</p><p>see you on <b>Monday</b> at noon.</p><p>Ana</p></div><button onclick="did('letter '+[...document.querySelectorAll('[contenteditable] p')].map(x=>x.textContent.replace(/\\s/g,' ')).join(' / ')+' | '+document.querySelector('textarea').value.split('\\n').join(' / '))">Send</button>`,
   // Its message comes when the next step is on its way.
   '/late': `<title>Late shop</title><h1>Late shop</h1><button onclick="setTimeout(()=>alert('Lamp added'),4000)">Add lamp</button> <button onclick="did('cart');document.querySelector('p').textContent='Total 45'">Open cart</button><p>Closed</p>`,
+  '/ask': `<title>Cart</title><h1>Cart</h1><button onclick="say(confirm('Empty the cart?')?'Emptied':'Kept')">Empty</button> <button onclick="say('List '+prompt('Name of the list?'))">Name it</button><p>Three things</p><script>const say=(t)=>{document.querySelector('p').textContent=t;did(t)}</script>`,
   '/theirs': `<title>Of the person</title><h1>Of the person</h1>`,
   '/slow': `<title>Report</title><h1>Report</h1><button onclick="setTimeout(()=>{document.querySelector('p').textContent='Report ready: 42 pages'},2500)">Make report</button><p>Nothing yet</p>`,
 };
@@ -250,6 +251,27 @@ await job('a message of a page that comes late', async () => {
   need(/Total 45/.test(r.text) || /Total 45/.test((await call('read_window')).text), 'the cart is not shown');
 });
 
+// The page asks, gets the answer, and goes on.
+async function asks() {
+  done.length = 0;
+  await call('open_website', { url: `${site}/ask` });
+  let r = await call('click', { control: 'Empty' });
+  need(/Empty the cart\?/.test(r.text), done.includes('Kept') ? 'the page could not ask, and took it for a no' : 'the question is not shown');
+  r = await call('click', { control: 'OK' });
+  need(await has('Emptied'), 'the yes did not arrive');
+  need(/Emptied/.test(r.text), 'the page is not shown after the answer');
+  r = await call('click', { control: 'Empty' });
+  await call('click', { control: 'Cancel' });
+  need(await has('Kept'), 'the no did not arrive');
+  r = await call('click', { control: 'Name it' });
+  need(/Name of the list\?/.test(r.text), 'the second question is not shown');
+  const box = r.text.match(/text box "([^"]+)"/)?.[1];
+  await call('type_text', { text: 'Garden', ...(box ? { control: box } : {}) });
+  await call('click', { control: 'OK' });
+  need(await has('List Garden'), `the page got: ${done.at(-1)}`);
+}
+await job('the questions of a page', asks);
+
 if (win) await job('the person keeps the front', async () => {
   works('in-front');
   let r = await call('open_app', { name: 'Calculator' });
@@ -388,6 +410,18 @@ await job('open a file by its path, and one that is not there', async () => {
   need(r.failed && /no folder or file/.test(r.text), 'it does not say that it is not there');
 });
 
+await job('make a folder', async () => {
+  const papers = join(folder, 'Papers');
+  let r = await call('open_app', { name: papers });
+  const way = r.text.match(/To make a new folder here: (click|press_key) ([^\n]+?)\.(?:\n|$)/);
+  need(way, 'the way is not told');
+  r = way[1] === 'click' ? await call('click', { control: way[2] }) : await call('press_key', { key: way[2] });
+  need(!r.failed, 'no new folder came');
+  r = await call('type_text', { text: 'Old letters', enter: true });
+  need(await until(() => existsSync(join(papers, 'Old letters'))), 'the folder is not there');
+  need(/Old letters/.test(r.text), 'the folder is not shown');
+});
+
 await job('drag a file into a folder', async () => {
   const place = join(folder, 'Zoop files'), box = join(place, 'Box');
   mkdirSync(box, { recursive: true });
@@ -445,6 +479,7 @@ if (win) await job('a page and a link of it next to the window of the person', a
   need(!r.failed, 'the link was not opened');
   await pause(1500);
   need(windows().some((w) => /Report and 1 more/.test(w.title)), 'the link opened no tab next to its page');
+  await asks();
   await call('clean_up');
   await pause(1500);
   // Edge greets a new computer with a page of its own.

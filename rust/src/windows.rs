@@ -1226,6 +1226,44 @@ pub mod beside {
         let page = unsafe { GetWindow(hwnd(wid), GW_OWNER) }.ok()?.0 as usize;
         (page > 0).then_some(page)
     }
+    /// The message or question of a page that is in front in this window of a browser.
+    pub fn message(wid: usize) -> Option<String> {
+        with(|ui| unsafe {
+            let root = ui.ElementFromHandle(hwnd(wid)).ok()?;
+            let mut said = None;
+            walk(
+                &ui.RawViewWalker().ok()?,
+                &root,
+                0,
+                &mut 60,
+                &mut |e, kind, depth| {
+                    if said.is_none() && kind == UIA_WindowControlTypeId {
+                        said = e.CurrentName().ok().map(|n| n.to_string());
+                    }
+                    said.is_none() && depth < 1 && kind != UIA_DocumentControlTypeId
+                },
+            );
+            said
+        })
+    }
+    /// A page may only ask something in the window of its browser that was used last, and gets a
+    /// "no" at once in any other. This one is that now. The front and the keys stay where they are.
+    pub fn lead(wid: usize) {
+        // Only a change counts. Left inactive, it would take no keys when it needs the front next.
+        for on in [WA_INACTIVE, WA_ACTIVE] {
+            unsafe {
+                SendMessageTimeoutW(
+                    hwnd(wid),
+                    WM_ACTIVATE,
+                    WPARAM(on as usize),
+                    LPARAM(0),
+                    SMTO_ABORTIFHUNG,
+                    500,
+                    None,
+                )
+            };
+        }
+    }
     pub fn window_there(wid: usize) -> bool {
         unsafe { IsWindow(Some(hwnd(wid))).as_bool() }
     }

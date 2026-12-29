@@ -36,9 +36,9 @@ const FOLDER: &str =
     "For another folder or file: press cmd+shift+g, type its full path, press return.\n";
 /// The same in a window of the file manager.
 const GO: &str = if MAC {
-    "To go to any folder, or open any file: open_app with its full path as the name, e.g. ~/Downloads. To make a new document: open_app the app for it, e.g. TextEdit.\n"
+    "To go to any folder, or open any file: open_app with its full path as the name, e.g. ~/Downloads. To make a new document: open_app the app for it, e.g. TextEdit. To make a new folder here: click File > New Folder.\n"
 } else {
-    "To go to any folder, or open any file: open_app with its full path as the name, e.g. C:\\Users. To make a new document: open_app the app for it, e.g. Notepad.\n"
+    "To go to any folder, or open any file: open_app with its full path as the name, e.g. C:\\Users. To make a new document: open_app the app for it, e.g. Notepad. To make a new folder here: press_key ctrl+shift+n.\n"
 };
 /// What one click on a file is good for.
 const ITEM: &str = if MAC {
@@ -637,6 +637,8 @@ pub struct Simple {
     left: bool,
     /// Something was typed since the last time it tidied up.
     typed: bool,
+    /// What was in the windows shown before, each with the title it had: names of controls.
+    views: Vec<(String, String, Vec<String>)>,
     /// Folders and files that were opened by their path.
     places: std::collections::HashSet<String>,
     /// The window as read last, to say when an action changed nothing.
@@ -1121,6 +1123,49 @@ fn kind_of(role: &str) -> &str {
         r => r,
     }
 }
+const FILES: [&str; 2] = ["Finder", "explorer.exe"];
+/// Of these a window can have many in a row that are nothing but a name.
+const MANY: [&str; 5] = ["link", "item", "tab", "option", "menu item"];
+fn in_one_line(kind: &str, names: &[&str]) -> String {
+    format!("{kind}s: \"{}\"", names.join("\", \""))
+}
+/// The same names one by one again, to compare two lists.
+fn one_by_one(lines: &str) -> Vec<String> {
+    let names = |l: &str| {
+        let (kind, names) = l.split_once("s: \"")?;
+        let names = names.strip_suffix('"')?.split("\", \"");
+        let one = |n: &str| format!("{kind} \"{n}\"");
+        MANY.contains(&kind)
+            .then(|| names.map(one).collect::<Vec<_>>())
+    };
+    lines
+        .lines()
+        .flat_map(|l| names(l).unwrap_or_else(|| vec![l.to_owned()]))
+        .collect()
+}
+fn joined(lines: &[&str]) -> Vec<String> {
+    let bare = |l: &&str| {
+        let (kind, name) = l.split_once(" \"")?;
+        let name = name
+            .strip_suffix('"')
+            .filter(|n| !n.contains("\" in row \""))?;
+        Some((*MANY.iter().find(|k| **k == kind)?, name.to_owned()))
+    };
+    let mut out = vec![];
+    for some in lines.chunk_by(|a, b| {
+        let (a, b) = (bare(a), bare(b));
+        a.is_some() && a.map(|a| a.0) == b.map(|b| b.0)
+    }) {
+        let all: Vec<_> = some.iter().filter_map(bare).collect();
+        if all.len() > 3 {
+            let names: Vec<&str> = all.iter().map(|(_, n)| n.as_str()).collect();
+            out.push(in_one_line(all[0].0, &names));
+        } else {
+            out.extend(some.iter().map(|l| (*l).to_owned()));
+        }
+    }
+    out
+}
 /// What reads best as one line, with the text on it.
 fn one_line(role: &str) -> bool {
     matches!(
@@ -1256,7 +1301,9 @@ fn top_sheet(all: &[V], dialogs: bool) -> Option<(String, Vec<V>)> {
     all.iter().enumerate().rev().find_map(|(i, c)| {
         let inside = c["inside"].as_u64().unwrap_or(0) as usize;
         let own = all.get(i + 1..i + 1 + inside)?;
-        let on_top = c["role"] == "sheet" || dialogs && c["role"] == "dialog";
+        // The first window in the list is the whole one.
+        let window = i > 0 && c["role"] == "window";
+        let on_top = c["role"] == "sheet" || dialogs && (c["role"] == "dialog" || window);
         (on_top && own.iter().any(|n| n["ref"].is_string())).then(|| {
             let name = short(string(&c["name"]), 60);
             let name = if name.is_empty() {
@@ -1267,6 +1314,18 @@ fn top_sheet(all: &[V], dialogs: bool) -> Option<(String, Vec<V>)> {
             (name, own.to_vec())
         })
     })
+}
+/// A window of a browser that has no page in it, and no message in front of it either.
+fn pageless(v: &V) -> bool {
+    let is = |r: &str| matches!(r, "webarea" | "document");
+    validation::browser(string(&v["app"]))
+        && v["controls"].as_array().is_some_and(|all| {
+            // One that has an address is no small window of the browser itself.
+            all.iter()
+                .any(|c| is_field(string(&c["role"])) && c["ref"].is_string())
+                && all.iter().all(|c| !is(string(&c["role"])))
+                && top_sheet(all, true).is_none()
+        })
 }
 /// Where the web page starts. Windows calls it a document, like the text of an editor, but only
 /// a page has controls inside.
@@ -1502,6 +1561,7 @@ impl Simple {
             reads: 0,
             left: false,
             typed: false,
+            views: vec![],
             places: Default::default(),
             seen: Default::default(),
             tries: Default::default(),
@@ -1614,10 +1674,15 @@ impl Simple {
         let wins = self.windows().await?;
         let page = self.window.clone().unwrap_or_default();
         let over = wins.iter().find(|w| w["over"] == page.as_str());
-        let id = string(&over.context("It is gone")?["windowId"]).to_owned();
+        // Else it is a part of the page's window.
+        let id = over
+            .map_or(page.as_str(), |w| string(&w["windowId"]))
+            .to_owned();
         self.remember(&wins);
         self.on(&id);
-        self.back = Some(page);
+        if id != page {
+            self.back = Some(page);
+        }
         let now = self.read(&id, "", 1).await?;
         Ok(format!(
             "Not done: this message came up first, and the page waits behind it. Click its button, then do your step again.\n{now}"
@@ -1843,15 +1908,17 @@ impl Simple {
         if validation::browser(&self.app) && title(&old.1) != title(now) {
             return None;
         }
+        let (was, is) = (one_by_one(&old.1), one_by_one(rest));
+        let was: Vec<&str> = was.iter().map(String::as_str).skip(1).collect();
         let mut had: HashMap<&str, usize> = HashMap::new();
-        for l in old.1.lines().skip(1) {
+        for l in &was {
             *had.entry(l).or_default() += 1;
         }
         let mut take = |l: &str| {
             let left = had.get_mut(l).filter(|n| **n > 0);
             left.map(|n| *n -= 1).is_some()
         };
-        let fresh: Vec<&str> = rest.lines().filter(|l| !take(l)).collect();
+        let fresh: Vec<&str> = is.iter().map(String::as_str).filter(|l| !take(l)).collect();
         // Still there with another state or number, or only on the next page now.
         let stays = |l: &str| {
             l.contains(" #")
@@ -1860,7 +1927,7 @@ impl Simple {
                     c.window == id && !c.label.is_empty() && l.starts_with(&own)
                 })
         };
-        let left = old.1.lines().skip(1).filter(|l| take(l) && !stays(l));
+        let left = was.iter().copied().filter(|l| take(l) && !stays(l));
         let gone: Vec<&str> = left.collect();
         let size = |all: &[&str]| all.iter().map(|l| l.len()).sum::<usize>();
         if (size(&fresh) + size(&gone)) * 2 > now.len() {
@@ -1872,10 +1939,11 @@ impl Simple {
             return Some(out);
         }
         if !fresh.is_empty() {
-            out += &format!("\n{NEWS}\n{}", fresh.join("\n"));
+            out += &format!("\n{NEWS}\n{}", joined(&fresh).join("\n"));
         }
         if !gone.is_empty() {
-            out += &format!("\nNot there any more: {}", gone.join("; "));
+            let gone = joined(&gone).join("; ");
+            out += &format!("\nNot there any more: {gone}");
         }
         Some(out)
     }
@@ -1899,6 +1967,17 @@ impl Simple {
                 false => None,
             }
         });
+        // A browser has the page last. Without it, only what is around the page is there.
+        let mut whole = whole;
+        for _ in 0..4 {
+            if !first || !whole.as_ref().is_ok_and(pageless) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(600)).await;
+            whole = self
+                .engine(json!({"op":"snapshot","windowId":id,"nested":true}))
+                .await;
+        }
         // What is private is left out of a list. A picture has all of it.
         let private = whole
             .as_ref()
@@ -2293,11 +2372,10 @@ impl Simple {
         let mut panel = false;
         let mut filing = MAC && matches!(title, "Open" | "Save");
         let mut save = title.eq_ignore_ascii_case(if MAC { "Save" } else { "Save As" });
-        let files = matches!(string(&v["app"]), "Finder" | "explorer.exe");
-        // Safari takes the page away while a question of it is open.
-        let asks = MAC
-            && crate::validation::browser(string(&v["app"]))
-            && all.iter().all(|c| c["role"] != "webarea");
+        let files = FILES.contains(&string(&v["app"]));
+        // Safari takes the page away while a question of it is open, and Windows does.
+        let asks = crate::validation::browser(string(&v["app"]))
+            && (all.iter()).all(|c| !matches!(string(&c["role"]), "webarea" | "document"));
         if let Some((name, on_top)) = top_sheet(&all, asks) {
             panel = true;
             out += &format!(
@@ -2405,6 +2483,10 @@ impl Simple {
                 "This has a long list: only the {shown} rows on screen are here, of {of}. read_window with find goes to any other row.\n"
             );
         }
+        if !panel && pageless(v) {
+            out += "The page itself is not there yet: call read_window again in a moment.\n";
+            all.push(json!({"role":"webarea","name":title}));
+        }
         let page_at = page_at(&all);
         if let Some(at) = page_at {
             all[at]["role"] = json!("webarea");
@@ -2429,6 +2511,9 @@ impl Simple {
                 c["name"] = std::mem::take(&mut c["value"]);
                 options.insert(string(&c["name"]).to_owned());
             }
+        }
+        if validation::browser(&self.app) {
+            noise(&mut all);
         }
         labels(&mut all);
         one_cursor(&mut all);
@@ -3102,23 +3187,26 @@ impl Simple {
         if lines.is_empty() {
             return format!("{head}\n{out}{NOTHING}");
         }
-        // The menus of a web page are many links in a row. In one line they leave room for the page.
+        // The menus of a web page are many links in a row, the side of a window many places. In one
+        // line they leave room for what the window is about.
         let link = |l: &Line| {
             let c = l.control.as_ref()?;
-            let bare = kind_of(&c.role) == "link"
-                && l.text.is_empty()
+            let kind = MANY.iter().position(|k| *k == kind_of(&c.role))?;
+            let bare = l.text.is_empty()
                 && c.row.is_empty()
+                && c.cell.is_empty()
                 && !c.label.is_empty()
                 && !numbered(c);
-            bare.then(|| c.label.clone())
+            bare.then(|| (kind, c.label.clone()))
         };
-        let links: Vec<Option<String>> = lines.iter().map(link).collect();
+        let links: Vec<Option<(usize, String)>> = lines.iter().map(link).collect();
+        let kind = |at: usize| links.get(at).and_then(|l| Some(l.as_ref()?.0));
         // Whole pages, so page 2 starts exactly where page 1 stopped.
         let mut pages: Vec<Vec<usize>> = vec![vec![]];
         let (mut used, mut rows) = (0, 0);
         for (i, line) in lines.iter().enumerate() {
             let name = line.control.as_ref().map_or(0, |c| c.label.chars().count());
-            let more = i > 0 && links[i].is_some() && links[i - 1].is_some();
+            let more = i > 0 && links[i].is_some() && kind(i) == kind(i - 1);
             let size = line.text.chars().count() + name + if more { 4 } else { 16 };
             if rows >= LINES || used + size > CHARS {
                 pages.push(vec![]);
@@ -3155,16 +3243,16 @@ impl Simple {
             .collect();
         for (i, line) in lines.into_iter().enumerate() {
             let here = shown.contains(&i);
-            let run = |at: usize| shown.contains(&at) && links.get(at).is_some_and(Option::is_some);
+            let run = |at: usize| shown.contains(&at) && kind(at).is_some() && kind(at) == kind(i);
             // From the first one of four or more.
             if here && run(i) && (i == 0 || !run(i - 1)) {
-                let names: Vec<String> = (i..)
+                let names: Vec<&str> = (i..)
                     .take_while(|at| run(*at))
-                    .filter_map(|at| Some(format!("\"{}\"", links[at].as_ref()?)))
+                    .filter_map(|at| Some(links[at].as_ref()?.1.as_str()))
                     .collect();
                 joined = names.len() > 3;
                 if joined {
-                    out += &format!("links: {}\n", names.join(", "));
+                    out += &format!("{}\n", in_one_line(MANY[kind(i).unwrap_or(0)], &names));
                 }
             }
             let Some(mut c) = line.control else {
@@ -3205,6 +3293,15 @@ impl Simple {
                 out += &format!("{}\n", line.text);
             }
             self.controls.push(c);
+        }
+        let names = self.controls.iter().filter(|c| c.window == id && !c.bar);
+        let mut names: Vec<String> = names.map(|c| loose(&c.label)).collect();
+        names.retain(|n| !n.is_empty());
+        let view = (id.to_owned(), title.to_owned(), names);
+        self.views.retain(|v| *v != view);
+        self.views.push(view);
+        if self.views.len() > 12 {
+            self.views.remove(0);
         }
         // Said first: at the end of a long list it is easily missed.
         let part = if pages.len() > 1 {
@@ -3555,6 +3652,8 @@ impl Simple {
         let own = self.of_kind(&window, kind);
         let near = if near.is_empty() && !own.is_empty() {
             own
+        } else if let (true, Some(way)) = (near.is_empty(), self.way_back(&window, &name)) {
+            way
         } else if near.is_empty() {
             "Use a name from this list:".to_owned()
         } else {
@@ -3564,6 +3663,31 @@ impl Simple {
             "There is nothing named {} here now, so nothing was done. {near}\n{now}",
             short(&name, 80)
         )
+    }
+    /// Where a name that is not here was seen before.
+    fn way_back(&self, window: &str, name: &str) -> Option<String> {
+        let want = loose(name.trim_matches('"'));
+        let bare = want.rsplit_once('.').map_or("", |(n, _)| n);
+        let has = |n: &String| *n == want || !bare.is_empty() && n == bare;
+        let (id, title, _) = self
+            .views
+            .iter()
+            .rev()
+            .find(|(id, _, names)| self.known.contains_key(id) && names.iter().any(has))?;
+        if id == window && *title == self.title {
+            return Some("It was in this window before, and is not there any more.".to_owned());
+        }
+        let title = short(title, 60);
+        Some(match id == window {
+            true if validation::browser(&self.app) || FILES.contains(&self.app.as_str()) => {
+                let key = if MAC { "cmd+[" } else { "alt+left" };
+                format!(
+                    "You saw it when this window showed \"{title}\". To go back there: press_key {key}."
+                )
+            }
+            true => format!("You saw it when this window showed \"{title}\"."),
+            false => format!("You saw it in another window, \"{title}\": add window=\"{id}\"."),
+        })
     }
     /// What there is of the kind that was asked for, when it is not much.
     fn of_kind(&self, window: &str, kind: Kind) -> String {
@@ -4452,6 +4576,13 @@ impl Simple {
                 shown = self.read(&id, "", 1).await?;
             }
             if self.went_nowhere(&id, path).await {
+                // Small models put the folder of the task before the name of an app too.
+                if installed(&last).is_ok() {
+                    let shown = Box::pin(self.open_app(&last)).await?;
+                    return Ok(format!(
+                        "There is no file {path}, but an app has that name. {shown}"
+                    ));
+                }
                 bail!(none);
             }
             shown
@@ -5294,8 +5425,33 @@ impl Simple {
                     true => format!("\nIf it is for a new document: press_key {more} first."),
                     false => String::new(),
                 };
+                // Copying out what it read is how a small model starts on a question about it.
+                let lines = |s: &str| -> Vec<String> {
+                    let all = s.lines().map(plain);
+                    all.filter(|l| !l.is_empty()).collect()
+                };
+                let there = lines(&had);
+                let fresh = match lines(&text).iter().all(|l| there.contains(l)) {
+                    true => format!(
+                        "\nAll you wrote is in it already. If the user only asked something, nothing has to be typed: give the answer now.{fresh}"
+                    ),
+                    false => fresh,
+                };
+                // One word for another is asked for often, and the word that goes is not in the call.
+                let new = text.trim();
+                let few = new.chars().count() <= 60 && !new.contains('\n');
+                // A line that has a word of it is the one that is meant.
+                let known: Vec<String> = line.split_whitespace().map(loose).collect();
+                let alike = new.split_whitespace().map(loose);
+                let alike = alike
+                    .filter(|w| w.chars().count() > 2)
+                    .any(|w| known.contains(&w));
+                let words = match few && !alike && had.trim().contains('\n') {
+                    true => format!("control=\"the words that are there now\" text=\"{new}\""),
+                    false => format!("control=\"{line}\" text=\"the new words\""),
+                };
                 bail!(
-                    "Not typed: it would delete {gone}, and that was there before you. The text is still as it was.{fresh}\nIf it is one more line here: press_key {end}, then type_text without control.\nIf it changes some words here: type_text control=\"{line}\" text=\"the new words\".\nOnly if the user wants all of it deleted: click {}, press_key {all}, press_key delete.",
+                    "Not typed: it would delete {gone}, and that was there before you. The text is still as it was.{fresh}\nIf it is one more line here: press_key {end}, then type_text without control.\nIf it takes the place of some words here: type_text {words}.\nOnly if the user wants all of it deleted: click {}, press_key {all}, press_key delete.",
                     c.called()
                 );
             }
@@ -5666,6 +5822,11 @@ impl Simple {
     /// Where a name is in the menu bar, when it is not in the window.
     async fn menu_hint(&mut self, window: &str, name: &str) -> Result<Option<String>> {
         let items = self.menu(window).await?;
+        // button "New Folder"
+        let name = match name.trim_end_matches('"').split_once(" \"") {
+            Some((_, own)) if name.ends_with('"') && !own.contains('"') => own,
+            _ => name,
+        };
         let wanted = plain(name);
         let hits: Vec<&Vec<String>> = items
             .iter()
@@ -5851,6 +6012,33 @@ fn messages(all: &mut [V]) {
     if let (Some(one), None, Some(said)) = (boxes.next(), boxes.next(), said) {
         let short = said.chars().count() <= 60 && !said.contains('\n');
         one["name"] = json!(if short { &said } else { "answer" });
+    }
+}
+/// What a browser adds by itself. The memory of a tab is another number with every look.
+fn noise(all: &mut [V]) {
+    for c in all {
+        let name = string(&c["name"]);
+        if c["role"] == "statictext" {
+            if [name, string(&c["value"])]
+                .iter()
+                .any(|t| t.starts_with("To get missing image descriptions, open the context menu"))
+            {
+                (c["name"], c["value"]) = (V::Null, V::Null);
+            }
+        } else if matches!(string(&c["role"]), "tab" | "radiobutton") {
+            // "Sign up - Memory usage - 22.4 MB"
+            let mut parts = name.rsplitn(3, " - ");
+            let size = parts.next().unwrap_or_default();
+            let number = size.trim_end_matches([' ', '\u{a0}', 'K', 'M', 'G', 'B']);
+            let amount = number.len() < size.len() && size.ends_with('B') && !number.is_empty();
+            let amount = amount
+                && number
+                    .chars()
+                    .all(|c| c.is_ascii_digit() || ".,".contains(c));
+            if let (true, Some(_), Some(own)) = (amount, parts.next(), parts.next()) {
+                c["name"] = json!(own);
+            }
+        }
     }
 }
 fn labels(all: &mut [V]) {
@@ -7257,7 +7445,9 @@ mod tests {
         assert!(log.lock().unwrap().iter().all(|r| r["op"] != "setValue"));
         // A small model says the same again, and that is no answer.
         assert!(s.call("type_text", &call("Total 3")).await.2);
-        assert!(s.call("type_text", &call("Ana\nBen")).await.2);
+        assert!(!text.contains("give the answer now"), "{text}");
+        let (text, _, failed) = s.call("type_text", &call("Ana\nBen")).await;
+        assert!(failed && text.contains("give the answer now"), "{text}");
         assert!(log.lock().unwrap().iter().all(|r| r["op"] != "setValue"));
         // It went to the end first: then it is a line more, also when it names the box.
         let end = if MAC { "cmd+down" } else { "ctrl+end" };
@@ -7344,6 +7534,76 @@ mod tests {
             text.contains("part 2 of ") && !text.contains("goes on"),
             "{text}"
         );
+    }
+    #[tokio::test]
+    async fn the_side_of_a_window_takes_little_room_and_the_way_back_is_told() {
+        let item = |n: &str, r: usize| json!({"role":"treeitem","name":n,"ref":format!("@a:{r}")});
+        let side = ["Recents", "Shared", "Desktop", "Documents"];
+        let mut all: Vec<V> = (0..4).map(|n| item(side[n], n)).collect();
+        all.push(json!({"role":"button","name":"Share","ref":"@a:10"}));
+        let mut papers = all.clone();
+        papers.push(item("order.txt", 20));
+        let (mut s, view, wins, _) = scene(json!(papers));
+        *wins.lock().unwrap() =
+            json!([{"windowId":"w-1","app":"Finder","title":"T","focused":true}]);
+        let (text, ..) = s.call("read_window", &json!({"window":"w-1"})).await;
+        assert!(
+            text.contains(
+                "items: \"Recents\", \"Shared\", \"Desktop\", \"Documents\"\nbutton \"Share\"\nitem \"order.txt\""
+            ),
+            "{text}"
+        );
+        s.views[0].1 = "Papers".into();
+        *view.lock().unwrap() = all;
+        s.call("read_window", &json!({})).await;
+        let (text, _, failed) = s.call("click", &json!({"control":"order.txt"})).await;
+        assert!(
+            failed
+                && text.contains(
+                    "You saw it when this window showed \"Papers\". To go back there: press_key "
+                ),
+            "{text}"
+        );
+    }
+    #[test]
+    fn names_in_one_line_are_compared_one_by_one() {
+        let was = "items: \"A\", \"B, c\", \"D\", \"E\"\ntext: 5 items: \"x\"";
+        let one = one_by_one(was);
+        assert_eq!(one[1], "item \"B, c\"");
+        assert_eq!(one.len(), 5);
+        let one: Vec<&str> = one.iter().map(String::as_str).collect();
+        assert_eq!(joined(&one).join("\n"), was);
+        let rows = ["link \"A\" in row \"x\""; 5];
+        assert_eq!(joined(&rows).len(), 5);
+    }
+    #[test]
+    fn a_browser_without_its_page_is_told_apart() {
+        let bar = json!({"role":"textfield","name":"Address and search bar","ref":"@a:1"});
+        let of = |app: &str, more: V| json!({"app":app,"controls":[{"role":"window","name":"T"},bar,more]});
+        let ok = json!({"role":"button","name":"OK","ref":"@a:2"});
+        assert!(pageless(&of("Google Chrome", ok.clone())));
+        assert!(!pageless(&of(
+            "Google Chrome",
+            json!({"role":"webarea","name":"T"})
+        )));
+        assert!(!pageless(&of("Notes", ok.clone())));
+        // Windows takes the page away while it asks something.
+        let asks = json!({"app":"msedge.exe","controls":[{"role":"window","name":"T","inside":3},
+            {"role":"window","name":"shop says","inside":2},{"role":"textfield","name":"Name?","ref":"@a:3"},ok]});
+        assert!(!pageless(&asks));
+    }
+    #[test]
+    fn what_a_browser_adds_to_its_tabs_is_left_out() {
+        let mut all = [
+            "Sign up - Memory usage - 22.4 MB",
+            "Plan - B",
+            "A - 5 - 7 days",
+        ]
+        .map(|n| json!({"role":"tab","name":n}));
+        noise(&mut all);
+        assert_eq!(all[0]["name"], "Sign up");
+        assert_eq!(all[1]["name"], "Plan - B");
+        assert_eq!(all[2]["name"], "A - 5 - 7 days");
     }
     #[tokio::test]
     async fn a_search_that_found_all_there_is_leads_on() {

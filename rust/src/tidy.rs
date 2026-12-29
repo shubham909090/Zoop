@@ -1745,6 +1745,7 @@ pub mod native {
         fn zoop_page(pid: u32, wid: u32, buf: *mut c_char, n: usize) -> i32;
         fn zoop_default_browser(buf: *mut c_char, n: usize) -> i32;
         fn zoop_main_window(pid: u32) -> u32;
+        fn zoop_lead(pid: u32, wid: u32, always: i32) -> u32;
         fn zoop_new_window(pid: u32, by_name: i32) -> i32;
         fn zoop_go_to(pid: u32, wid: u32, address: *const c_char) -> i32;
         fn zoop_page_text(pid: u32, wid: u32) -> *mut c_char;
@@ -1838,6 +1839,20 @@ pub mod native {
     /// The window of a browser that a page would open in.
     pub fn main_window(pid: u32) -> usize {
         unsafe { zoop_main_window(pid) as usize }
+    }
+    /// A page may only ask something in the window of its browser that was used last, and gets a
+    /// "no" at once in any other. This one is that now, and the one that was it is returned.
+    pub fn lead(pid: u32, wid: usize) -> Option<usize> {
+        // While somebody works in that very browser, their window stays the one in use.
+        let alone = !super::at_work();
+        let before = unsafe { zoop_lead(pid, wid as u32, alone.into()) } as usize;
+        (before > 0).then_some(before)
+    }
+    /// The one before is that again, unless somebody chose another one since.
+    pub fn lead_back(pid: u32, wid: usize, before: usize) {
+        if main_window(pid) == wid {
+            unsafe { zoop_lead(pid, before as u32, 1) };
+        }
     }
     pub fn go_to(pid: u32, wid: usize, address: &str) -> bool {
         std::ffi::CString::new(address)

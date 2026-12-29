@@ -1052,6 +1052,21 @@ unsigned int zoop_main_window(unsigned int pid) {
         return own;
     }
 }
+// Makes this window the one its app used last. Nothing comes to the front, and a window that is in
+// use stays so: with `always` also when its app is in front. Returns the one that was it before.
+unsigned int zoop_lead(unsigned int pid, unsigned int wid, int always) {
+    @autoreleasepool {
+        if (!AXIsProcessTrusted() || (!always && zoop_front(pid))) return 0;
+        unsigned int before = zoop_main_window(pid);
+        if (!before || before == wid) return 0;
+        AXUIElementRef app = AXUIElementCreateApplication((pid_t)pid);
+        AXUIElementSetMessagingTimeout(app, 1);
+        id w = zoop_window(app, wid);
+        CFRelease(app);
+        if (!w || AXUIElementSetAttributeValue((__bridge AXUIElementRef)w,kAXMainAttribute,kCFBooleanTrue)!=kAXErrorSuccess) return 0;
+        return before;
+    }
+}
 // Goes to an address in this very window of Safari, by its address bar. A page that is opened the
 // usual way goes to the window that has it already. The app need not be in front.
 int zoop_go_to(unsigned int pid, unsigned int wid, const char *address) {

@@ -280,6 +280,8 @@ fn private_search(value: &str) -> bool {
     });
     SECRET.is_match(value.trim())
 }
+/// The window of each message, when it was seen last, and the window it belongs to.
+type Messages = HashMap<usize, (Instant, Option<usize>)>;
 pub struct Engine {
     pub web: crate::web::Pool,
     pub fallback: Arc<Mutex<PhotoGuard>>,
@@ -301,7 +303,14 @@ pub struct Engine {
     returning: AtomicBool,
     arrivals: Mutex<Arrivals>,
     /// The small windows of browsers: since when they are there, and the page of a message.
-    messages: Mutex<HashMap<usize, (Instant, Option<usize>)>>,
+    messages: Arc<Mutex<Messages>>,
+    /// The browser windows on Windows that count as the one used last, by process, and the window
+    /// that was in front at the last look.
+    #[cfg(windows)]
+    leads: Mutex<(HashMap<u64, usize>, String)>,
+    /// On a Mac the last step in such a window, by process. After it the one of before is that again.
+    #[cfg(target_os = "macos")]
+    leads: Arc<Mutex<HashMap<u32, Instant>>>,
     terminal: AsyncMutex<()>,
     windows: Mutex<VecDeque<(String, Arc<AsyncMutex<Window>>)>>,
     cancel: watch::Sender<bool>,
@@ -440,6 +449,9 @@ struct Window {
     crowd: Option<(u64, Option<String>)>,
     /// Messages over it that a step was held back for, and when.
     told: HashMap<String, Instant>,
+    /// The message inside of it that its last read showed. Windows keeps those in the page's window.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    message: Option<String>,
     owner: Option<(u64, String)>,
 }
 /// A window of a browser that can be a message of its page, or a question over it.
@@ -470,7 +482,9 @@ impl Engine {
             last: Mutex::new(Instant::now()),
             returning: AtomicBool::new(false),
             arrivals: Mutex::default(),
-            messages: Mutex::default(),
+            messages: Default::default(),
+            #[cfg(any(windows, target_os = "macos"))]
+            leads: Default::default(),
             terminal: AsyncMutex::new(()),
             windows: Mutex::default(),
             cancel: watch::channel(false).0,
@@ -1263,6 +1277,19 @@ impl Engine {
             }
         }
         self.messages.lock().unwrap().extend(known);
+        #[cfg(windows)]
+        {
+            let front = wins.iter().find(|w| w["focused"] == true);
+            let id = front.map_or("", |w| string(&w["windowId"]));
+            let mut leads = self.leads.lock().unwrap();
+            // Somebody went to another window of the browser since.
+            if leads.1 != id {
+                leads.1 = id.to_owned();
+                if let Some(pid) = front.and_then(|w| w["pid"].as_u64()) {
+                    leads.0.remove(&pid);
+                }
+            }
+        }
         let ids = wins.iter().map(|w| string(&w["windowId"]));
         self.arrivals.lock().unwrap().look(ids);
         Ok(wins)
@@ -2141,6 +2168,74 @@ impl Engine {
         if window_number(&id).is_some_and(crate::windows::awake::window_needed) {
             tokio::time::sleep(Duration::from_millis(300)).await;
         }
+        // A message of a page is a part of its window there, and all else in it waits.
+        #[cfg(windows)]
+        let message = match window_number(&id).filter(|_| browser(&owner.1) && op != "window") {
+            Some(wid) => {
+                let look = move || crate::windows::beside::message(wid);
+                tokio::task::spawn_blocking(look).await?
+            }
+            None => None,
+        };
+        #[cfg(windows)]
+        if op != "snapshot" {
+            if let Some(said) = &message
+                && w.message != message
+            {
+                bail!(
+                    "Nothing was done: \"{said}\" came up in this window before that. Read the window ({id}) and answer it first. (MESSAGE_FIRST)"
+                );
+            }
+            // Without a message, there is one of the windows that a page can ask a question in.
+            if let Some(wid) = window_number(&id)
+                && op != "window"
+                && browser(&owner.1)
+                && !owner.1.to_lowercase().contains("firefox")
+                && win["focused"] != true
+                && message.is_none()
+            {
+                let first = {
+                    let mut leads = self.leads.lock().unwrap();
+                    leads.0.insert(owner.0, wid) != Some(wid)
+                };
+                if first {
+                    tokio::task::spawn_blocking(move || crate::windows::beside::lead(wid)).await?;
+                }
+            }
+        }
+        #[cfg(target_os = "macos")]
+        if !matches!(op, "snapshot" | "window")
+            && system::chromium(&owner.1)
+            && win["focused"] != true
+            && let (Ok(pid), Some(wid)) = (u32::try_from(owner.0), window_number(&id))
+        {
+            let lead = move || crate::tidy::native::lead(pid, wid);
+            let before = tokio::task::spawn_blocking(lead).await?;
+            let (since, messages) = (self.leads.clone(), self.messages.clone());
+            let going = since.lock().unwrap().insert(pid, Instant::now()).is_some();
+            if let (Some(before), false) = (before, going) {
+                tokio::spawn(async move {
+                    // A page can take a moment to ask, and what it asks can only be read there.
+                    let (rest, most) = (Duration::from_millis(1500), Duration::from_secs(120));
+                    let asks = |(_, page): &(Instant, Option<usize>)| *page == Some(wid);
+                    loop {
+                        let last = since.lock().unwrap().get(&pid).map(Instant::elapsed);
+                        let last = last.unwrap_or(most);
+                        let open = last < most && messages.lock().unwrap().values().any(asks);
+                        if last >= rest && !open {
+                            break;
+                        }
+                        let left = rest.saturating_sub(last);
+                        tokio::time::sleep(left.max(Duration::from_millis(300))).await;
+                    }
+                    since.lock().unwrap().remove(&pid);
+                    let back = move || crate::tidy::native::lead_back(pid, wid, before);
+                    let _ = tokio::task::spawn_blocking(back).await;
+                });
+            } else if !going {
+                since.lock().unwrap().remove(&pid);
+            }
+        }
         let _step = (op != "snapshot").then(|| Step::of(self, string(&r["for"]), owner.0));
         if matches!(op, "click" | "rightClick" | "drag" | "press" | "control") {
             Box::pin(self.tabs_before(&id)).await?;
@@ -2233,6 +2328,10 @@ impl Engine {
                 )
                 .await;
             }
+            #[cfg(windows)]
+            if !observe {
+                w.message.clone_from(&message);
+            }
             let started = Instant::now();
             let mut retried = false;
             let mut shallow = false;
@@ -2247,6 +2346,11 @@ impl Engine {
                     args.push("--surface=menubar");
                 } else if popover {
                     args.push("--surface=popover");
+                }
+                // With a message in front there is no page to wait for.
+                #[cfg(windows)]
+                if message.is_some() {
+                    args.push("--force-electron-a11y");
                 }
                 args.push(if retried {
                     "--timeout-ms=1600"
