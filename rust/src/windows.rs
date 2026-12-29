@@ -579,8 +579,15 @@ pub fn real_key(front: usize, combo: &str) -> Option<bool> {
         let mut ready = held.iter().all(|code| send(*code, false));
         pause(10);
         let own = input();
-        if !held.is_empty() {
+        // On a busy computer it takes a moment until ctrl counts as held.
+        for _ in 0..12 {
+            if held.is_empty() {
+                break;
+            }
             pause(30);
+            if held.iter().all(down) {
+                break;
+            }
         }
         // Without ctrl it would be a letter, and in another app it would be a wrong one.
         ready = ready && held.iter().all(down) && in_front();

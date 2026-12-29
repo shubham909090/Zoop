@@ -212,6 +212,18 @@ fn elsewhere(e: &anyhow::Error) -> bool {
             why.contains("occluded by") || why.contains("offscreen state")
         })
 }
+/// A page of the browser itself about its new version.
+fn news(url: &str) -> bool {
+    let own = url.split_once("://");
+    own.is_some_and(|(of, page)| {
+        !of.starts_with("http") && ["whats-new", "welcome"].iter().any(|p| page.starts_with(p))
+    })
+}
+#[test]
+fn the_news_of_a_browser_are_not_the_page() {
+    assert!(news("chrome://whats-new/") && news("edge://welcome"));
+    assert!(!news("chrome://settings") && !news("https://welcome.example") && !news(""));
+}
 /// The app refused every way to press a control, and nothing happened.
 fn untaken(e: &V) -> bool {
     e["code"] == "ACTION_FAILED"
@@ -1349,17 +1361,26 @@ impl Engine {
         }
     }
     async fn desktop(&self, home: &Path, args: &[&str], input: &str) -> Result<V> {
-        let mut cmd = Command::new(&self.binary);
-        cmd.args(args)
-            .env_clear()
-            .envs(environment())
-            .env("AGENT_DESKTOP_HOME", home)
-            .current_dir(home);
+        let ask = || {
+            let mut cmd = Command::new(&self.binary);
+            cmd.args(args)
+                .env_clear()
+                .envs(environment())
+                .env("AGENT_DESKTOP_HOME", home)
+                .current_dir(home);
+            Box::pin(self.process(cmd, input, false))
+        };
         // It can click or press keys for any of them, also where nothing was said of that.
         let reads = matches!(args[0], "snapshot" | "get" | "find") || args[0].starts_with("list-");
         let own = (!reads).then(crate::tidy::Own::new);
-        let done = match Box::pin(self.process(cmd, input, false)).await {
+        let done = match ask().await {
             Err(e) if args[0] == "click" => chosen_unseen(e),
+            // An app that is just starting does not answer yet. A look can be repeated.
+            Err(e) if reads && e.to_string().contains("surface read failed") => {
+                tokio::time::sleep(Duration::from_millis(700)).await;
+                self.check()?;
+                ask().await
+            }
             done => done,
         };
         // Most steps ask the app, and use no key or pointer.
@@ -2325,7 +2346,12 @@ impl Engine {
     async fn launch(&self, r: &V) -> Result<V> {
         let app = string(&r["app"]);
         if crate::validation::web_address(app) {
-            let done = Box::pin(self.open_address(app, string(&r["browser"]), r)).await;
+            let open = || Box::pin(self.open_address(app, string(&r["browser"]), r));
+            let mut done = open().await;
+            // After an update a browser that starts shows its news in front of the page.
+            if done.as_ref().is_ok_and(|d| news(string(&d["url"]))) && !news(app) {
+                done = open().await;
+            }
             if r["show"] == true || done.as_ref().is_ok_and(|d| d["window"].is_object()) {
                 self.pages_known().await;
             }
@@ -3935,13 +3961,18 @@ impl Engine {
                         })
                     };
                     let mut sent = press().await?;
-                    // The app was just moving the cursor by itself. No key went out, so once more.
-                    if cfg!(windows) && sent == Some(false) {
-                        tokio::time::sleep(Duration::from_millis(300)).await;
-                        self.check()?;
-                        if !self.pause().await? && ready().await? {
-                            sent = press().await?;
+                    // The app was just moving the cursor by itself, or the computer is busy. No key
+                    // went out, so again, while the cursor is there and the person does nothing.
+                    for wait in [300, 700, 1200] {
+                        if !cfg!(windows) || sent != Some(false) {
+                            break;
                         }
+                        tokio::time::sleep(Duration::from_millis(wait)).await;
+                        self.check()?;
+                        if self.pause().await? || !ready().await? {
+                            break;
+                        }
+                        sent = press().await?;
                     }
                     if let Some(sent) = sent {
                         ensure!(

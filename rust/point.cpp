@@ -160,7 +160,11 @@ int wmain(int argc, wchar_t** argv) {
         // and at the end. The button never stays down.
         for(UINT i=0;i<count;i++){
             // A slow window has to see that something stays over it before it can take it.
-            if(i==count-1) Sleep(aside?250:90);
+            if(i==count-1){
+                Sleep(200);
+                SendInput(1,&clicks[i-1],sizeof(INPUT));
+                Sleep(200);
+            }
             if(SendInput(1,&clicks[i],sizeof(INPUT))!=1){
                 SendInput(1,&clicks[count-1],sizeof(INPUT));
                 return 7;

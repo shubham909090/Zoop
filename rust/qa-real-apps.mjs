@@ -720,7 +720,7 @@ await job('leave nothing behind', async () => {
   const mine = join(folder, 'mine.txt');
   writeFileSync(mine, 'Of the person');
   // Nobody touches this Mac, so in a TextEdit that the agent started it would be the agent's.
-  win ? show(mine) : execFileSync('open', ['-n', '-a', 'TextEdit', mine]);
+  win ? show(mine) : execFileSync('open', ['-n', '-a', 'TextEdit', mine, '--args', '-ApplePersistenceIgnoreState', 'YES']);
   if (win) {
     // The person clicks a link in another app: there is a key or a click of theirs just before it.
     await until(() => windows().some((w) => /mine/.test(w.title)));

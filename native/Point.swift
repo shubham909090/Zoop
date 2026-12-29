@@ -214,6 +214,9 @@ func click() -> Bool {
           NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier,
           let down = CGEvent(mouseEventSource:nil, mouseType:.leftMouseDown,mouseCursorPosition:point,mouseButton:.left),
           let up = CGEvent(mouseEventSource:nil, mouseType:.leftMouseUp,mouseCursorPosition:point,mouseButton:.left) else {return false}
+    // Cmd from a shortcut just before can still count as held. With it a click means something else.
+    down.flags = []
+    up.flags = []
     let units = args.count == 5 ? Array((String(data:FileHandle.standardInput.readDataToEndOfFile(),encoding:.utf8) ?? "").utf16) : []
     guard units.count <= 256, args.count == 4 || !units.isEmpty else { return false }
     func owns(_ p: CGPoint) -> Bool {
@@ -226,12 +229,15 @@ func click() -> Bool {
     }
     if mode == "hover" {
         guard let move = CGEvent(mouseEventSource:nil,mouseType:.mouseMoved,mouseCursorPosition:point,mouseButton:.left) else {return false}
+        move.flags = []
         move.post(tap:.cghidEventTap)
         return true
     }
     if mode == "right" {
         guard let press = CGEvent(mouseEventSource:nil,mouseType:.rightMouseDown,mouseCursorPosition:point,mouseButton:.right),
               let release = CGEvent(mouseEventSource:nil,mouseType:.rightMouseUp,mouseCursorPosition:point,mouseButton:.right) else {return false}
+        press.flags = []
+        release.flags = []
         press.post(tap:.cghidEventTap)
         release.post(tap:.cghidEventTap)
         return true
@@ -277,6 +283,7 @@ func click() -> Bool {
         // Give hover-triggered controls a chance to settle, then recheck
         // both endpoints before submitting the down/drag/up transaction.
         guard let hover=CGEvent(mouseEventSource:nil,mouseType:.mouseMoved,mouseCursorPosition:point,mouseButton:.left) else {return false}
+        hover.flags = []
         hover.post(tap:.cghidEventTap)
         usleep(65000)
         guard validDestination(),owns(point),let release=CGEvent(mouseEventSource:nil,mouseType:.leftMouseUp,mouseCursorPosition:end,mouseButton:.left) else {return false}

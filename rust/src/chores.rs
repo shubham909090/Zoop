@@ -425,8 +425,17 @@ impl Simple {
     #[cfg(target_os = "macos")]
     async fn pick(&mut self, id: &str, one: &Control, path: &str) -> Result<String> {
         // Finder takes one more click on a selected name for a wish to change it.
+        // The only file there, just saved anew: then it tells the name alone.
+        let alone = |s: &Self, one: &str| {
+            s.place.1.is_empty()
+                && split(one)
+                    .zip(split(path))
+                    .is_some_and(|((dir, a), (_, b))| dir.is_empty() && a == b)
+        };
         let only = |s: &Self, link: bool| match s.picked.as_slice() {
-            [one] if same_path(one, path) || link && s.linked(one, path) => Some(one.clone()),
+            [one] if same_path(one, path) || alone(s, one) || link && s.linked(one, path) => {
+                Some(one.clone())
+            }
             _ => None,
         };
         if let Some(real) = only(self, false) {
@@ -684,7 +693,9 @@ impl Simple {
             }
             What::Copy if here => {
                 self.engine(on(&id, "cmd+d", &real)).await?;
-                let copy = self.copied(&id, &real, &before).await?;
+                let alone = split(&real).is_some_and(|(dir, _)| dir.is_empty());
+                let from = if alone { &plan.from } else { &real };
+                let copy = self.copied(&id, from, &before).await?;
                 self.engine(on(&id, "return", &copy)).await?;
                 self.name_it(&id, &copy, &plan.name, other).await?;
                 self.until(&id, &goal, true).await?;
