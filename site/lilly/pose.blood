@@ -163,15 +163,25 @@ pub fn put_cat(mut figs: [f32], time: f32, at: V3, face: Quat, size: f32, c: Cat
         let joint: V3 = add(paws[i], rotate(qp, sub(p.a, floor)))
         let a: f32 = length(sub(u.b, u.a))
         let b: f32 = length(sub(l.b, l.a))
-        let out: f32 = if i % 2 == 0 { 0.25 } else { -0.25 }
-        let e: V3 = elbow(top, joint, a, b, if front { v3(out, -0.2, -1.0) } else { v3(out * 1.6, 0.45, 1.0) })
-        let q: Quat = between(sub(u.b, u.a), sub(e, top))
-        let r: Quat = between(sub(l.b, l.a), sub(joint, e))
-        
+        // She cannot reach further than her leg is long (fur hides a little).
+        let far: V3 = sub(joint, top)
+        if length(far) > (a + b) * 1.06 { joint = add(top, mul(unit(far), (a + b) * 1.06)) }
+        let d: V3 = sub(joint, top)
+        let out: f32 = (if i % 2 == 0 { 0.25 } else { -0.25 }) * length(d)
+        // Elbows bend back and knees bend forward, a quarter turn away from where the leg points.
+        let e: V3 = elbow(top, joint, a, b, if front { v3(out, -d.z, d.y) } else { v3(out * 1.6, d.z, -d.y) })
+        // Each bone turns from the one it hangs on. Measured from the floor, a raised paw would flip over.
+        let q: Quat = qmul(body, between(sub(u.b, u.a), rotate(undo(body), sub(e, top))))
+        let r: Quat = qmul(q, between(sub(l.b, l.a), rotate(undo(q), sub(joint, e))))
+        if front {
+            // A wrist gives way before it folds.
+            let bent: f32 = 2.0 * std.f32.acos(std.f32.min(1.0, std.f32.abs(r.x * qp.x + r.y * qp.y + r.z * qp.z + r.w * qp.w)))
+            if bent > 1.1 { qp = blend(r, qp, 1.1 / bent * (1.0 - ramp(1.9, 3.0, bent))) }
+        }
         set(mut figs, row, 4 + i * 3, qmul(face, q), add(at, mul(rotate(face, top), size)), u.a, size)
         set(mut figs, row, 5 + i * 3, qmul(face, r), add(at, mul(rotate(face, e), size)), l.a, size)
         set(mut figs, row, 6 + i * 3, qmul(face, qp), add(at, mul(rotate(face, joint), size)), p.a, size)
-        if front { held[i] = add(at, mul(rotate(face, add(paws[i], rotate(qp, v3(0.0, 0.012, 0.02)))), size)) }
+        if front { held[i] = add(at, mul(rotate(face, add(joint, rotate(qp, sub(add(floor, v3(0.0, 0.012, 0.02)), p.a)))), size)) }
     }
     // The silver heart hangs from her collar, whichever way she is turned.
     let hook: V3 = add(at, mul(rotate(face, add(add(chest, rotate(q2, v3(0.0, 0.026, 0.158))), v3(0.0, -0.006, 0.047))), size))
@@ -202,4 +212,31 @@ pub fn put_cat(mut figs: [f32], time: f32, at: V3, face: Quat, size: f32, c: Cat
     note(mut figs, row, 4, add(at, mul(rotate(face, v3(0.0, 0.22, 0.0)), size)), 0.55 * size)
     let hq: Quat = qmul(face, look)
     Held { left: held[0], right: held[1], head: add(at, mul(rotate(face, add(nk, rotate(look, v3(0.0, 0.04, 0.05)))), size)), turn: hq }
+}
+
+test "her paws never jump, wherever they reach" {
+    let figs: Vec<f32> = Vec.filled(ROW * 2, 0.0)
+    let old: Vec<f32> = Vec.filled(ROW * 2, 0.0)
+    for pose in 0..2u64 {
+        for way in 0..3u64 {
+            for k in 0..=200u64 {
+                let a: f32 = k.to_f32() / 200.0 * 3.1
+                let c: Cat = if pose == 0 { cat_sits() } else { Cat { hip: v3(0.0, 0.115, -0.045), hip_up: 1.2, chest: v3(0.0, 0.31, -0.005), chest_up: 1.32 } }
+                // From hanging down over straight ahead to straight up, near and far.
+                let r: f32 = 0.11 + 0.05 * way.to_f32()
+                c.fl = v3(0.035, c.chest.y + 0.03 - r * std.f32.cos(a), 0.05 + r * std.f32.sin(a))
+                c.toe_l = -0.9
+                let _ = put_cat(mut figs, 0.0, v3(0.0, 0.0, 0.0), yaw(0.7), 1.0, c)
+                if k > 0 {
+                    for b in 4..7u64 {
+                        let o: u64 = b * 8
+                        let same: f32 = std.f32.abs(figs[o] * old[o] + figs[o + 1] * old[o + 1] + figs[o + 2] * old[o + 2] + figs[o + 3] * old[o + 3])
+                        assert same > 0.995
+                    }
+                }
+                for n in 0..figs.len() { old[n] = figs[n] }
+            }
+            assert old[4 * 8 + 7] == 1.0
+        }
+    }
 }
