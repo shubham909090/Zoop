@@ -637,6 +637,16 @@ pub fn number(id: &str) -> usize {
         .and_then(|n| n.parse().ok())
         .unwrap_or(0)
 }
+/// This window was made after all of these. A Mac counts its windows up, and an app can have old ones
+/// that nobody sees and that are there again for a moment.
+pub fn made_since(before: &[V], w: &V) -> bool {
+    let id = string(&w["windowId"]);
+    let old = |b: &V| {
+        let old = string(&b["windowId"]);
+        old == id || cfg!(target_os = "macos") && number(old) > number(id)
+    };
+    !before.iter().any(old)
+}
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Result<T> {
     Ok(tokio::task::spawn_blocking(f).await?)
 }
@@ -978,10 +988,7 @@ impl Engine {
             }
             return;
         }
-        let new: Vec<&V> = wins
-            .iter()
-            .filter(|w| before.iter().all(|b| b["windowId"] != w["windowId"]))
-            .collect();
+        let new: Vec<&V> = wins.iter().filter(|w| made_since(before, w)).collect();
         let Some(first) = new.first() else { return };
         let pid = pid_of(first);
         let name = if string(&first["app"]).is_empty() {
@@ -1466,7 +1473,7 @@ impl Engine {
         while since.elapsed() < Duration::from_secs(5) {
             tokio::time::sleep(Duration::from_millis(60)).await;
             let wins = of(self.live_windows().await?);
-            let new = |w: &&V| before.iter().all(|b| b["windowId"] != w["windowId"]);
+            let new = |w: &&V| made_since(&before, w);
             let Some(w) = wins.iter().find(new).cloned() else {
                 continue;
             };
@@ -1505,9 +1512,7 @@ impl Engine {
     ) -> Result<Option<V>> {
         let new: Vec<&V> = wins
             .iter()
-            .filter(|w| {
-                w["accessible"] != false && before.iter().all(|b| b["windowId"] != w["windowId"])
-            })
+            .filter(|w| w["accessible"] != false && made_since(before, w))
             .collect();
         let (own, show) = (string(&r["for"]).to_owned(), r["show"] == true);
         // The first window of a browser that was not open can be one of the last time.
@@ -1963,6 +1968,15 @@ mod tests {
         h.ours[0].1 = Some(now + ms(2460));
         let theirs = now + ms(3000);
         assert_eq!(person_at(&mut h, Some(theirs)), Some(theirs));
+    }
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_old_window_that_comes_back_is_not_new() {
+        let w = |id: &str| json!({"windowId":id});
+        let before = [w("w-40"), w("w-9")];
+        assert!(made_since(&before, &w("w-41")) && made_since(&[], &w("w-1")));
+        // One of the person that was hidden, and one that was there.
+        assert!(!made_since(&before, &w("w-12")) && !made_since(&before, &w("w-9")));
     }
     #[test]
     fn a_long_page_says_what_was_asked() {

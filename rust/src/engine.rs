@@ -1061,12 +1061,17 @@ impl Engine {
     /// TextEdit and the like keep a new document in iCloud Drive, and give it a name of their own a
     /// few seconds later. An open Save panel holds that up. Once the document is saved it still
     /// comes, and moves the document from where it was saved to there. So the name has to be first.
+    /// It can be the very one that the window had: then the document is in a file from now on.
     #[cfg(target_os = "macos")]
     async fn wait_for_name(&self, pid: u64, id: &str, was: &str) -> Result<()> {
         let start = Instant::now();
         while start.elapsed() < Duration::from_secs(8) {
             match document(pid, id).await {
                 Some((title, _)) if title != was => break,
+                Some((_, true)) => {
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                    break;
+                }
                 // It keeps nothing by itself here.
                 Some((_, false)) if start.elapsed() > Duration::from_secs(2) => break,
                 _ => tokio::time::sleep(Duration::from_millis(200)).await,
@@ -1280,7 +1285,19 @@ impl Engine {
         }
         self.messages.lock().unwrap().extend(known);
         let ids = wins.iter().map(|w| string(&w["windowId"]));
-        self.arrivals.lock().unwrap().look(ids);
+        let mut arrivals = self.arrivals.lock().unwrap();
+        // A browser keeps windows that nobody sees, and shows them again now and then.
+        let known = arrivals.known.iter().map(|id| json!({"windowId":id}));
+        let known: Vec<V> = known.collect();
+        let back = wins.iter().filter(|w| {
+            browser(string(&w["app"]))
+                && !arrivals.known.contains(string(&w["windowId"]))
+                && !crate::tidy::made_since(&known, w)
+        });
+        let back: Vec<String> = back.map(|w| string(&w["windowId"]).to_owned()).collect();
+        arrivals.look(ids);
+        arrivals.theirs.extend(back);
+        drop(arrivals);
         Ok(wins)
     }
     pub async fn exclusive(

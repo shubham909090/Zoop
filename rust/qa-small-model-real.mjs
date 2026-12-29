@@ -148,9 +148,12 @@ async function run([name, task, want]) {
   let buf = '', n = 0; const waiting = {};
   p.stdout.on('data', (d) => { buf += d; for (let i; (i = buf.indexOf('\n')) >= 0;) { const m = JSON.parse(buf.slice(0, i)); buf = buf.slice(i + 1); waiting[m.id]?.(m); } });
   const rpc = (method, params) => new Promise((ok) => { waiting[++n] = ok; p.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: n, method, params }) + '\n'); });
-  const start = Date.now();
+  const windows = async () => ((await rpc('tools/call', { name: 'list_windows', arguments: {} })).result?.content?.[0]?.text ?? '').split('\n').filter((l) => /\bw-\d+/.test(l));
+  const id = (line) => line.match(/\bw-\d+/)[0];
   const { result: { instructions } } = await rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'small-model', version: '1' } });
   const { result: { tools } } = await rpc('tools/list', {});
+  const before = (await windows()).map(id);
+  const start = Date.now();
   const messages = [{ role: 'system', content: instructions }, { role: 'user', content: task }];
   const row = { job: name, ok: false, steps: 0, refused: 0, tokens: 0, seconds: 0, model: 0 };
   let answer = '';
@@ -176,6 +179,10 @@ async function run([name, task, want]) {
   row.seconds = Math.round((Date.now() - start) / 1000);
   row.model = Math.round(row.model / 1000);
   await rpc('tools/call', { name: 'clean_up', arguments: {} });
+  // Nothing that this job opened may stay.
+  const stays = (await windows()).filter((l) => !before.includes(id(l)));
+  row.left = stays.length;
+  if (stays.length) console.log(`STILL OPEN\n${stays.join('\n')}`);
   p.kill();
   try { row.ok = want instanceof RegExp ? want.test(answer) : !!want(answer); } catch {}
   console.log(`${row.ok ? 'ok ' : 'NOT'} ${answer.slice(0, 400)}\n${JSON.stringify(row)}`);
@@ -190,5 +197,5 @@ for (const job of chosen) rows.push(await run(job));
 rmSync(PAPERS, { recursive: true, force: true, maxRetries: 5 });
 rmSync(MARK, { force: true });
 const middle = (key) => rows.map((r) => r[key]).sort((a, b) => a - b)[rows.length >> 1];
-console.log(`\n${model}: ${rows.filter((r) => r.ok).length} of ${rows.length} jobs, half of them within ${middle('seconds')} s and ${middle('tokens')} tokens. Not done: ${rows.filter((r) => !r.ok).map((r) => r.job).join(', ') || 'none'}`);
+console.log(`\n${model}: ${rows.filter((r) => r.ok).length} of ${rows.length} jobs, half of them within ${middle('seconds')} s and ${middle('tokens')} tokens. Windows left open: ${rows.reduce((n, r) => n + r.left, 0)}. Not done: ${rows.filter((r) => !r.ok).map((r) => r.job).join(', ') || 'none'}`);
 process.exit(0);

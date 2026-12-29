@@ -43,9 +43,9 @@ const GO: &str = if MAC {
 };
 /// What one click on a file is good for.
 const ITEM: &str = if MAC {
-    " If that only selected it: to open it, click it with button double. To rename it, press_key return, then type_text the new name (without a control) with enter true. To move it: drag from its name to the name of a folder."
+    " If that only selected it: to open it, click it with button double. To rename it, press_key return, then type_text the new name (without a control) with enter true. To copy it: press_key cmd+d, then rename the copy. To move it: drag from its name to the name of a folder."
 } else {
-    " If that only selected it: to open it, click it with button double. To rename it, press_key f2, then type_text the new name (without a control) with enter true. To move it: drag from its name to the name of a folder."
+    " If that only selected it: to open it, click it with button double. To rename it, press_key f2, then type_text the new name (without a control) with enter true. To copy it: press_key ctrl+c, press_key ctrl+v, then rename the copy. To move it: drag from its name to the name of a folder."
 };
 /// Where a file is saved. On a Mac only the name goes in there, and Zoop goes to the folder first.
 fn to_save(folder: &str) -> String {
@@ -73,20 +73,23 @@ impl Saving {
     fn done(&self, title: &str) -> Option<String> {
         let last = self.name.rsplit(['/', '\\']).next()?.trim();
         let stem = last.rsplit_once('.').map_or(last, |(stem, _)| stem);
-        let title = title.to_lowercase();
+        let (shown, title) = (title, title.to_lowercase());
+        // An app can add an ending of its own: "List.txt.rtf - TextEdit".
+        let own = title.starts_with(&format!("{}.", last.to_lowercase()));
+        let more = shown.get(last.len()..).filter(|_| own).unwrap_or_default();
+        let name = format!("{last}{}", more.split(' ').next().unwrap_or_default());
+        let folder = self.name.trim().strip_suffix(last).unwrap_or_default();
         (!stem.is_empty()
             && title != self.title.to_lowercase()
             && !title.starts_with('*')
             && title.contains(&stem.to_lowercase()))
-        .then(
-            || match self.name.contains(['/', '\\']) || self.folder.is_empty() {
-                true => format!(" It is saved as \"{}\".", self.name.trim()),
-                false => format!(
-                    " It is saved as \"{last}\" in the folder \"{}\". Check that the task wants it there.",
-                    self.folder
-                ),
-            },
-        )
+        .then(|| match !folder.is_empty() || self.folder.is_empty() {
+            true => format!(" It is saved as \"{folder}{name}\"."),
+            false => format!(
+                " It is saved as \"{name}\" in the folder \"{}\". Check that the task wants it there.",
+                self.folder
+            ),
+        })
     }
 }
 /// A calculator. Without this small models press one button after another.
@@ -116,6 +119,17 @@ fn unsaved(app: &str, title: &str) -> bool {
     let name = name.trim_end_matches(|c: char| c.is_ascii_digit() || c == ' ');
     writes(app) && matches!(name, "untitled" | "document" | "book" | "presentation")
         || app.eq_ignore_ascii_case("notepad.exe") && title.starts_with('*') && !title.contains('.')
+}
+/// Saving a document that is a file already only writes that file again.
+fn same_file(app: &str, title: &str) -> Option<String> {
+    let file = title.trim_start_matches('*').split(" - ").next()?.trim();
+    let end = file.rsplit_once('.')?.1;
+    let named = writes(app) && (1..6).contains(&end.len()) && !end.contains(' ');
+    named.then(|| {
+        format!(
+            " This only saves \"{file}\" itself, and makes no other file. To copy, rename or move it: open_app the folder it is in, and do it there."
+        )
+    })
 }
 /// The lines of a text that would be gone with this one in its place, and how many would come.
 fn going<'a>(was: &'a str, text: &str) -> (Vec<&'a str>, usize) {
@@ -1946,6 +1960,23 @@ impl Simple {
         };
         let left = was.iter().copied().filter(|l| take(l) && !stays(l));
         let gone: Vec<&str> = left.collect();
+        // The same rows in another order: a list was sorted.
+        let both = |all: &[&'_ str], other: &[&str]| -> Vec<String> {
+            let mut has: HashMap<&str, usize> = HashMap::new();
+            for l in other {
+                *has.entry(l).or_default() += 1;
+            }
+            let mut take = |l: &str| {
+                let left = has.get_mut(l).filter(|n| **n > 0);
+                left.map(|n| *n -= 1).is_some()
+            };
+            let all = all.iter().filter(|l| l.contains('"') && take(l));
+            all.map(|l| l.to_string()).collect()
+        };
+        let is: Vec<&str> = is.iter().map(String::as_str).collect();
+        if both(&was, &is) != both(&is, &was) {
+            return None;
+        }
         let size = |all: &[&str]| all.iter().map(|l| l.len()).sum::<usize>();
         if (size(&fresh) + size(&gone)) * 2 > now.len() {
             return None;
@@ -3403,6 +3434,9 @@ impl Simple {
                 .find(|w| fresh(w) && !app.is_empty() && w["app"] == app && own(w));
             // One in an app that another agent works in is of that one.
             let beside = wins.iter().find(|w| fresh(w) && w["ofAgent"] != true);
+            // A file that was opened from its folder is what the next step is about.
+            let new = new.or(beside.filter(|w| own(w) && names_it(done, string(&w["title"]))));
+            let app = new.map_or(app, |w| string(&w["app"]));
             let other = match beside {
                 Some(w) if new.is_none() => format!(" Another window opened: {}.", window_line(w)),
                 _ => String::new(),
@@ -3424,7 +3458,7 @@ impl Simple {
                 None if open => (other.as_str(), id),
                 // A question that came up over a window is answered: that window goes on.
                 None if self.back.as_ref().is_some_and(|b| {
-                    let there = |w: &V| w["windowId"] == b.as_str() && w["app"] == app;
+                    let there = |w: &V| w["windowId"] == b.as_str();
                     wins.iter().any(there)
                 }) =>
                 {
@@ -4255,7 +4289,9 @@ impl Simple {
                     return Ok((shown.replacen(SAME, "", 1), None));
                 }
                 if key.contains('+') {
-                    shown.replacen(SAME, CALM, 1)
+                    let save = matches!(key.as_str(), "cmd+s" | "ctrl+s");
+                    let same = same_file(&self.app, &self.title).filter(|_| save);
+                    shown.replacen(SAME, same.as_deref().unwrap_or(CALM), 1)
                 } else {
                     shown
                 }
@@ -4757,8 +4793,12 @@ impl Simple {
             tokio::time::sleep(Duration::from_millis(300)).await;
             match self.engine(press("text", path)).await {
                 Ok(_) => break,
-                Err(e) if round > 5 => return Err(e),
+                Err(e) if round > 9 => return Err(e),
                 Err(_) => round += 1,
+            }
+            // A window that was only just there can miss the first one.
+            if round == 5 {
+                self.engine(press("key", "cmd+shift+g")).await?;
             }
         }
         self.engine(press("key", "return")).await?;
@@ -5392,6 +5432,18 @@ impl Simple {
         }
         let place = text.trim();
         let full = place.starts_with('/') || place.starts_with("~/");
+        // TextEdit would make List.txt.rtf of it.
+        if self.typing.save
+            && self.app == "TextEdit"
+            && place.to_lowercase().ends_with(".txt")
+            && self.controls.iter().any(|c| c.label == "File Format:")
+        {
+            self.make_plain(args).await?;
+            let shown = Box::pin(self.type_text(args)).await?;
+            return Ok(format!(
+                "Made it a plain text document first, as this name ends in .txt. {shown}"
+            ));
+        }
         if MAC && self.typing.save && full && !place.contains('\n') {
             return self.save_to(args, place).await;
         }
@@ -5405,9 +5457,19 @@ impl Simple {
                 && one.spot.is_none()
             {
                 let item = json!({"control":wanted(args),"window":window});
-                Box::pin(self.run("click", &item)).await?;
-                let key = json!({"key":if MAC { "return" } else { "f2" },"window":window});
-                Box::pin(self.run("press_key", &key)).await?;
+                // A new folder can be waiting for its name already.
+                self.read(&window, "", 1).await?;
+                if !self.controls.iter().any(|c| c.label == RENAMED) {
+                    let all = self.named(&window, &wanted(args), Kind::Field);
+                    if !matches!(&all[..], [one] if one.state.contains(" selected")) {
+                        Box::pin(self.run("click", &item)).await?;
+                    }
+                    let key = if MAC { "return" } else { "f2" };
+                    self.engine(json!({"op":"press","windowId":window,"key":key}))
+                        .await?;
+                    tokio::time::sleep(Duration::from_millis(400)).await;
+                    self.read(&window, "", 1).await?;
+                }
                 let name = json!({"text":text,"window":window,"enter":true});
                 return Box::pin(self.type_text(&name)).await;
             }
@@ -5484,6 +5546,16 @@ impl Simple {
                     all.filter(|l| !l.is_empty()).collect()
                 };
                 let there = lines(&had);
+                // "Copy of guests.txt", in guests.txt.
+                let file = self.title.to_lowercase();
+                let itself = file.contains('.') && text.to_lowercase().contains(&file);
+                let fresh = match itself {
+                    true => format!(
+                        "\nTo copy, rename or move the file \"{}\" itself: open_app the folder it is in, and do it there.{fresh}",
+                        self.title
+                    ),
+                    false => fresh,
+                };
                 let fresh = match lines(&text).iter().all(|l| there.contains(l)) {
                     true => format!(
                         "\nAll you wrote is in it already. If the user only asked something, nothing has to be typed: give the answer now.{fresh}"
@@ -5771,6 +5843,30 @@ impl Simple {
         }
         self.after(&done, if enter { 1200 } else { 300 }).await
     }
+    /// A document of TextEdit with an open Save panel becomes plain text, and the panel is there again.
+    async fn make_plain(&mut self, args: &V) -> Result<()> {
+        let window = self.target(&window_of(args)).await?;
+        for key in ["escape", "cmd+shift+t", "cmd+s"] {
+            self.engine(json!({"op":"press","windowId":window,"key":key}))
+                .await?;
+            for _ in 0..8 {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                let now = self.read(&window, "", 1).await?;
+                ensure!(
+                    key != "cmd+shift+t" || !self.typing.panel,
+                    "A name with .txt needs a plain text document, and this one has text styles that would be lost. Answer that first, then press_key cmd+s and give the name again.\n{now}"
+                );
+                if self.typing.save == (key == "cmd+s") {
+                    break;
+                }
+            }
+        }
+        ensure!(
+            self.typing.save && self.controls.iter().all(|c| c.label != "File Format:"),
+            "This document has text styles, so it cannot be saved with the ending .txt. Give the name without it."
+        );
+        Ok(())
+    }
     /// A Mac's Save panel takes only the name: first it goes to the folder.
     async fn save_to(&mut self, args: &V, path: &str) -> Result<String> {
         let window = self.target(&window_of(args)).await?;
@@ -5789,8 +5885,16 @@ impl Simple {
             );
         }
         self.go_to(&window, folder).await?;
-        tokio::time::sleep(Duration::from_millis(900)).await;
-        let now = self.read(&window, "", 1).await?;
+        let last = folder.rsplit('/').next().unwrap_or_default().to_owned();
+        let mut now = String::new();
+        for wait in [350, 250, 250, 250] {
+            tokio::time::sleep(Duration::from_millis(wait)).await;
+            now = self.read(&window, "", 1).await?;
+            let there = self.saving.as_ref().is_some_and(|s| s.folder == last);
+            if there && !self.asks_path(folder) {
+                break;
+            }
+        }
         ensure!(
             !self.went_nowhere(&window, folder).await,
             "There is no folder {folder} on this computer, so nothing was typed. Check the path.\n{now}"
@@ -7793,7 +7897,14 @@ mod tests {
             to.done(title)
         };
         let done = saved("Count.rtf", "Count").unwrap();
-        assert!(done.starts_with(" It is saved as \"Count\" in the folder \"Papers\"."));
+        assert!(done.starts_with(" It is saved as \"Count.rtf\" in the folder \"Papers\"."));
+        let done = saved("a.txt.rtf - TextEdit", "~/Files/a.txt").unwrap();
+        assert!(done.contains("\"~/Files/a.txt.rtf\""), "{done}");
+        let editor = if MAC { "TextEdit" } else { "notepad.exe" };
+        let same = same_file(editor, "guests.txt - Notepad").unwrap();
+        assert!(same.contains("\"guests.txt\" itself"), "{same}");
+        assert_eq!(same_file(editor, "Untitled 2"), None);
+        assert_eq!(same_file("Safari", "a.com"), None);
         assert!(
             saved("Count", "~/Files/Count")
                 .unwrap()
@@ -8288,6 +8399,21 @@ mod tests {
         open("w-9", "Notes");
         s.call("click", &json!({"control":"Go"})).await;
         assert_eq!(s.window.as_deref(), Some("w-9"));
+    }
+    #[tokio::test]
+    async fn a_file_opened_from_its_folder_is_followed_and_left() {
+        let (mut s, _, wins, _) =
+            scene(json!([{"role":"treeitem","name":"Plan.txt","ref":"@a:1"}]));
+        s.call("read_window", &json!({})).await;
+        let window = json!({"windowId":"w-8","app":"TextEdit","title":"Plan.txt","focused":true});
+        wins.lock().unwrap().as_array_mut().unwrap().push(window);
+        let open = json!({"control":"Plan.txt","button":"double"});
+        s.call("click", &open).await;
+        assert_eq!(s.window.as_deref(), Some("w-8"));
+        wins.lock().unwrap().as_array_mut().unwrap().pop();
+        let (text, ..) = s.call("press_key", &json!({"key":"cmd+w"})).await;
+        assert!(text.contains("This is the one before"), "{text}");
+        assert_eq!(s.window.as_deref(), Some("w-1"));
     }
     #[tokio::test]
     async fn the_menu_bar_needs_the_whole_way() {
