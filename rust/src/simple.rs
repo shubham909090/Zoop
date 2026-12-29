@@ -840,6 +840,8 @@ pub struct Simple {
     /// The full path that was given to save a document, and that path when a file has it already.
     goal: Option<String>,
     over: Option<String>,
+    /// All the lines of a text that change_text was about to replace, held back once.
+    emptied: Option<String>,
     /// The files whose deletion was held back once.
     doomed: Vec<String>,
     /// The folder that a chore was done in, and its window.
@@ -2049,6 +2051,7 @@ impl Simple {
             taken: None,
             goal: None,
             over: None,
+            emptied: None,
             doomed: vec![],
             #[cfg(target_os = "macos")]
             folder: None,
@@ -6773,6 +6776,23 @@ impl Simple {
             let (c, words) = there.with_context(|| {
                 format!("There is no \"{}\" in a text box here, so nothing was changed. Give the words exactly as they are shown.", short(&old, 80))
             })?;
+            // A sum "for a new text" is not to take the place of the numbers in this one.
+            let at = c.inner.as_ref().unwrap_or(&c.reference);
+            let had = self.texts.iter().find(|(r, _)| r == at);
+            let all = had.is_some_and(|(_, all)| {
+                words.contains('\n') && all.trim() == words.trim() && losing(all, &new)
+            });
+            let own = (c.window.clone(), format!("{}{}", c.label, c.in_row()));
+            if all && !self.written.contains(&own) && self.emptied.as_ref() != Some(&words) {
+                let text = format!(
+                    "Nothing was changed yet, because this deletes all that is in this text: \"{}\". If what you write is for a new document: press_key {}, and type_text it there. Only if the user wants all of this text replaced: send the same call again.",
+                    short(&words, 200),
+                    if MAC { "cmd+n" } else { "ctrl+n" }
+                );
+                self.emptied = Some(words);
+                bail!(text);
+            }
+            self.emptied = None;
             return self
                 .change_part(&c, &words, &new, flag(args, "enter"))
                 .await;
@@ -8967,6 +8987,30 @@ mod tests {
             let sent = log.lock().unwrap()[n..].to_vec();
             let back = |r: &&V| r["key"] == "backspace" && r["part"].is_null();
             assert_eq!(sent.iter().filter(back).count(), breaks, "{old}");
+        }
+    }
+    #[tokio::test]
+    async fn all_of_a_text_is_not_replaced_by_one_call() {
+        let (mut s, _, _, log) = scene(json!([
+            {"role":"textarea","name":"text","ref":"@a:1","value":"Rent 900\nPower 60\n","states":["focused"]}]));
+        s.call("read_window", &json!({"window":"w-1"})).await;
+        let pressed = || {
+            let sent = log.lock().unwrap();
+            sent.iter().filter(|r| r["op"] == "press").count()
+        };
+        let ask = json!({"old":"Rent 900\nPower 60","new":"960"});
+        let (text, _, failed) = s.call("change_text", &ask).await;
+        assert!(failed && text.contains("new document"), "{text}");
+        assert_eq!(pressed(), 0);
+        let (text, _, failed) = s.call("change_text", &ask).await;
+        assert!(!failed && pressed() == 1, "{text}");
+        // One line of it, or as many lines as there were, is a change.
+        for (old, new) in [
+            ("Rent 900", "960"),
+            ("Rent 900\nPower 60", "Rent 950\nPower 60"),
+        ] {
+            let ask = json!({"old":old,"new":new});
+            assert!(!s.call("change_text", &ask).await.2, "{old}");
         }
     }
     #[tokio::test]
