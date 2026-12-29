@@ -333,9 +333,6 @@ async function start() {
   // ---- drawing ----
   const eye = { x: 0, y: 0, tx: 0, ty: 0 }
   const hand = { x: 0, y: 0, on: 0 }
-  let shown = -1
-  // The drawing has 18 switches, and the text says how many jobs were done.
-  const counter = document.querySelector('[data-count]'), all18 = +counter.dataset.count
   function draw() {
     const y = scrollY, a = st.all, p = pts.all
     const from = Math.min(y - pad, page - tall)
@@ -405,7 +402,6 @@ async function start() {
       gl.bindVertexArray(labelMesh)
       gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, a[211])
     }
-    if (a[213] !== shown) { shown = a[213]; counter.textContent = Math.round(shown / 18 * all18) }
   }
 
   // Too slow here: draw fewer points rather than fewer pictures. If that does not help it was not
