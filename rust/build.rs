@@ -3,6 +3,7 @@ fn main() {
         println!("cargo:rerun-if-changed=session.m");
         println!("cargo:rustc-link-lib=framework=AVFoundation");
         println!("cargo:rustc-link-lib=framework=Carbon");
+        println!("cargo:rustc-link-lib=framework=IOKit");
         cc::Build::new()
             .file("session.m")
             .flag("-fobjc-arc")

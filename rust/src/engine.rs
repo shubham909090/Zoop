@@ -3745,8 +3745,11 @@ impl Engine {
     pub async fn turn(self: Arc<Self>, r: &V) -> Result<V> {
         let now = || *self.last.lock().unwrap() = Instant::now();
         now();
+        let who = string(&r["for"]).to_owned();
+        crate::tidy::stepped(&who);
         let done = self.run(r).await;
         now();
+        crate::tidy::stepped(&who);
         if !matches!(string(&r["op"]), "status" | "windows" | "snapshot" | "look") {
             crate::tidy::save();
         }

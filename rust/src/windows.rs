@@ -1369,6 +1369,70 @@ pub mod beside {
         let w = hwnd(wid);
         unsafe { IsWindow(Some(w)).as_bool() && !IsWindowEnabled(w).as_bool() }
     }
+    /// Cancels that question: the window stays, with all that is in it.
+    pub fn stay(_: u32, wid: usize) -> bool {
+        unsafe {
+            GetWindow(hwnd(wid), GW_ENABLEDPOPUP).is_ok_and(|asks| {
+                asks != hwnd(wid) && PostMessageW(Some(asks), WM_CLOSE, WPARAM(0), LPARAM(0)).is_ok()
+            })
+        }
+    }
+    /// It plays something. A browser does that in a process of its own.
+    pub fn plays(pid: u32) -> bool {
+        use ::windows::Win32::{
+            Media::Audio::{
+                AudioSessionStateActive, IAudioSessionControl2, IAudioSessionManager2,
+                IMMDeviceEnumerator, MMDeviceEnumerator, eConsole, eRender,
+            },
+            System::{
+                Com::{CLSCTX_ALL, IUnknown},
+                Diagnostics::ToolHelp::{
+                    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+                    TH32CS_SNAPPROCESS,
+                },
+            },
+        };
+        use ::windows::core::Interface;
+        let _com = Apartment::new();
+        let loud = || -> ::windows::core::Result<Vec<u32>> {
+            let mut all = vec![];
+            unsafe {
+                let devices: IMMDeviceEnumerator =
+                    CoCreateInstance(&MMDeviceEnumerator, None::<&IUnknown>, CLSCTX_ALL)?;
+                let speaker = devices.GetDefaultAudioEndpoint(eRender, eConsole)?;
+                let manager: IAudioSessionManager2 = speaker.Activate(CLSCTX_ALL, None)?;
+                let sessions = manager.GetSessionEnumerator()?;
+                for i in 0..sessions.GetCount()? {
+                    let one = sessions.GetSession(i)?;
+                    if one.GetState()? == AudioSessionStateActive {
+                        all.push(one.cast::<IAudioSessionControl2>()?.GetProcessId()?);
+                    }
+                }
+            }
+            Ok(all)
+        };
+        let loud = loud().unwrap_or_default();
+        if loud.is_empty() || loud.contains(&pid) {
+            return !loud.is_empty();
+        }
+        let mut one = PROCESSENTRY32W {
+            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        unsafe {
+            let Ok(all) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
+                return false;
+            };
+            let mut more = Process32FirstW(all, &mut one).is_ok();
+            let mut found = false;
+            while more && !found {
+                found = one.th32ParentProcessID == pid && loud.contains(&one.th32ProcessID);
+                more = Process32NextW(all, &mut one).is_ok();
+            }
+            let _ = CloseHandle(all);
+            found
+        }
+    }
     /// A menu is open in the app in front, or the box for a name. They close with a change of it.
     pub fn passing(_: u32) -> bool {
         let mut gui = GUITHREADINFO {

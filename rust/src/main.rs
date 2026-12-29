@@ -2249,6 +2249,10 @@ fn start() -> Result<()> {
                         rest(&a);
                         let old = Duration::from_secs(600);
                         recording::forget_pictures(&recording::pictures(), old);
+                        let engine = state.lock().unwrap().engine.clone();
+                        tokio::spawn(
+                            async move { engine.leftovers(Duration::from_secs(20)).await },
+                        );
                     }
                     let mut c = state.lock().unwrap();
                     system::poll(&a, &mut c);

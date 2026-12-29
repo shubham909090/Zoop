@@ -261,6 +261,47 @@ pub fn owns(who: &str, id: &str) -> bool {
     let mut mine = all.get(who).into_iter().flatten();
     mine.any(|o| matches!(&o.what, What::Window(w) if w == id))
 }
+/// Agents forget to tidy up, small models most of all. What one opened goes by itself once it did
+/// nothing for this long, and the person works in something else.
+static FORGOTTEN: LazyLock<Duration> = LazyLock::new(|| {
+    let said = std::env::var("ZOOP_FORGOTTEN").ok();
+    Duration::from_secs(said.and_then(|s| s.parse().ok()).unwrap_or(600))
+});
+/// Since when an agent does nothing, and how long the person worked elsewhere meanwhile.
+#[derive(Clone, Copy)]
+struct Quiet {
+    since: Instant,
+    elsewhere: Duration,
+}
+static QUIET: LazyLock<Mutex<HashMap<String, Quiet>>> = LazyLock::new(Default::default);
+/// Windows, or tabs as "w-1#5", that the person went to after the agent was done. They are theirs.
+static VISITED: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
+fn key_of(id: &str, tab: Option<i64>) -> String {
+    tab.map_or(id.to_owned(), |n| format!("{id}#{n}"))
+}
+pub fn stepped(who: &str) {
+    let quiet = Quiet {
+        since: Instant::now(),
+        elsewhere: Duration::ZERO,
+    };
+    QUIET.lock().unwrap().insert(who.to_owned(), quiet);
+}
+/// `looking`: one of its windows is in front. Nobody closes that before their eyes. But when
+/// nobody was there for hours, it is only in the way.
+fn forgotten(quiet: Duration, elsewhere: Duration, looking: bool) -> bool {
+    let long = *FORGOTTEN;
+    quiet >= long && elsewhere >= long / 5 && !looking || quiet >= long * 6
+}
+#[test]
+fn what_an_agent_forgot_goes_when_the_person_is_elsewhere() {
+    let min = |n: u64| Duration::from_secs(n * 60);
+    // They read the answer, or it only thinks for long.
+    assert!(!forgotten(min(3), min(3), false));
+    // They are not there: it can be what they come back for.
+    assert!(!forgotten(min(30), min(0), false) && !forgotten(min(30), min(0), true));
+    assert!(forgotten(min(10), min(2), false) && !forgotten(min(10), min(2), true));
+    assert!(forgotten(min(60), min(0), true));
+}
 /// The same, or it opened the app, or something else in it.
 pub fn has_there(who: &str, id: &str, pid: u64) -> bool {
     owns(who, id) || {
@@ -1082,6 +1123,8 @@ impl Engine {
         let _one = ONE.lock().await;
         self.pages_after(true).await?;
         let who = string(&r["for"]).to_owned();
+        // The agent forgot it: nobody is there to answer a question.
+        let alone_now = r["alone"] == true;
         let keep = string(&r["keep"]).trim().to_lowercase();
         let taken: Vec<&str> = r["skip"]
             .as_array()
@@ -1215,7 +1258,12 @@ impl Engine {
             match &o.what {
                 What::Window(id) | What::Tab(id, _) => {
                     let shown = wins.iter().find(|w| w["windowId"] == id.as_str());
-                    if shown.is_none_or(protected) || taken.contains(&id.as_str()) {
+                    let key = match &o.what {
+                        What::Tab(_, n) => key_of(id, Some(*n)),
+                        _ => id.clone(),
+                    };
+                    let theirs = taken.iter().any(|t| *t == id.as_str() || *t == key);
+                    if shown.is_none_or(protected) || theirs {
                         stays.insert(pid);
                         open.push(label);
                         continue;
@@ -1275,7 +1323,10 @@ impl Engine {
                     }
                 }
                 What::App(first) => {
-                    if !native::app_runs(pid) || stays.contains(&pid) {
+                    let theirs = |w: &V| {
+                        pid_of(w) == pid && taken.contains(&string(&w["windowId"])) && alone_now
+                    };
+                    if !native::app_runs(pid) || stays.contains(&pid) || wins.iter().any(theirs) {
                         continue;
                     }
                     let left = |wins: &[V]| {
@@ -1375,7 +1426,24 @@ impl Engine {
                 }
             }
         }
+        if alone_now {
+            // Unsaved work stays as it was, and is the user's now.
+            for ask in &asks {
+                let id = string(&ask["windowId"]).to_owned();
+                let pid = wins.iter().find(|w| w["windowId"] == id.as_str()).map(pid_of);
+                let wid = number(&id);
+                if let Some(pid) = pid {
+                    blocking(move || native::stay(pid, wid)).await?;
+                }
+                stay.push(id);
+            }
+            rest.clear();
+        }
         give(stay.iter().cloned());
+        VISITED.lock().unwrap().retain(|k| {
+            let id = k.split('#').next().unwrap_or_default();
+            wins.iter().any(|w| w["windowId"] == id)
+        });
         GIVEN
             .lock()
             .unwrap()
@@ -1415,6 +1483,77 @@ impl Engine {
             done["unsure"] = json!(unsure);
         }
         Ok(done)
+    }
+    /// Looks whether an agent left something behind. `tick`: how long ago the last look was.
+    pub async fn leftovers(&self, tick: Duration) {
+        static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+        let agents: Vec<String> = {
+            let all = JOURNAL.lock().unwrap();
+            let here = all.keys().filter(|who| !who.starts_with("remote "));
+            here.cloned().collect()
+        };
+        let Ok(_one) = ONE.try_lock() else { return };
+        for who in agents {
+            let _ = self.left_behind(&who, tick).await;
+        }
+    }
+    async fn left_behind(&self, who: &str, tick: Duration) -> Result<()> {
+        let mine = JOURNAL.lock().unwrap().get(who).cloned();
+        let mine = mine.unwrap_or_default();
+        let known = QUIET.lock().unwrap().get(who).copied();
+        // Known from before Zoop was started again.
+        let Some(quiet) = known else {
+            stepped(who);
+            return Ok(());
+        };
+        let has = mine.clone();
+        let front = blocking(move || {
+            let (pid, _) = native::front_app();
+            let wid = native::main_window(pid);
+            let id = format!("w-{wid}");
+            let at = has.iter().find_map(|o| match &o.what {
+                What::Window(w) => (*w == id).then(|| key_of(&id, None)),
+                What::Tab(w, n) => {
+                    (*w == id && native::tab_on(pid, wid, *n)).then(|| key_of(&id, Some(*n)))
+                }
+                What::App(first) => {
+                    (o.pid == pid || first.contains(&id)).then(|| key_of(&id, None))
+                }
+            });
+            let plays = has.iter().any(|o| native::plays(o.pid));
+            (at, plays)
+        });
+        let (at, plays) = front.await?;
+        let idle = quiet.since.elapsed();
+        // They did something since the last look, and after the last step of the agent.
+        if person().is_some_and(|p| p < tick && p < idle) {
+            match &at {
+                Some(key) => {
+                    VISITED.lock().unwrap().insert(key.clone());
+                }
+                None => {
+                    if let Some(q) = QUIET.lock().unwrap().get_mut(who) {
+                        q.elsewhere += tick;
+                    }
+                }
+            }
+        }
+        if plays || !forgotten(idle, quiet.elsewhere, at.is_some()) {
+            return Ok(());
+        }
+        let _turn = self.exclusive().await;
+        self.check()?;
+        let now = QUIET.lock().unwrap().get(who).map(|q| q.since);
+        if now != Some(quiet.since) {
+            return Ok(()); // It is back.
+        }
+        let skip: Vec<String> = VISITED.lock().unwrap().iter().cloned().collect();
+        give(skip.iter().filter(|k| !k.contains('#')).cloned());
+        let ask = json!({"op":"tidy","for":who,"skip":skip,"alone":true});
+        self.tidy(&ask).await?;
+        save();
+        QUIET.lock().unwrap().remove(who);
+        Ok(())
     }
     /// The window went away. False as soon as it asks something first.
     async fn gone(&self, wins: &mut Vec<V>, pid: u32, id: &str) -> Result<bool> {
@@ -1779,6 +1918,8 @@ pub mod native {
         fn zoop_window_close(pid: u32, wid: u32) -> i32;
         fn zoop_window_asks(pid: u32, wid: u32) -> i32;
         fn zoop_leave_page(pid: u32, wid: u32) -> i32;
+        fn zoop_stay(pid: u32, wid: u32) -> i32;
+        fn zoop_plays(pid: u32) -> i32;
         fn zoop_window_there(wid: u32) -> i32;
         fn zoop_window_over(pid: u32, wid: u32) -> u32;
         fn zoop_full_screen() -> i32;
@@ -1854,6 +1995,14 @@ pub mod native {
     }
     pub fn window_asks(pid: u32, wid: usize) -> bool {
         unsafe { zoop_window_asks(pid, wid as u32) == 1 }
+    }
+    /// Cancels that question: the window stays, with all that is in it.
+    pub fn stay(pid: u32, wid: usize) -> bool {
+        unsafe { zoop_stay(pid, wid as u32) == 1 }
+    }
+    /// It plays something, or keeps the computer awake for something long.
+    pub fn plays(pid: u32) -> bool {
+        unsafe { zoop_plays(pid) == 1 }
     }
     /// The window that this one hangs on.
     pub fn window_over(pid: u32, wid: usize) -> Option<usize> {

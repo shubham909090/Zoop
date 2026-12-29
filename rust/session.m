@@ -2,6 +2,8 @@
 #import <Cocoa/Cocoa.h>
 #import <ApplicationServices/ApplicationServices.h>
 #import <Carbon/Carbon.h>
+#import <IOKit/pwr_mgt/IOPMLib.h>
+#import <dlfcn.h>
 
 // Notify Rust synchronously on lock, fast user switch, sleep or display changes.
 // Only report the kind of physical event. Never collect keystrokes.
@@ -844,6 +846,54 @@ int zoop_leave_page(unsigned int pid, unsigned int wid) {
             return [zoop_words((__bridge AXUIElementRef)b,kAXTitleAttribute) isEqual:@"Cancel"];
         }];
         return stay != NSNotFound && AXUIElementPerformAction((__bridge AXUIElementRef)all[1 - stay],kAXPressAction)==kAXErrorSuccess;
+    }
+}
+// Answers the question of a window that was told to close with Cancel: it stays, with all its work.
+int zoop_stay(unsigned int pid, unsigned int wid) {
+    @autoreleasepool {
+        if (!AXIsProcessTrusted()) return 0;
+        AXUIElementRef app = AXUIElementCreateApplication((pid_t)pid);
+        AXUIElementSetMessagingTimeout(app, 1);
+        id w = zoop_window(app, wid), all = zoop_attr(app,kAXWindowsAttribute), asks = nil;
+        CFRelease(app);
+        if (!w) return 0;
+        for (id kid in zoop_children((__bridge AXUIElementRef)w))
+            if ([zoop_words((__bridge AXUIElementRef)kid,kAXRoleAttribute) isEqual:@"AXSheet"]) asks = kid;
+        if (!asks && [all isKindOfClass:NSArray.class])
+            for (id e in all) if (![e isEqual:w] && [zoop_attr((__bridge AXUIElementRef)e,kAXModalAttribute) isEqual:@YES]) asks = e;
+        if (!asks) return 0;
+        id no = zoop_attr((__bridge AXUIElementRef)asks,kAXCancelButtonAttribute);
+        if (!no) {
+            int left = 200;
+            NSMutableArray *buttons = [NSMutableArray array];
+            zoop_buttons((__bridge AXUIElementRef)asks,0,&left,buttons);
+            for (id b in buttons) if ([zoop_words((__bridge AXUIElementRef)b,kAXTitleAttribute) isEqual:@"Cancel"]) no = b;
+        }
+        return no && AXUIElementPerformAction((__bridge AXUIElementRef)no,kAXPressAction)==kAXErrorSuccess;
+    }
+}
+// The app that a process belongs to: a browser plays its sound in one of its helpers.
+static pid_t zoop_app_of(pid_t pid) {
+    static pid_t (*of)(pid_t);
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ of = (pid_t (*)(pid_t))dlsym(RTLD_DEFAULT,"responsibility_get_pid_responsible_for_pid"); });
+    pid_t app = of ? of(pid) : 0;
+    struct proc_bsdinfo own;
+    if (app > 1 && app != pid) return app;
+    return proc_pidinfo(pid,PROC_PIDTBSDINFO,0,&own,sizeof own) == (int)sizeof own ? (pid_t)own.pbi_ppid : 0;
+}
+// This app plays a sound or a film, or keeps the computer awake for something long.
+int zoop_plays(unsigned int pid) {
+    @autoreleasepool {
+        CFDictionaryRef found = NULL;
+        if (IOPMCopyAssertionsByProcess(&found) != kIOReturnSuccess || !found) return 0;
+        NSDictionary *all = CFBridgingRelease(found);
+        for (NSNumber *by in all) for (NSDictionary *one in all[by]) {
+            NSNumber *of = one[@"AssertionOnBehalfOfPID"] ?: by;
+            if (![of isKindOfClass:NSNumber.class]) continue;
+            if (of.intValue == (int)pid || zoop_app_of(of.intValue) == (pid_t)pid) return 1;
+        }
+        return 0;
     }
 }
 // The window in front fills the screen: a film, a call or a talk, where nobody touches a key.
