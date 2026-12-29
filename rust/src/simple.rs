@@ -32,6 +32,12 @@ const RENAMED: &str = "(being renamed)";
 /// The way to any folder in a Mac's Save and Open panels.
 const FOLDER: &str =
     "For another folder or file: press cmd+shift+g, type its full path, press return.\n";
+/// The same in a window of the file manager.
+const GO: &str = if MAC {
+    "To go to any folder: press cmd+shift+g, type_text its full path (without a control), press return.\n"
+} else {
+    "To go to any folder: type_text its full path with control \"Address Bar\" and enter true.\n"
+};
 /// The window in which Numbers, Pages and Keynote ask what a new document starts from.
 const TEMPLATES: &str = "For a blank document press return. For another template click its name, or the item of its group to see more of them.\n";
 const TEMPLATE: &str = "template";
@@ -1325,7 +1331,13 @@ impl Simple {
         }
         let now = self.read_all(id).await?;
         Ok(format!(
-            "Nothing here contains \"{find}\". The window now:\n{now}"
+            "Nothing in this whole window contains \"{find}\", on no page of it: do not search for it here again.{} The window now:\n{now}",
+            if find.contains(['/', '\\']) || matches!(string(&v["app"]), "Finder" | "explorer.exe")
+            {
+                format!(" {}", GO.trim_end())
+            } else {
+                String::new()
+            }
         ))
     }
     /// The words in the picture of a window. The first time on a computer it has to get ready for
@@ -1566,6 +1578,7 @@ impl Simple {
         // or what is behind it reads as if it could be used.
         let mut panel = false;
         let mut filing = MAC && matches!(title, "Open" | "Save");
+        let files = matches!(string(&v["app"]), "Finder" | "explorer.exe");
         // Safari takes the page away while a question of it is open.
         let asks = MAC
             && crate::validation::browser(string(&v["app"]))
@@ -1581,6 +1594,8 @@ impl Simple {
         }
         if filing {
             out += FOLDER;
+        } else if files && !panel && find.is_empty() && page <= 1 {
+            out += GO;
         }
         if v["filesLeftOut"] == true {
             out += "This folder has too many files to list them here.\n";

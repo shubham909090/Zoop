@@ -245,7 +245,10 @@ await job('an app that is already open', async () => {
   need(!r.failed && /window of your own/.test(r.text) && /in-front/.test(r.text), 'no window of its own, or the one of the person is not named');
   r = await call('read_window', { window: 'in-front' });
   need(!r.failed && /In front/.test(r.text), 'its text is not shown');
+  // The person did something a moment ago, but they never went to the pages of the agent.
   await call('clean_up');
+  await pause(1500);
+  need(!win || !windows().some((w) => /edge/i.test(w.app)), 'pages of the agent are left');
   try { win ? execFileSync('taskkill', ['/f', '/im', 'notepad.exe'], { stdio: 'ignore' }) : execFileSync('pkill', ['-x', 'TextEdit']); } catch {}
   await pause(1500);
 });
@@ -309,6 +312,25 @@ await job('files', async () => {
   need(!r.failed && /Documents|Downloads|Desktop|This PC/.test(r.text), 'the file window is not readable');
 });
 
+await job('go to a folder and rename a file', async () => {
+  const place = join(folder, 'Papers');
+  mkdirSync(place, { recursive: true });
+  writeFileSync(join(place, 'bills.txt'), 'Rent');
+  await call('open_app', { name: win ? 'File Explorer' : 'Finder' });
+  if (win) await call('type_text', { control: 'Address Bar', text: place, enter: true });
+  else {
+    await call('press_key', { key: 'cmd+shift+g' });
+    await call('type_text', { text: place });
+    await call('press_key', { key: 'enter' });
+  }
+  const r = await call('read_window', { find: 'bills' });
+  const file = /bills\.txt/.test(r.text) ? 'bills.txt' : 'bills';
+  await call('click', { control: file });
+  await call('press_key', { key: win ? 'f2' : 'enter' });
+  await call('type_text', { text: file.replace('bills', 'January bills'), enter: true });
+  need(await until(() => existsSync(join(place, 'January bills.txt'))), 'the file has not got its new name');
+});
+
 await job('drag a file into a folder', async () => {
   const place = join(folder, 'Zoop files'), box = join(place, 'Box');
   mkdirSync(box, { recursive: true });
@@ -328,6 +350,8 @@ await job('drag a file into a folder', async () => {
 });
 
 await job('leave nothing behind', async () => {
+  for (const page of ['form', 'slow', 'play']) await call('open_website', { url: `${site}/${page}` });
+  await call('click', { control: 'More' }); // opens a tab of its own
   const mine = join(folder, 'mine.txt');
   writeFileSync(mine, 'Of the person');
   show(mine);

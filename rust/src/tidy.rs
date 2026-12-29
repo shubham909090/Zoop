@@ -617,8 +617,10 @@ impl Engine {
         let lent = self.loan.lock().unwrap().is_some();
         if let Some(t) = TABS.lock().unwrap().get_mut(id) {
             let alone = person().is_none_or(|p| p > t.at.elapsed());
-            if !lent {
-                t.in_front(front, at_work());
+            // A browser comes forward by itself with a page that is opened in it. Only what the
+            // person did since the last look can have brought it there.
+            if !lent && OPENING.lock().unwrap().is_empty() {
+                t.in_front(front, !alone);
             }
             // They are in this very window: a tab that came up in it can be from them.
             let new = now.iter().flatten().any(|n| !t.seen.contains(n));
@@ -867,7 +869,9 @@ impl Engine {
                     pages.push((id.clone(), pid, o.app.clone()));
                 }
             }
-            if kept(&wins, &o) {
+            // An app without a window is nothing to keep.
+            let bare = matches!(o.what, What::App(_)) && wins.iter().all(|w| pid_of(w) != pid);
+            if kept(&wins, &o) && !bare {
                 stays.insert(pid);
                 if let What::Window(id) | What::Tab(id, _) = &o.what {
                     stay.push(id.clone());
