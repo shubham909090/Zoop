@@ -44,13 +44,33 @@ const ITEM: &str = if MAC {
 } else {
     " If that only selected it: to open it, click it with button double. To rename it, press_key f2, then type_text the new name (without a control) with enter true."
 };
-/// Files that are only looked at when they are opened. Anything else can be a program.
-const DOCUMENTS: [&str; 40] = [
-    "txt", "md", "rtf", "pdf", "csv", "tsv", "json", "xml", "log", "yaml", "yml", "ini", "html",
-    "htm", "doc", "docx", "odt", "pages", "xls", "xlsx", "ods", "numbers", "ppt", "pptx", "odp",
-    "key", "png", "jpg", "jpeg", "gif", "heic", "webp", "bmp", "tiff", "mp3", "m4a", "wav", "mp4",
-    "mov", "epub",
-];
+/// Where a file is saved. On a Mac only the name goes in there, and Zoop goes to the folder first.
+const SAVE: &str = if MAC {
+    "To save: type_text the name into \"Save As:\" with enter true. A full path works there too, e.g. ~/Documents/List.\n"
+} else {
+    "To save: type_text the name into \"File name:\" with enter true. A full path works there too, e.g. C:\\Users\\Ana\\List.txt.\n"
+};
+const FRESH: &str = " For a new empty document: press_key {}.";
+/// Apps that write documents, where the next task can be a new one.
+fn writes(app: &str) -> bool {
+    const APPS: [&str; 11] = [
+        "textedit",
+        "pages",
+        "numbers",
+        "keynote",
+        "microsoft word",
+        "microsoft excel",
+        "microsoft powerpoint",
+        "winword",
+        "excel",
+        "powerpnt",
+        "notepad",
+    ];
+    APPS.contains(&app.to_lowercase().trim_end_matches(".exe"))
+}
+fn fresh() -> String {
+    FRESH.replace("{}", if MAC { "cmd+n" } else { "ctrl+n" })
+}
 /// The full path of a folder or file, also of one of the user's own folders by its name.
 fn place(name: &str) -> Option<String> {
     let home = || dirs::home_dir().map(|h| h.to_string_lossy().into_owned());
@@ -391,6 +411,8 @@ struct Typing {
     whole: bool,
     /// A sheet is in front, and only what is in it was counted.
     panel: bool,
+    /// It asks where to save a file.
+    save: bool,
     /// The one cell of a spreadsheet that is selected, by its ref: each table has an A1.
     cell: Option<String>,
 }
@@ -519,6 +541,47 @@ struct Line {
     text: String,
     /// One of the browser's own, around the page.
     aside: bool,
+}
+/// Boxes to tick without a name, each with a text next to it. All of these texts are after their
+/// box or all before it, and only when it is clear which, they are the names.
+fn tick_labels(lines: &mut [Line]) {
+    let plain_text = |l: Option<&Line>| -> Option<String> {
+        let l = l.filter(|l| l.control.is_none() && !l.heading && !l.aside)?;
+        Some(l.text.trim().to_owned()).filter(|t| !t.is_empty())
+    };
+    let bare = |l: &Line| {
+        let c = l.control.as_ref();
+        c.is_some_and(|c| ticks(&c.role) && c.label.is_empty() && c.row.is_empty())
+    };
+    let mut at = 0;
+    while at < lines.len() {
+        if !bare(&lines[at]) {
+            at += 1;
+            continue;
+        }
+        let mut all = vec![at];
+        while plain_text(lines.get(at + 1)).is_some() && lines.get(at + 2).is_some_and(bare) {
+            at += 2;
+            all.push(at);
+        }
+        at += 1;
+        let first = all[0].checked_sub(1).and_then(|i| plain_text(lines.get(i)));
+        let last = plain_text(lines.get(at));
+        // "Choose two:" is over all of them.
+        let before = first.is_some_and(|t| !t.ends_with(':'));
+        for i in all.into_iter().filter(|_| before != last.is_some()) {
+            let text = plain_text(lines.get(if before { i - 1 } else { i + 1 }));
+            let text = text.unwrap_or_default();
+            let mut parts = text.split(" · ");
+            let part = if before { parts.last() } else { parts.next() };
+            let name = part.unwrap_or_default().trim();
+            if let Some(c) = lines[i].control.as_mut()
+                && (1..60).contains(&name.chars().count())
+            {
+                (c.label, c.name) = (name.to_owned(), plain(name));
+            }
+        }
+    }
 }
 fn ticks(role: &str) -> bool {
     ["checkbox", "switch", "radio", "toggle"]
@@ -880,7 +943,9 @@ fn explain(e: &anyhow::Error) -> String {
         .or(v["next"].as_str())
         .unwrap_or(&raw)
         .to_owned();
-    let has = |s: &str| raw.contains(s);
+    // What a window shows comes after that, and says nothing about the step.
+    let own = raw.split("\nWindow w-").next().unwrap_or_default();
+    let has = |s: &str| own.contains(s);
     if has("PERMISSION_NEEDED") || has("PERM_DENIED") {
         format!("Zoop needs a permission from the user. Tell them this, then try again: {message}")
     } else if has("OWNER_INPUT_REQUIRED") || has("Protected") || has("private field") {
@@ -1627,6 +1692,7 @@ impl Simple {
         // or what is behind it reads as if it could be used.
         let mut panel = false;
         let mut filing = MAC && matches!(title, "Open" | "Save");
+        let mut save = title.eq_ignore_ascii_case(if MAC { "Save" } else { "Save As" });
         let files = matches!(string(&v["app"]), "Finder" | "explorer.exe");
         // Safari takes the page away while a question of it is open.
         let asks = MAC
@@ -1639,10 +1705,17 @@ impl Simple {
             );
             all = on_top;
             messages(&mut all);
-            filing = MAC && matches!(name.as_str(), "The panel \"save\"" | "The panel \"open\"");
+            save = MAC && name == "The panel \"save\"";
+            filing = save || MAC && name == "The panel \"open\"";
         }
-        if filing {
+        if save {
+            out += SAVE;
+        } else if filing {
             out += FOLDER;
+            // The first thing such an app shows when it has nothing open.
+            if title == "Open" && !panel && writes(string(&v["app"])) {
+                out += &format!("{}\n", fresh().trim_start());
+            }
         } else if files && !panel && find.is_empty() && page <= 1 {
             out += GO;
         }
@@ -1927,6 +2000,7 @@ impl Simple {
             page: is_page,
             whole: v["complete"] == true,
             panel,
+            save,
             cell: chosen,
             ..Typing::default()
         };
@@ -2250,6 +2324,7 @@ impl Simple {
                 aside,
             });
         }
+        tick_labels(&mut lines);
         // A name settles a control when nothing else has it.
         let mut seen: HashMap<String, usize> = HashMap::new();
         for c in lines.iter().filter_map(|l| l.control.as_ref()) {
@@ -2952,9 +3027,30 @@ impl Simple {
                 } else if double {
                     ask["double"] = json!(true);
                 }
-                self.act(&c, ask).await?;
+                let mut types = c.spot.is_some() || is_field(&c.role);
+                if let Err(e) = self.act(&c, ask).await {
+                    // Plain words, which only the page itself knows as a button.
+                    let dead = ["No step delivered", "physical fallback is denied"];
+                    let said = e.to_string();
+                    let name = format!("{}{}", c.label, c.in_row());
+                    let seen = match c.spot.is_none() && dead.iter().any(|d| said.contains(d)) {
+                        true => self.words_named(&c.window, &name).await.ok().flatten(),
+                        false => None,
+                    };
+                    let spot = seen.as_ref().and_then(|w| Some((w, w.spot.as_ref()?)));
+                    let Some((words, spot)) = spot else {
+                        return Err(e);
+                    };
+                    let mut ask = point(words, spot);
+                    ask["op"] = json!("point");
+                    ask["windowId"] = json!(words.window);
+                    if right || double {
+                        ask["gesture"] = json!(if right { "right" } else { "double" });
+                    }
+                    self.act(words, ask).await?;
+                    types = true;
+                }
                 // What is behind words in a picture only the app knows.
-                let types = c.spot.is_some() || is_field(&c.role);
                 self.cursor = (!right && types).then(|| c.window.clone());
                 let wait = if double || c.role == "link" {
                     1200
@@ -3079,6 +3175,20 @@ impl Simple {
                     && let Some(at) = self.box_again(&id)
                 {
                     press["into"] = json!(at);
+                }
+                // A file can be selected without the keys going to it.
+                let on_file = matches!(key.as_str(), "f2" | "return" | "delete" | "shift+delete");
+                if app == "explorer.exe" && on_file && !typing {
+                    let of_list = |c: &&Control| {
+                        c.window == id && c.role == "option" && c.state.contains(" selected")
+                    };
+                    let mut chosen = self.controls.iter().filter(of_list);
+                    if let Some(one) = chosen.next()
+                        && !one.state.contains(" focused")
+                        && chosen.all(|c| !c.state.contains(" focused"))
+                    {
+                        press["into"] = json!(one.reference);
+                    }
                 }
                 self.boxed = None;
                 let pressed = self.engine(press).await?;
@@ -3426,8 +3536,12 @@ impl Simple {
                 true => page,
                 false => "",
             };
+            let new = match w["own"] == true && writes(string(&w["app"])) {
+                true => fresh(),
+                false => String::new(),
+            };
             return Ok(format!(
-                "{} is open.{page}{more}\n{}",
+                "{} is open.{new}{page}{more}\n{}",
                 string(&w["app"]),
                 self.read(&id, "", 1).await?
             ));
@@ -3465,28 +3579,9 @@ impl Simple {
             self.remember(&wins);
             self.leave();
             self.on(&id);
-            let press = |what: V| {
-                let mut ask = json!({"op":"press","windowId":id});
-                ask.as_object_mut()
-                    .unwrap()
-                    .extend(what.as_object().cloned().unwrap_or_default());
-                ask
-            };
-            self.engine(press(json!({"key":"cmd+shift+g"}))).await?;
-            // Its box takes a moment to be there, and nothing is typed before that.
-            let mut round = 0;
-            loop {
-                tokio::time::sleep(Duration::from_millis(300)).await;
-                match self.engine(press(json!({"text":path}))).await {
-                    Ok(_) => break,
-                    Err(e) if round > 5 => return Err(e),
-                    Err(_) => round += 1,
-                }
-            }
-            self.engine(press(json!({"key":"return"}))).await?;
+            self.go_to(&id, path).await?;
             let shown = self.after(&format!("Opened {path}."), 900).await?;
-            if self.typing.panel {
-                let _ = self.engine(press(json!({"key":"escape"}))).await;
+            if self.went_nowhere(&id, path).await {
                 bail!(none);
             }
             shown
@@ -3496,6 +3591,11 @@ impl Simple {
             self.leave();
             let ask = json!({"op":"launch","app":path,"own":true});
             let v = self.engine(ask).await?;
+            if validation::document(path) && v["windows"].get(0).is_some() {
+                let name = path.rsplit('\\').next().unwrap_or(path);
+                let shown = self.opened(&format!("\"{name}\""), name, &v).await?;
+                return Ok(self.of_file(shown));
+            }
             self.opened(path, "explorer", &v).await?
         };
         if let Some(at) = shown.find("Window w-") {
@@ -3503,7 +3603,7 @@ impl Simple {
         }
         // A file is selected in its folder now. Its ending can be hidden there.
         let file = path.rsplit(['/', '\\']).next().unwrap_or_default();
-        let Some((stem, kind)) = file.rsplit_once('.') else {
+        let Some((stem, _)) = file.rsplit_once('.') else {
             return Ok(shown);
         };
         let it = |c: &Control| {
@@ -3512,7 +3612,7 @@ impl Simple {
         if !self.controls.iter().any(it) {
             return Ok(shown);
         }
-        if !DOCUMENTS.contains(&kind.to_lowercase().as_str()) {
+        if !validation::document(path) {
             return Ok(shown.replacen(
                 &format!("Opened {path}."),
                 &format!("This is the folder of \"{file}\", and it is selected.{ITEM}"),
@@ -3545,11 +3645,47 @@ impl Simple {
                 }
                 self.remember(&wins);
                 self.on(&id);
-                return Ok(format!("{done}\n{}", self.read(&id, "", 1).await?));
+                let shown = format!("{done}\n{}", self.read(&id, "", 1).await?);
+                return Ok(self.of_file(shown));
             }
             tokio::time::sleep(Duration::from_millis(500)).await;
         }
         Ok(shown)
+    }
+    /// What is typed into an open file is in the file, and a new document is another one.
+    fn of_file(&self, shown: String) -> String {
+        if !writes(&self.app) {
+            return shown;
+        }
+        let note = format!(".\nWhat you type here changes this file.{}\n", fresh());
+        shown.replacen(".\n", &note, 1)
+    }
+    /// Goes to a folder, or to a file in its folder, in a window or panel of Finder's.
+    async fn go_to(&mut self, id: &str, path: &str) -> Result<()> {
+        let press = |k: &str, v: &str| json!({"op":"press","windowId":id,k:v});
+        self.engine(press("key", "cmd+shift+g")).await?;
+        // Its box takes a moment to be there, and nothing is typed before that.
+        let mut round = 0;
+        loop {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            match self.engine(press("text", path)).await {
+                Ok(_) => break,
+                Err(e) if round > 5 => return Err(e),
+                Err(_) => round += 1,
+            }
+        }
+        self.engine(press("key", "return")).await?;
+        Ok(())
+    }
+    /// The box for that path is still there: there is no such place.
+    async fn went_nowhere(&mut self, id: &str, path: &str) -> bool {
+        let still = |c: &Control| is_field(&c.role) && c.state.contains(path);
+        let there = self.controls.iter().any(still);
+        if there {
+            let close = json!({"op":"press","windowId":id,"key":"escape"});
+            let _ = self.engine(close).await;
+        }
+        there
     }
     async fn open_website(&mut self, url: &str, browser: &str) -> Result<String> {
         let url = url.trim();
@@ -4154,6 +4290,11 @@ impl Simple {
                 return self.after(&done, 400).await;
             }
         }
+        let place = text.trim();
+        let full = place.starts_with('/') || place.starts_with("~/");
+        if MAC && self.typing.save && full && !place.contains('\n') {
+            return self.save_to(args, place).await;
+        }
         // To write into the name of a file is to rename it.
         let files = matches!(self.app.as_str(), "Finder" | "explorer.exe");
         if files && !wanted(args).is_empty() && !text.contains(['\n', '\t']) {
@@ -4187,7 +4328,7 @@ impl Simple {
             let done = self.fill(c, &text).await?;
             return self.after(&done, 250).await;
         }
-        let mut boxed = None;
+        let (mut boxed, mut lost) = (None, String::new());
         let place = into.as_ref().map(|c| self.place_of(c));
         let window = if let Some(c) = into {
             if is_field(&c.role) && !Kind::Choice.fits(&c.role) {
@@ -4263,6 +4404,15 @@ impl Simple {
                 Err(e) => return Err(e),
             }
             done = format!("Typed into {}.", c.called());
+            // Several lines were in it, and are gone.
+            let was = c.state.split('"').nth(1).unwrap_or_default();
+            if was.contains("\\n") && c.role != NUMBER && !text.contains(&was.replace("\\n", "\n"))
+            {
+                lost = format!(" That replaced all that was in it: \"{}\".", short(was, 60));
+                if MAC && !validation::browser(&self.app) {
+                    lost += " To have it back: press_key cmd+z.";
+                }
+            }
             self.cursor = Some(c.window.clone());
             c.window
         } else {
@@ -4327,10 +4477,42 @@ impl Simple {
         {
             shown = self.after(&done, 400).await?;
             if let Some(other) = self.kept_other(&was, &text) {
+                lost.clear();
                 shown = shown.replacen(&done, &format!("{done}{other}"), 1);
             }
         }
+        let shown = shown.replacen(&done, &format!("{done}{lost}"), 1);
         Ok(shown.replacen(SAME, " The window looks the same.", 1))
+    }
+    /// A Mac's Save panel takes only the name: first it goes to the folder.
+    async fn save_to(&mut self, args: &V, path: &str) -> Result<String> {
+        let window = self.target(&window_of(args)).await?;
+        let (folder, name) = path.rsplit_once('/').unwrap_or_default();
+        let folder = if folder.is_empty() { "/" } else { folder };
+        let mut rest = args.clone();
+        rest["text"] = json!(name);
+        rest["window"] = json!(window);
+        if wanted(args).is_empty() {
+            let mut boxes = self.controls.iter().filter(|c| is_field(&c.role));
+            let first = boxes.find(|c| c.window == window && !c.label.is_empty());
+            rest["control"] = json!(
+                first
+                    .context("Nothing was typed: name the text box.")?
+                    .label
+            );
+        }
+        self.go_to(&window, folder).await?;
+        tokio::time::sleep(Duration::from_millis(900)).await;
+        let now = self.read(&window, "", 1).await?;
+        ensure!(
+            !self.went_nowhere(&window, folder).await,
+            "There is no folder {folder} on this computer, so nothing was typed. Check the path.\n{now}"
+        );
+        ensure!(
+            !name.is_empty(),
+            "The panel shows {folder} now. Type the name of the file.\n{now}"
+        );
+        Box::pin(self.type_text(&rest)).await
     }
     async fn scroll(&mut self, args: &V) -> Result<String> {
         let direction = arg(args, &["direction"]).to_lowercase();
@@ -5961,6 +6143,69 @@ mod tests {
             s.expect(&win("w-8")).await.unwrap();
             assert_eq!(s.window.as_deref(), Some("w-8"));
         }
+    }
+    #[tokio::test]
+    async fn a_box_to_tick_goes_by_the_text_next_to_it_when_it_is_clear_which() {
+        let tick = |r: &str| json!({"role":"checkbox","ref":r,"value":"0","depth":2});
+        let text = |t: &str| json!({"role":"statictext","value":t,"depth":2});
+        let title = json!({"role":"heading","name":"To do","depth":2});
+        for (all, ana) in [
+            // The text after each, then before each, then nobody can tell.
+            (
+                json!([title, tick("@a:1"), text("Milk"), tick("@a:2"), text("Ana")]),
+                "@a:2",
+            ),
+            (
+                json!([title, text("Milk"), tick("@a:1"), text("Ana"), tick("@a:2")]),
+                "@a:2",
+            ),
+            (
+                json!([
+                    text("Pick:"),
+                    tick("@a:1"),
+                    text("Milk"),
+                    tick("@a:2"),
+                    text("Ana")
+                ]),
+                "@a:2",
+            ),
+            (
+                json!([
+                    text("Milk"),
+                    tick("@a:1"),
+                    text("Ana"),
+                    tick("@a:2"),
+                    text("Bye")
+                ]),
+                "",
+            ),
+        ] {
+            let (mut s, _, _, log) = scene(all);
+            let (list, ..) = s.call("read_window", &json!({})).await;
+            let (told, _, failed) = s.call("click", &json!({"control":"Ana"})).await;
+            let sent = log
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|r| r["ref"] == "@a:2" || r["ref"] == "@a:1");
+            assert_eq!(
+                (failed, sent),
+                (ana.is_empty(), !ana.is_empty()),
+                "{list}\n{told}"
+            );
+            if !ana.is_empty() {
+                assert!(list.contains("checkbox \"Ana\" off"), "{list}");
+                assert!(log.lock().unwrap().iter().any(|r| r["ref"] == ana));
+            }
+        }
+    }
+    #[test]
+    fn what_a_window_shows_is_no_reason() {
+        let said = "There is nothing named Cart here.\nWindow w-7: Shop\nThis window has a private field (password or code).";
+        assert_eq!(explain(&anyhow::anyhow!(said)), said);
+        assert!(
+            explain(&anyhow::anyhow!("A private field has the cursor")).contains("Ask the user")
+        );
     }
     #[test]
     fn a_folder_or_file_by_its_path() {

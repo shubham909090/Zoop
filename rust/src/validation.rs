@@ -25,8 +25,31 @@ pub fn windows_path(s: &str) -> bool {
     let odd = |c: char| c.is_control() || "<>:\"/|?*".contains(c);
     drive && s.len() <= 1000 && !s[3..].contains(odd)
 }
+/// A file that is only looked at when it is opened. Anything else can be a program.
+pub fn document(path: &str) -> bool {
+    const KINDS: [&str; 40] = [
+        "txt", "md", "rtf", "pdf", "csv", "tsv", "json", "xml", "log", "yaml", "yml", "ini",
+        "html", "htm", "doc", "docx", "odt", "pages", "xls", "xlsx", "ods", "numbers", "ppt",
+        "pptx", "odp", "key", "png", "jpg", "jpeg", "gif", "heic", "webp", "bmp", "tiff", "mp3",
+        "m4a", "wav", "mp4", "mov", "epub",
+    ];
+    let file = path.rsplit(['/', '\\']).next().unwrap_or_default();
+    let kind = file.rsplit_once('.').map(|(_, kind)| kind.to_lowercase());
+    kind.is_some_and(|k| KINDS.contains(&k.as_str()))
+}
 #[test]
 fn only_plain_windows_paths() {
+    assert!(document(r"C:\a.b\My list.TXT") && document("/a/b.pdf"));
+    for program in [
+        "/a.txt/run",
+        "setup.exe",
+        "a.txt.bat",
+        "a.html.lnk",
+        "txt",
+        "/a/b.command",
+    ] {
+        assert!(!document(program), "{program}");
+    }
     for ok in [r"C:\", r"C:\Users\Ana B\list.txt", r"d:\Ü (1)"] {
         assert!(windows_path(ok), "{ok}");
     }

@@ -176,9 +176,9 @@ fn foreground_needed(e: &V, action: &str) -> bool {
     if action == "scroll" {
         return e["code"] == "ACTION_NOT_SUPPORTED" && d["kind"] == "scroll_advertised_but_inert";
     }
-    // The text of an editor is no button: only the pointer puts the cursor in it. So it is with a
-    // day of a calendar on a web page, which is only words to anyone but its own script.
-    if action == "click"
+    // The text of an editor is no button: only the pointer puts the cursor in it.
+    if cfg!(target_os = "macos")
+        && action == "click"
         && e["code"] == "POLICY_DENIED"
         && string(&e["message"]).contains("physical fallback is denied")
     {
@@ -1710,7 +1710,14 @@ impl Engine {
             let wanted = name.to_owned();
             self.check()?;
             let behind = r["show"] != true && crate::tidy::at_work();
+            if path && crate::validation::document(name) {
+                self.pages_before(string(&r["for"]), "", &before).await?;
+            }
             let app = tokio::task::spawn_blocking(move || {
+                if path && crate::validation::document(&wanted) {
+                    // Its app shows it, whichever that is.
+                    return windows::open_document(&wanted).map(|_| String::new());
+                }
                 if path {
                     windows::show_path(&wanted)?;
                     return Ok("File Explorer".to_owned());
@@ -1718,17 +1725,23 @@ impl Engine {
                 windows::launch(&wanted)
             })
             .await??;
+            let stem = std::path::Path::new(name).file_stem();
+            let stem = stem.unwrap_or_default().to_string_lossy().into_owned();
             // Its new window, or the one it already had, brought to the front.
             let started = Instant::now();
             loop {
                 let mut wins = self.read_list().await?;
                 wins.retain(|w| {
                     w["accessible"] != false
-                        && crate::validation::is_app(w, &app)
+                        && if app.is_empty() {
+                            string(&w["title"]).contains(&stem)
+                        } else {
+                            crate::validation::is_app(w, &app)
+                        }
                         && !crate::tidy::native::unframed(crate::tidy::number(string(
                             &w["windowId"],
                         )))
-                        && (w["focused"] == true && r["own"] != true
+                        && (w["focused"] == true && (r["own"] != true || app.is_empty())
                             || before.iter().all(|b| b["windowId"] != w["windowId"]))
                 });
                 if !wins.is_empty() || started.elapsed() > Duration::from_secs(8) {
@@ -2060,6 +2073,17 @@ impl Engine {
         let _step = (op != "snapshot").then(|| Step::of(self, string(&r["for"]), owner.0));
         if matches!(op, "click" | "rightClick" | "drag" | "press" | "control") {
             Box::pin(self.tabs_before(&id)).await?;
+        }
+        let opens = match op {
+            "click" => true,
+            "press" => {
+                let key = string(&r["key"]);
+                key == "return" || matches!(key, "cmd+o" | "cmd+down" | "ctrl+o" | "ctrl+return")
+            }
+            _ => false,
+        };
+        if opens {
+            Box::pin(self.pages_before(string(&r["for"]), &owner.1, &wins)).await?;
         }
         w.owner = Some(owner.clone());
         let selector = if let Some(p) = &panel {
@@ -2762,8 +2786,9 @@ impl Engine {
                     let said = self.desktop(&home, &there, "").await.is_ok();
                     let mut on = said;
                     // An app can say so of every box at once, and another can refuse to be asked
-                    // while the cursor is there. The cursor is where it is.
-                    if let Ok(own) = self.frame(&home, into).await {
+                    // while the cursor is there. The cursor is where it is. A file has none.
+                    let file = cfg!(windows) && owner.1 == "explorer.exe";
+                    if !file && let Ok(own) = self.frame(&home, into).await {
                         for wait in [0, 60, 150, 250] {
                             tokio::time::sleep(Duration::from_millis(wait)).await;
                             let at = tokio::task::spawn_blocking(system::cursor_frame).await?;

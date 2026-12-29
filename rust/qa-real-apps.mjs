@@ -332,6 +332,10 @@ await job('open a file by its path, and one that is not there', async () => {
   writeFileSync(file, 'See you on Friday');
   let r = await call('open_app', { name: file });
   need(!r.failed && /See you on Friday/.test(r.text), 'the file is not shown');
+  // One that the browser shows comes up as one more page, and goes again with the rest.
+  writeFileSync(join(folder, 'Papers', 'Garden.html'), '<title>Garden day</title><h1>Bring gloves</h1>');
+  r = await call('open_app', { name: join(folder, 'Papers', 'Garden.html') });
+  need(!r.failed && /Garden day/.test(r.text), 'the page of the file is not shown');
   r = await call('open_app', { name: join(folder, 'Papers', 'Nothing.txt') });
   need(r.failed && /no folder or file/.test(r.text), 'it does not say that it is not there');
 });
@@ -381,7 +385,7 @@ await job('leave nothing behind', async () => {
   need(left.some((w) => /mine/.test(w)), 'the window of the person was closed');
   need(!win || left.some((w) => /Of the person/.test(w)), 'the page of the person was closed');
   need(!win || left.some((w) => /Stranger/.test(w)), 'a window nobody opened here was closed');
-  const own = left.filter((w) => /Sign up|My tasks|Invoices|Report|Play|Calculator|Settings|Explorer|Finder|zoop-list/.test(w) && !/mine|Of the person/.test(w));
+  const own = left.filter((w) => /Sign up|My tasks|Invoices|Report|Play|Garden|Calculator|Settings|Explorer|Finder|zoop-list/.test(w) && !/mine|Of the person/.test(w));
   need(!own.length, `still open: ${own.join(', ')}`);
   need(!win || !left.some((w) => /Of the person and \d+ more/.test(w)), 'pages of the agent are left next to the one of the person');
 });
@@ -395,7 +399,8 @@ if (win) await job('a page and a link of it next to the window of the person', a
   need(windows().some((w) => /Report and 1 more/.test(w.title)), 'the link opened no tab next to its page');
   await call('clean_up');
   await pause(1500);
-  const left = windows().filter((w) => /edge/i.test(w.app)).map((w) => w.title);
+  // Edge greets a new computer with a page of its own.
+  const left = windows().filter((w) => /edge/i.test(w.app) && !/Year in Review|Welcome/.test(w.title)).map((w) => w.title);
   console.log(`   [left] ${left.join(' | ')}`);
   need(left.length === 1 && /^Of the person(?! and)/.test(left[0]), `left open: ${left.join(', ')}`);
 });

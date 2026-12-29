@@ -103,6 +103,15 @@ pub fn launch(name: &str) -> Result<String> {
     open(&format!(r"shell:AppsFolder\{id}"), "")?;
     Ok(found)
 }
+/// Opens a file that is no program with the app that this computer has for it.
+pub fn open_document(path: &str) -> Result<()> {
+    let ours = crate::validation::windows_path(path) && crate::validation::document(path);
+    anyhow::ensure!(ours, "Not a document");
+    if !std::path::Path::new(path).is_file() {
+        return show_path(path);
+    }
+    open(path, "").or_else(|_| show_path(path))
+}
 /// Shows a folder, or a file selected in its folder. Nothing is run.
 pub fn show_path(path: &str) -> Result<()> {
     anyhow::ensure!(crate::validation::windows_path(path), "Not a full path");

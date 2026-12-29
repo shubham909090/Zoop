@@ -263,6 +263,15 @@ pub fn app_of_another(who: &str, pid: u64) -> bool {
             .iter()
             .any(|(k, o)| k.as_str() != who && o.iter().any(there))
 }
+/// A step in another app can open a page: a link in a mail, a PDF in a folder. It lands in a
+/// browser window of the person, as one more tab. These are the browsers whose tabs were looked at
+/// just before such a step.
+static PAGES: Mutex<Option<Pages>> = Mutex::new(None);
+struct Pages {
+    who: String,
+    pids: Vec<u32>,
+    since: Instant,
+}
 /// What agents are opening at this moment. Its window is there before it is written down whose it
 /// is, and another agent must not take it for something of its own.
 static OPENING: Mutex<Vec<Opening>> = Mutex::new(vec![]);
@@ -591,8 +600,19 @@ impl Engine {
                 let _ = self.look_at_tabs(id, false).await;
             }
         }
+        {
+            let _turn = self.exclusive().await;
+            let _ = self.pages_after(false).await;
+        }
         // Once more for what comes late, when no other step looks before that.
         tokio::time::sleep(LATE - Duration::from_secs(1)).await;
+        {
+            let due = |p: &Pages| p.since.elapsed() > LATE - Duration::from_secs(1);
+            let _turn = self.exclusive().await;
+            if PAGES.lock().unwrap().as_ref().is_some_and(due) {
+                let _ = self.pages_after(true).await;
+            }
+        }
         for id in &all {
             let due = |t: &Tabs| t.browser && !t.step && t.late.is_some();
             let _turn = self.exclusive().await;
@@ -602,7 +622,74 @@ impl Engine {
         }
     }
     pub fn tabs_wait(&self) -> bool {
-        TABS.lock().unwrap().values().any(|t| t.step)
+        TABS.lock().unwrap().values().any(|t| t.step) || PAGES.lock().unwrap().is_some()
+    }
+    /// Before a step that can open a page in a browser that runs.
+    pub async fn pages_before(&self, who: &str, app: &str, wins: &[V]) -> Result<()> {
+        self.pages_after(true).await?;
+        if who.is_empty() || validation::browser(app) {
+            return Ok(());
+        }
+        let theirs = wins
+            .iter()
+            .filter(|w| validation::browser(string(&w["app"])) && !protected(w));
+        let mut pids: Vec<u32> = theirs.map(pid_of).collect();
+        pids.sort_unstable();
+        pids.dedup();
+        if pids.is_empty() {
+            return Ok(());
+        }
+        let all = pids.clone();
+        blocking(move || all.into_iter().for_each(native::tabs_remember)).await?;
+        *PAGES.lock().unwrap() = Some(Pages {
+            who: who.to_owned(),
+            pids,
+            since: Instant::now(),
+        });
+        Ok(())
+    }
+    /// The page is there now, or it does not come any more when this is the last look. When the
+    /// person did something since then, it can be from them.
+    async fn pages_after(&self, last: bool) -> Result<()> {
+        let Some((who, pids, since)) = PAGES
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|p| (p.who.clone(), p.pids.clone(), p.since))
+        else {
+            return Ok(());
+        };
+        let alone = person().is_none_or(|p| p > since.elapsed());
+        let tab = blocking(move || {
+            let mut all = pids
+                .into_iter()
+                .filter_map(|p| native::tab_opened(p).map(|(wid, n)| (p, wid, n)));
+            all.next().filter(|_| all.next().is_none())
+        })
+        .await?;
+        if last || tab.is_some() || !alone {
+            PAGES.lock().unwrap().take_if(|p| p.since == since);
+        }
+        let Some((pid, wid, n)) = tab else {
+            return Ok(());
+        };
+        let id = format!("w-{wid}");
+        let wins = self.live_windows().await?;
+        let app = wins.iter().find(|w| w["windowId"] == id.as_str());
+        let app = app.map(|w| string(&w["app"]).to_owned());
+        match app.filter(|_| alone && !GIVEN.lock().unwrap().contains(&id)) {
+            // In a window of the agent it is one more link of its own.
+            Some(_) if owns(&who, &id) => {
+                native::tab_forget(n);
+                if let Some(t) = TABS.lock().unwrap().get_mut(&id) {
+                    t.step = true;
+                }
+                self.look_at_tabs(&id, false).await?;
+            }
+            Some(app) => self.page_in(&who, &app, pid, id, n).await,
+            None => native::tab_forget(n),
+        }
+        Ok(())
     }
     /// True when the user has something in this window too.
     async fn look_at_tabs(&self, id: &str, step: bool) -> Result<bool> {
@@ -753,6 +840,9 @@ impl Engine {
                 return Ok(json!({"ok":true}));
             }
             let (who, app, pid) = (string(&r["for"]), string(&w["app"]), pid_of(w));
+            if let Some(mine) = UNSURE.lock().unwrap().get_mut(who) {
+                mine.retain(|(other, _)| other != id);
+            }
             if native::app_age(pid).is_some_and(|a| a < Duration::from_secs(12)) {
                 journal(who, app, pid, What::App(vec![id.to_owned()]));
             }
@@ -768,6 +858,7 @@ impl Engine {
         // One at a time: the last agent in an app is the one that closes it.
         static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
         let _one = ONE.lock().await;
+        self.pages_after(true).await?;
         let who = string(&r["for"]).to_owned();
         let keep = string(&r["keep"]).trim().to_lowercase();
         let taken: Vec<&str> = r["skip"]
@@ -799,7 +890,19 @@ impl Engine {
                     })
                     || matches!(&o.what, What::Window(id) | What::Tab(id, _) if *id == keep))
         };
-        if !keep.is_empty() && !mine.is_empty() && !mine.iter().any(|o| kept(&wins, o)) {
+        // Something of the user stays anyway, and so does a file on their disk.
+        let of_user = || {
+            keep.contains(['/', '\\'])
+                || wins.iter().any(|w| {
+                    let title = string(&w["title"]).to_lowercase();
+                    title.chars().count() > 3 && keep.contains(&title) || w["windowId"] == keep
+                })
+        };
+        if !keep.is_empty()
+            && !mine.is_empty()
+            && !mine.iter().any(|o| kept(&wins, o))
+            && !of_user()
+        {
             let has: Vec<_> = mine.iter().map(|o| o.app.clone()).collect();
             JOURNAL.lock().unwrap().insert(who, mine);
             bail!(
