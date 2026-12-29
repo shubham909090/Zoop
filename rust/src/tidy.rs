@@ -200,6 +200,10 @@ impl Tabs {
         self.used = now && (self.used || work && self.front == Some(false));
         self.front = Some(now);
     }
+    /// Zoop brings it to the front now, from behind: nobody went to it.
+    fn fetched(&mut self) {
+        (self.front, self.used) = (None, false);
+    }
     fn know(&mut self, now: Vec<i64>) {
         self.seen.extend(now);
         self.seen.sort_unstable();
@@ -682,6 +686,11 @@ impl Engine {
         let wins = now.as_deref().unwrap_or(wins);
         let there = wins.iter().find(|w| w["focused"] == true);
         let target = wins.iter().find(|w| w["windowId"] == id);
+        if target.is_some_and(|w| w["focused"] != true)
+            && let Some(t) = TABS.lock().unwrap().get_mut(id)
+        {
+            t.fetched();
+        }
         if let (Some(theirs), Some(target)) = (there, target)
             && theirs["windowId"] != id
             && at_work()
@@ -1743,6 +1752,10 @@ fn tabs_of_the_user_and_of_the_agent() {
         t.in_front(now, true);
         assert_eq!(t.used, used);
     }
+    // A step brought it there. Before that they did something in their own window.
+    t.fetched();
+    t.in_front(true, true);
+    assert!(!t.used);
 
     // Safari shows no tab for a single page.
     let mut t = Tabs::new(1, "Safari");

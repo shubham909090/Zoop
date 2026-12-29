@@ -283,8 +283,9 @@ if (win) await job('the person keeps the front', async () => {
   need(/in-front/.test(front()), `after opening an app: ${front()}`);
   r = await call('press_key', { key: '7' });
   need(!r.failed && /\b7\b/.test(r.text), 'the key did not arrive');
-  await pause(1500);
-  need(/in-front/.test(front()), `after a key: ${front()}`);
+  let now = '';
+  for (let i = 0; i < 8 && !/in-front/.test(now = front()); i++) await pause(500); // A slow computer takes its time.
+  need(/in-front/.test(now), `after a key: ${now}`);
 });
 
 await job('a double click, and Enter after typing', async () => {

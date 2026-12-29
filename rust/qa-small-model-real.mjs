@@ -112,7 +112,7 @@ const jobs = [
   ['rename', `In ${files}, go to the folder ${PAPERS} and rename the file bills.txt to January bills.txt`, has('January bills.txt', /Rent/)],
   ['folder', `Make a new folder named Old letters in the folder ${PAPERS}`, there('Old letters', 'folder')],
   ['archive', `In the folder ${PAPERS} make a new folder named Archive and move the file order.txt into it.`, has('Archive/order.txt', /Table 120/)],
-  ['copy', `Make a copy of the file ${at('guests.txt')} with the name party.txt in the same folder.`, has('party.txt', /Carla/)],
+  ['copy', `Make a copy of the file ${at('guests.txt')} with the name party.txt in the same folder.`, () => ['party.txt', 'guests.txt'].every((n) => has(n, /Carla/)())],
   ['big', `Which file in the folder ${PAPERS} is the biggest?`, /invitation/i],
   ['order', `Open the file ${at('order.txt')} and tell me what the three things cost together.`, /263/],
   ['letter', `Open the file ${at('letter.txt')} and tell me on which day the plumber comes.`, /Thursday/],

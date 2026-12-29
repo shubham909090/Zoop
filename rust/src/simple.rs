@@ -29,7 +29,7 @@ const NOW: &str = " The window now:\n";
 const CHANGED: &str = "The window changed, so nothing was done.";
 const SAME: &str = " Nothing in the window changed.";
 const UNASKED: &str = " If this page asks before it does that, the browser said no: a page can only ask in the window that the user is working in now. Then try again when they are done, or ask them to do this step.";
-const NAMING: &str = " In Finder, return changes the name of the selected item: type_text the new name (without a control) and press return, or press escape. To open an item, click it with how \"double\".";
+const NAMING: &str = " In Finder, return changes the name of the selected item: type_text the new name (without a control) and press return, or press escape. To open an item, click it with button \"double\".";
 const NEW_FOLDER: &str =
     " The new folder waits for its name: type_text it (without a control) with enter true.";
 /// Replacing a file is how small models lose what was in it.
@@ -62,9 +62,9 @@ const BINNED: &str = if MAC {
 };
 /// What one click on a file is good for.
 const ITEM: &str = if MAC {
-    " If that only selected it: to open it, click it with how \"double\". To rename it, press_key return, then type_text the new name (without a control) with enter true. To copy it: press_key cmd+d, then rename the copy. To move it: drag from its name to the name of a folder. For anything else, like Compress: click it with how \"right\"."
+    " If that only selected it: to open it, click it with button \"double\". To rename it, press_key return, then type_text the new name (without a control) with enter true. To copy it: press_key cmd+d, then rename the copy. To move it: drag from its name to the name of a folder. For anything else, like Compress: click it with button \"right\"."
 } else {
-    " If that only selected it: to open it, click it with how \"double\". To rename it, press_key f2, then type_text the new name (without a control) with enter true. To copy it: press_key ctrl+c, press_key ctrl+v, then rename the copy. To move it: drag from its name to the name of a folder."
+    " If that only selected it: to open it, click it with button \"double\". To rename it, press_key f2, then type_text the new name (without a control) with enter true. To copy it: press_key ctrl+c, press_key ctrl+v, then rename the copy. To move it: drag from its name to the name of a folder."
 };
 /// Where a file is saved. On a Mac only the name goes in there, and Zoop goes to the folder first.
 fn to_save(folder: &str) -> String {
@@ -417,12 +417,12 @@ pub fn tools(vision: bool) -> Vec<V> {
         || text("Window id like w-12, or part of its app name or title. Default: the last window.");
     let control =
         || text("Its name as shown, e.g. Save. If it has a number like #12, use the number.");
-    let how = match MAC {
+    let button = match MAC {
         true => {
-            json!({"type":"string","enum":["left","right","double"],"description":"Leave out for a normal click. double opens a file or folder. right opens the menu of a file or a text, e.g. to rename or compress it"})
+            json!({"type":"string","enum":["left","right","double"],"description":"Default left. right opens its context menu. double opens a file or folder."})
         }
         false => {
-            json!({"type":"string","enum":["left","double"],"description":"Leave out for a normal click. double opens a file or folder."})
+            json!({"type":"string","enum":["left","double"],"description":"Default left. double opens a file or folder."})
         }
     };
     let mut list = vec![
@@ -462,7 +462,7 @@ pub fn tools(vision: bool) -> Vec<V> {
             } else {
                 "Click a button, link, checkbox, tab or menu."
             },
-            schema(json!({"control":control(),"how":how}), &["control"]),
+            schema(json!({"control":control(),"button":button}), &["control"]),
         ),
         (
             "type_text",

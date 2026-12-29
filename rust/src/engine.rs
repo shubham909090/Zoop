@@ -4305,6 +4305,11 @@ fn cell_text(name: &str) -> &str {
 const PART: &str = "Nothing was typed.";
 /// Stands for what was too deep in a window to read.
 const DEEPER: &str = "deeper";
+/// These say where the rest is, so they count also without a name: what a sheet covers waits behind
+/// it, and a page without a title is a page.
+fn places(role: &str) -> bool {
+    ["sheet", "dialog", "webarea", "document"].contains(&role.to_lowercase().as_str())
+}
 fn flatten_filtered(
     n: &V,
     depth: u32,
@@ -4366,8 +4371,7 @@ fn flatten_filtered(
         }
         if (!filter.interactive || c.get("ref").is_some())
             && (["ref", "name", "value"].iter().any(|k| c.get(k).is_some())
-                // What a sheet covers waits behind it, also when the sheet has no name.
-                || filter.nested && role == "sheet" && query.is_empty())
+                || filter.nested && places(&role) && query.is_empty())
             && ["name", "value", "description", "cell"]
                 .iter()
                 .any(|k| string(&c[k]).to_lowercase().contains(query))
@@ -4420,6 +4424,28 @@ mod tests {
             (out[0]["cell"].clone(), out[0]["ref"].clone()),
             (json!("B2"), json!("@snap:e2"))
         );
+    }
+    #[test]
+    fn a_page_without_a_title_is_a_page() {
+        for role in ["webarea", "WebArea", "document", "sheet"] {
+            let tree = json!({"role":"window","name":"T","children":[
+                {"role":role,"children":[{"role":"textfield","name":"Nights","ref_id":"@snap:e1"}]}]});
+            let (mut out, mut refs) = (vec![], HashSet::new());
+            let mut filter = ReadFilter {
+                query: "",
+                role: "",
+                interactive: false,
+                nested: true,
+            };
+            flatten_filtered(&tree, 0, &mut out, &mut refs, "snap", &filter);
+            assert_eq!((out.len(), &out[1]["role"]), (3, &json!(role)));
+            assert_eq!(out[1]["inside"], 1);
+            // The full list for big agents only has what has something to say.
+            filter.nested = false;
+            out.clear();
+            flatten_filtered(&tree, 0, &mut out, &mut refs, "snap", &filter);
+            assert_eq!(out.len(), 2);
+        }
     }
     #[test]
     fn a_cell_is_called_by_what_is_in_it() {
