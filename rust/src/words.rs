@@ -12,6 +12,11 @@ pub struct Spot {
     pub high: i64,
 }
 impl Spot {
+    /// Words that are further down or up. The step that uses them brings them into view first.
+    pub const AWAY: i64 = -32768;
+    pub fn is_away(&self) -> bool {
+        self.x == Self::AWAY && self.y == Self::AWAY
+    }
     /// A place next to the words: the box after a label, the empty cell under a price, or where
     /// something is dropped before or after them.
     // Only the app uses it, like `again`.
@@ -249,12 +254,18 @@ pub fn add_texts(seen: &mut V, tree: &V, area: [f64; 4]) {
     }
     seen["away"] = json!(away);
 }
-/// The way to words that are in the window and not where they can be seen.
-pub fn way_to<'a>(seen: &'a V, text: &str) -> Option<&'a str> {
+/// Words that are in the window and not where they can be seen: how it has them exactly, the way
+/// to them, and whether they are there only once.
+pub fn away<'a>(seen: &'a V, text: &str) -> Option<(&'a str, &'a str, bool)> {
     let wanted = split(text);
-    let mut away = seen["away"].as_array().into_iter().flatten();
-    let there = away.find(|a| !wanted.is_empty() && split(string(&a[0])) == wanted)?;
-    there[1].as_str()
+    let mut away = (seen["away"].as_array().into_iter().flatten())
+        .filter(|a| !wanted.is_empty() && split(string(&a[0])) == wanted);
+    let there = away.next()?;
+    Some((
+        there[0].as_str()?,
+        there[1].as_str()?,
+        away.next().is_none(),
+    ))
 }
 /// All of it from top to bottom, what stands side by side together.
 pub fn rows(seen: &V) -> Vec<Vec<Spot>> {
@@ -609,10 +620,10 @@ fn what_the_picture_misses_the_window_knows() {
     assert!(at("O").is_empty() && at("OK").is_empty() && at("B").is_empty());
     assert!(at("Sunday").is_empty() && at("Lamp").len() == 1);
     assert_eq!(
-        (way_to(&seen, "sunday"), way_to(&seen, "A")),
-        (Some("down"), None)
+        (away(&seen, "sunday"), away(&seen, "A")),
+        (Some(("Sunday", "down", true)), None)
     );
-    assert_eq!(way_to(&seen, "z"), Some("down"));
+    assert_eq!(away(&seen, "z"), Some(("Z", "down", true)));
 }
 #[test]
 fn cells_that_are_read_as_one_line_are_told_apart() {

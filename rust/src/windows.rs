@@ -2177,6 +2177,30 @@ pub mod beside {
             .unwrap_or(false)
         })
     }
+    /// Asks the window to show these words, which are further down or up in it.
+    pub fn bring_text(_: u32, wid: usize, words: &str) -> bool {
+        use ::windows::{Win32::System::Variant::VARIANT, core::BSTR};
+        with(|ui| unsafe {
+            let root = ui.ElementFromHandle(hwnd(wid)).ok()?;
+            let of = |id, v: VARIANT| ui.CreatePropertyCondition(id, &v).ok();
+            let kind = VARIANT::from(UIA_TextControlTypeId.0);
+            let both = ui
+                .CreateAndCondition(
+                    &of(UIA_NamePropertyId, VARIANT::from(BSTR::from(words)))?,
+                    &of(UIA_ControlTypePropertyId, kind)?,
+                )
+                .ok()?;
+            let all = root.FindAll(TreeScope_Descendants, &both).ok()?;
+            if all.Length().ok()? != 1 {
+                return None;
+            }
+            let one = all.GetElement(0).ok()?;
+            one.GetCurrentPatternAs::<IUIAutomationScrollItemPattern>(UIA_ScrollItemPatternId)
+                .and_then(|p| p.ScrollIntoView())
+                .ok()
+        })
+        .is_some()
+    }
     /// What is written at a point of the screen.
     pub fn text_at(_: u32, x: i64, y: i64) -> Option<String> {
         let at = POINT {

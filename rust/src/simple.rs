@@ -2896,13 +2896,30 @@ impl Simple {
         if let Some(c) = in_picture(&seen, window, name)? {
             return Ok(Some(Control { told: true, ..c }));
         }
-        if let Some(way) = words::way_to(&seen, name) {
-            bail!(
-                "\"{}\" is in this window, further {way} than what can be seen, so nothing was done. Scroll {way} first, then use it.",
-                short(name, 60)
-            );
-        }
-        Ok(None)
+        let Some((own, way, once)) = words::away(&seen, name) else {
+            return Ok(None);
+        };
+        ensure!(
+            once,
+            "\"{}\" is in this window more than once, further {way} than what can be seen, so nothing was done. Scroll {way} first, then use the one you mean.",
+            short(name, 60)
+        );
+        Ok(Some(Control {
+            window: window.to_owned(),
+            role: "words".into(),
+            label: own.to_owned(),
+            name: own.to_owned(),
+            shown: true,
+            told: true,
+            spot: Some(Spot {
+                text: own.to_owned(),
+                x: Spot::AWAY,
+                y: Spot::AWAY,
+                wide: 0,
+                high: 0,
+            }),
+            ..Control::default()
+        }))
     }
     /// A page as long as a book is not read whole: what is in it says where to look.
     async fn contents(&mut self, id: &str, too_long: anyhow::Error) -> Result<String> {
@@ -3620,7 +3637,10 @@ impl Simple {
                 continue;
             }
             let mut before = String::new();
+            // The last words of a page name none of the browser's own boxes, which come after it.
+            let beside = lines.last().is_some_and(|l| l.aside == aside);
             if field
+                && beside
                 && let Some(Line {
                     control: None,
                     heading: false,
@@ -3636,12 +3656,13 @@ impl Simple {
             }
             if field {
                 // Its label, just before it, says the same.
-                if let Some(Line {
-                    control: None,
-                    heading: false,
-                    text,
-                    ..
-                }) = lines.last_mut()
+                if beside
+                    && let Some(Line {
+                        control: None,
+                        heading: false,
+                        text,
+                        ..
+                    }) = lines.last_mut()
                     && let Some(rest) = text.trim_end_matches([':', ' ']).strip_suffix(&*name)
                     && (rest.is_empty() || rest.ends_with(" · "))
                 {
@@ -5026,6 +5047,13 @@ impl Simple {
                     *other = self.words_named(&window, &name).await?.with_context(|| {
                         format!("{} cannot be seen in the window, so nothing was dragged. Scroll until both can be seen.", other.called())
                     })?;
+                }
+                for c in [&from, &to] {
+                    ensure!(
+                        !c.spot.as_ref().is_some_and(Spot::is_away),
+                        "{} cannot be seen in the window now, so nothing was dragged. Scroll until both can be seen.",
+                        c.called()
+                    );
                 }
                 let mut ask = json!({"op":"drag","ref":from.reference,"to":to.reference});
                 if let (Some(a), Some(b)) = (&from.spot, &to.spot) {
@@ -6528,6 +6556,7 @@ impl Simple {
                 && self.is_file(one)
                 && one.spot.is_none()
             {
+                let name = json!({"text":text,"window":window,"enter":true});
                 let item = json!({"control":wanted(args),"window":window});
                 // A new folder can be waiting for its name already.
                 self.read(&window, "", 1).await?;
@@ -6557,10 +6586,17 @@ impl Simple {
                             if self.controls.iter().any(opened) {
                                 break 'keys;
                             }
+                            // Finder does not list that box in every view. The keyboard knows, and
+                            // one more return would close it.
+                            if MAC {
+                                match Box::pin(self.type_text(&name)).await {
+                                    Err(e) if e.to_string().contains(NO_CURSOR) => {}
+                                    done => return done,
+                                }
+                            }
                         }
                     }
                 }
-                let name = json!({"text":text,"window":window,"enter":true});
                 return Box::pin(self.type_text(&name)).await;
             }
         }
@@ -8075,6 +8111,30 @@ mod tests {
         view.lock().unwrap().truncate(14);
         let (text, ..) = s.call("read_window", &json!({})).await;
         assert!(text.contains("\nbutton \"Back\"\n"), "{text}");
+    }
+    #[tokio::test]
+    async fn the_last_words_of_a_page_name_no_box_of_the_browser() {
+        let (mut s, _, wins, log) = scene(json!([
+            {"role":"textfield","name":"Address","value":"shop.example","ref":"@a:1"},
+            {"role":"webarea","name":"Shop","ref":"@a:3","inside":4},
+            {"role":"statictext","name":"Your town"},
+            {"role":"textfield","name":"e.g. Graz","ref":"@a:4"},
+            {"role":"button","name":"Buy","ref":"@a:5"},
+            {"role":"statictext","name":"Call Zoe"},
+            {"role":"combobox","name":"Tab search","ref":"@a:2"}]));
+        wins.lock().unwrap()[0]["app"] = json!("Google Chrome");
+        s.call("read_window", &json!({})).await;
+        for _ in 0..2 {
+            let (text, ..) = s.call("click", &json!({"control":"Call Zoe"})).await;
+            assert!(!text.contains("again: \"Tab search\""), "{text}");
+        }
+        let used = |r: &V, at: &str| r["ref"] == at || r["into"] == at;
+        assert!(!log.lock().unwrap().iter().any(|r| used(r, "@a:2")));
+        // Those before a box of the page do.
+        let town = json!({"control":"Your town","text":"Linz"});
+        let (text, _, failed) = s.call("type_text", &town).await;
+        assert!(!failed, "{text}");
+        assert!(log.lock().unwrap().iter().any(|r| used(r, "@a:4")));
     }
     #[tokio::test]
     async fn a_shop_names_each_of_its_things_once() {

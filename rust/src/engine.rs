@@ -145,6 +145,19 @@ async fn titled(mut list: Vec<V>) -> Result<Vec<V>> {
     }
     Ok(list)
 }
+/// The whole of a Chrome window was read, and there is no page in it.
+#[cfg(target_os = "macos")]
+fn no_page(r: &V, v: &V) -> bool {
+    let whole = ["query", "role"].iter().all(|k| string(&r[*k]).is_empty());
+    let page = |c: &V| matches!(string(&c["role"]), "webarea" | "document");
+    let all = v["controls"].as_array();
+    whole
+        && r["menu"] != true
+        && r["popover"] != true
+        && r["interactive"] != true
+        && system::chromium(string(&v["app"]))
+        && all.is_some_and(|a| !a.is_empty() && !a.iter().any(page))
+}
 fn window_number(id: &str) -> Option<usize> {
     id.strip_prefix("w-")?.parse().ok()
 }
@@ -324,6 +337,9 @@ pub struct Engine {
     input: AsyncMutex<()>,
     /// The window of the person here, while a step needs the front.
     pub loan: Mutex<Option<crate::tidy::Loan>>,
+    /// The window that was brought in sight last for its page.
+    #[cfg(target_os = "macos")]
+    brought: Mutex<Option<(String, Instant)>>,
     /// When a request came or ended last, and whether the front is on its way back.
     pub last: Mutex<Instant>,
     /// When an agent opened a file last. Windows can ask then which app should show it.
@@ -628,6 +644,8 @@ impl Engine {
             keyboard: system::keyboard_target,
             input: AsyncMutex::new(()),
             loan: Mutex::default(),
+            #[cfg(target_os = "macos")]
+            brought: Mutex::default(),
             last: Mutex::new(Instant::now()),
             way: Mutex::default(),
             #[cfg(windows)]
@@ -837,7 +855,23 @@ impl Engine {
         let to = Some(&r["to"]).filter(|to| to.is_object());
         let ends = || std::iter::once(r).chain(to);
         let told = ends().any(|at| at["texts"] == true);
-        let seen = self.shown(&id, &owner, told).await?;
+        let mut seen = self.shown(&id, &owner, told).await?;
+        // It is further down, and the window can bring it here itself.
+        let away = r["x"] == crate::words::Spot::AWAY && r["y"] == crate::words::Spot::AWAY;
+        if away {
+            let text = string(&r["text"]).to_owned();
+            let (pid, wid) = (u32::try_from(owner.0)?, window_number(&id));
+            if crate::words::places(&seen, &text).is_empty() {
+                let wid = wid.context("Invalid window")?;
+                self.check()?;
+                tokio::task::spawn_blocking(move || {
+                    crate::tidy::native::bring_text(pid, wid, &text)
+                })
+                .await?;
+                tokio::time::sleep(Duration::from_millis(400)).await;
+                seen = self.shown(&id, &owner, true).await?;
+            }
+        }
         let (left, top) = (
             seen["x"].as_i64().unwrap_or(0),
             seen["y"].as_i64().unwrap_or(0),
@@ -845,6 +879,15 @@ impl Engine {
         let find = |at: &V| {
             let n = |v: &V| v.as_i64().unwrap_or(0);
             let part = at["part"] == true;
+            if away {
+                let text = string(&at["text"]);
+                let mut all = crate::words::places(&seen, text);
+                ensure!(
+                    all.len() == 1,
+                    "\"{text}\" is in this window, further away than what can be seen, so nothing was clicked. Scroll to it first, then use it."
+                );
+                return Ok(all.remove(0));
+            }
             crate::words::again(&seen, string(&at["text"]), string(&at["row"]), part, n(&at["x"]), n(&at["y"]))
                 .context("These words are not at their place any more, so nothing was clicked. Read the window again.")
         };
@@ -1050,7 +1093,7 @@ impl Engine {
         done
     }
     pub fn tick(&self) {
-        system::ax_rest(Duration::from_secs(600));
+        system::ax_rest(system::REST);
         let Ok(mut s) = self.shell.try_lock() else {
             return;
         };
@@ -1650,6 +1693,57 @@ impl Engine {
         *current = Some((Instant::now(), rows.clone()));
         Ok(rows)
     }
+    /// A browser tells nothing of a new page while other windows cover it whole. In sight for a
+    /// moment, it does. Says whether the page is there now.
+    #[cfg(target_os = "macos")]
+    async fn page_back(&self, id: &str) -> Result<bool> {
+        let wid = window_number(id).context("Invalid window")?;
+        let there = async |pid: u32, most: u64| -> Result<bool> {
+            let start = Instant::now();
+            loop {
+                let page = move || crate::tidy::native::page(pid, wid).is_some();
+                if tokio::task::spawn_blocking(page).await? {
+                    return Ok(true);
+                }
+                if start.elapsed() > Duration::from_millis(most) {
+                    return Ok(false);
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        };
+        let wins = self.live_windows().await?;
+        let win = unique(&wins, id)?;
+        let owner = (
+            win["pid"].as_u64().context("Window owner")?,
+            string(&win["app"]).to_owned(),
+        );
+        let pid = u32::try_from(owner.0)?;
+        // It can be on its way.
+        if there(pid, 700).await? {
+            return Ok(true);
+        }
+        {
+            let mut last = self.brought.lock().unwrap();
+            let now = Instant::now();
+            let again = |(w, at): &(String, Instant)| w == id && at.elapsed().as_secs() < 15;
+            if focused(&wins, win)
+                || protected(win)
+                || win["minimized"] == true
+                || last.as_ref().is_some_and(again)
+            {
+                return Ok(false);
+            }
+            *last = Some((id.to_owned(), now));
+        }
+        let _turn = self.exclusive().await;
+        self.check()?;
+        let home = private_home()?;
+        let selector = format!("--window-id={id}");
+        Box::pin(self.to_front(home.path(), &selector, id, &owner, &wins)).await?;
+        let back = there(pid, 2500).await;
+        self.give_back().await;
+        back
+    }
     /// Opens a web address in the default browser without raising it, then reports
     /// the browser window whose title changed (or the new one).
     /// Brings one window to the front, and proves that it is this one that is there now.
@@ -1956,7 +2050,10 @@ impl Engine {
             // These take no wish for a window with the page.
             own = false;
             match self.own_window(r, &target, pids[0]).await? {
-                Some((w, true)) => return self.page_shown(address, &w).await,
+                Some((w, true)) => {
+                    self.keep_in_sight(&w).await?;
+                    return self.page_shown(address, &w).await;
+                }
                 Some((_, false)) => before = browsers().await?,
                 None => {}
             }
@@ -2037,6 +2134,10 @@ impl Engine {
             // closing at this moment, or the person opened the tab.
             let could = if own { &[] } else { pids.as_slice() };
             if let Some(w) = self.page_opened(r, &before, &wins, could, since).await? {
+                #[cfg(target_os = "macos")]
+                if own {
+                    self.keep_in_sight(&w).await?;
+                }
                 if theirs {
                     // They go on where they were, also while the page still loads.
                     self.lend(&all, &w);
@@ -3592,10 +3693,15 @@ impl Engine {
                     Ok(tokio::time::timeout(Duration::from_secs(2), ask).await??)
                 };
                 let mut on = ready().await?;
-                // It came to the front, and the window that was there goes a moment later.
+                // The app is in front, and its window is still under that of another app. A Mac
+                // leaves it there until the window itself is raised.
                 for wait in [100, 250, 500] {
                     if on || !system::keyboard_refusal().contains("is on top") {
                         break;
+                    }
+                    if !popup {
+                        let up = self.to_front(&home, &selector, &id, &owner, &wins);
+                        let _ = Box::pin(up).await;
                     }
                     tokio::time::sleep(Duration::from_millis(wait)).await;
                     self.check()?;
@@ -3772,13 +3878,23 @@ impl Engine {
                     ["tab", "shift+tab", "return", "up", "down", "left", "right"];
                 w.typed = (STEPS.contains(&key) && sheet).then_some(title);
                 if !cfg!(test) {
-                    let k = key.to_owned();
-                    if let Some(sent) = tokio::task::spawn_blocking(move || {
-                        let _own = crate::tidy::Own::new();
-                        system::real_key(pid, proven, &k)
-                    })
-                    .await?
-                    {
+                    let press = || {
+                        let k = key.to_owned();
+                        tokio::task::spawn_blocking(move || {
+                            let _own = crate::tidy::Own::new();
+                            system::real_key(pid, proven, &k)
+                        })
+                    };
+                    let mut sent = press().await?;
+                    // The app was just moving the cursor by itself. No key went out, so once more.
+                    if cfg!(windows) && sent == Some(false) {
+                        tokio::time::sleep(Duration::from_millis(300)).await;
+                        self.check()?;
+                        if !self.pause().await? && ready().await? {
+                            sent = press().await?;
+                        }
+                    }
+                    if let Some(sent) = sent {
                         ensure!(
                             sent,
                             "This key cannot be sent here, or the cursor went somewhere else just now. No key sent."
@@ -4193,8 +4309,24 @@ impl Engine {
             return self.picture(r).await;
         }
         if matches!(op, "status" | "windows" | "snapshot") {
-            let _reads = self.inventory.read().await;
-            return self.one(r).await;
+            #[cfg_attr(windows, allow(clippy::let_and_return))]
+            let seen = {
+                let _reads = self.inventory.read().await;
+                self.one(r).await
+            };
+            #[cfg(target_os = "macos")]
+            if op == "snapshot"
+                && !cfg!(test)
+                && seen.as_ref().is_ok_and(|v| no_page(r, v))
+                && self
+                    .page_back(string(&r["windowId"]))
+                    .await
+                    .unwrap_or(false)
+            {
+                let _reads = self.inventory.read().await;
+                return self.one(r).await;
+            }
+            return seen;
         }
         // A batch is one input turn. Its observations cannot share an inventory
         // with concurrent requests on either side of an action.

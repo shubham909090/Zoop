@@ -8,8 +8,10 @@ Zoop includes the following third-party software.
 - Copyright: the agent-desktop authors (see the source repository)
 - License: Apache License 2.0, https://www.apache.org/licenses/LICENSE-2.0
 
-Pairkite includes the native executables (`agent-desktop` and, on macOS, `agent-desktop-macos-helper`)
-from the npm package `agent-desktop@1.4.1`. They are verified against the package checksums before use.
+Zoop includes the native executables. `agent-desktop-macos-helper` (macOS) is the one of the npm package
+`agent-desktop@1.4.1`, verified against the package checksums. `agent-desktop` is built from the source of
+the same version with one change, `rust/engine.patch`: a window may have eight times as many controls, so
+long web pages are read whole, and fewer earlier reads are kept.
 
 Licensed under the Apache License, Version 2.0 (the "License"); you may not use these files except in
 compliance with the License. Unless required by applicable law or agreed to in writing, software distributed

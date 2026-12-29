@@ -792,6 +792,17 @@ pub fn ax_rest(after: Duration) {
     let _ = after;
 }
 
+/// One agent is done. Another can still read the same browser, so it goes on for a minute.
+pub fn ax_rest_soon() {
+    #[cfg(target_os = "macos")]
+    for a in ASKED.lock().unwrap().iter_mut() {
+        let early = REST.saturating_sub(Duration::from_secs(60));
+        a.1 = a.1.checked_sub(early).unwrap_or(a.1);
+    }
+}
+/// How long a browser goes on describing its pages when nobody reads them.
+pub const REST: Duration = Duration::from_secs(600);
+
 /// Brings what a page in the background tells of itself up to date before a read.
 pub fn ax_wake(pid: u32, wid: usize) {
     #[cfg(target_os = "macos")]

@@ -1792,7 +1792,7 @@ impl Engine {
             .unwrap()
             .retain(|id, _| used.contains(id) && wins.iter().any(|w| w["windowId"] == id.as_str()));
         if taken.is_empty() && asks.is_empty() {
-            system::ax_rest(Duration::ZERO);
+            system::ax_rest_soon();
         }
         let mut done = json!({"ok":true,"closed":closed,"asks":asks,"open":open,"kept":stay});
         let seen = UNSURE.lock().unwrap().remove(&who).unwrap_or_default();
@@ -2007,6 +2007,19 @@ impl Engine {
         }
         Ok(Some((w, false)))
     }
+    /// The person goes on in front of it, and its pages still tell what is on them.
+    #[cfg(target_os = "macos")]
+    pub async fn keep_in_sight(&self, w: &V) -> Result<()> {
+        let (pid, wid) = (pid_of(w), number(string(&w["windowId"])));
+        // A new window can take a moment until it can be asked.
+        for wait in [0, 100, 200, 400] {
+            tokio::time::sleep(Duration::from_millis(wait)).await;
+            if blocking(move || native::peek(pid, wid)).await? {
+                break;
+            }
+        }
+        Ok(())
+    }
     /// The window of this agent that shows this page now.
     pub async fn page_there(&self, r: &V, wins: &[V]) -> Result<Option<V>> {
         for w in wins
@@ -2081,6 +2094,10 @@ impl Engine {
         if !new.is_empty() || since.elapsed() > Duration::from_millis(700) {
             let mut fits = vec![];
             for w in wins.iter().filter(changed) {
+                // Its window is not all there yet, and then nobody can say how to close it again.
+                if w["accessible"] == false && since.elapsed() < Duration::from_secs(2) {
+                    continue;
+                }
                 let (pid, wid) = (pid_of(w), number(string(&w["windowId"])));
                 let at = blocking(move || {
                     if first {
@@ -2094,8 +2111,10 @@ impl Engine {
                 }
             }
             if let [one] = fits.as_slice() {
-                if new.iter().any(|w| w["windowId"] == one["windowId"]) {
+                // Also one that could not be asked about.
+                if made_since(before, one) {
                     self.came_up(r, string(&one["app"]), before, wins, since, false);
+                    let brought = !before.iter().any(|w| w["pid"] == one["pid"]);
                     if !show {
                         let id = string(&one["windowId"]).to_owned();
                         let (pid, wid) = (pid_of(one), number(&id));
@@ -2108,6 +2127,10 @@ impl Engine {
                         match tab.await? {
                             None => journal(&own, app, pid, What::Window(id)),
                             Some(Some(n)) => self.page_in(&own, app, pid, id, n).await,
+                            // The browser was there, so nothing came back from the last time.
+                            Some(None) if !brought => {
+                                journal(&own, app, pid, What::Window(id));
+                            }
                             Some(None) => {}
                         }
                     }
@@ -2313,6 +2336,8 @@ pub mod native {
         fn zoop_tab_ids(pid: u32, wid: u32, all: *mut i64, n: usize) -> i32;
         fn zoop_page_frame(pid: u32, wid: u32, frame: *mut f64) -> i32;
         fn zoop_let_go(x: f64, y: f64);
+        fn zoop_peek(pid: u32, wid: u32) -> i32;
+        fn zoop_bring_text(pid: u32, wid: u32, words: *const c_char) -> i32;
         fn zoop_text_at(pid: u32, x: f64, y: f64, buffer: *mut c_char, capacity: usize) -> i32;
         fn zoop_page(pid: u32, wid: u32, buf: *mut c_char, n: usize) -> i32;
         fn zoop_question(pid: u32) -> u32;
@@ -2492,6 +2517,16 @@ pub mod native {
     pub fn page_frame(pid: u32, wid: usize) -> Option<[f64; 4]> {
         let mut frame = [0.; 4];
         (unsafe { zoop_page_frame(pid, wid as u32, frame.as_mut_ptr()) } == 1).then_some(frame)
+    }
+    /// A strip of this window stays in sight behind others, so that its page goes on. False when
+    /// the window cannot be asked now.
+    pub fn peek(pid: u32, wid: usize) -> bool {
+        unsafe { zoop_peek(pid, wid as u32) >= 0 }
+    }
+    /// Asks the window to show these words, which are further down or up in it.
+    pub fn bring_text(pid: u32, wid: usize, words: &str) -> bool {
+        std::ffi::CString::new(words)
+            .is_ok_and(|w| unsafe { zoop_bring_text(pid, wid as u32, w.as_ptr()) } == 1)
     }
     /// What is written at a point of the screen, when it is a part of this program.
     pub fn text_at(pid: u32, x: i64, y: i64) -> Option<String> {

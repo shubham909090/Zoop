@@ -3,6 +3,7 @@
 set -euo pipefail
 : "${MAKENSIS:=makensis}" "${SEVENZIP:=7zz}"
 node rust/frontend.mjs
+bash rust/engine.sh windows
 python3 rust/notices.py
 mkdir -p release/zoop-lab
 bash rust/build-point.sh

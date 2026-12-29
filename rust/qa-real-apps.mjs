@@ -152,8 +152,13 @@ await job('fill in a web form', async () => {
   need(!done.includes('cancel'), 'Cancel was pressed');
 });
 
-await job('one click is one click', async () => {
-  let r = await call('open_website', { url: `${site}/once` });
+// On a Mac, Chrome gives Zoop other parts of a page than Safari, and more of them.
+const chrome = !win && existsSync('/Applications/Google Chrome.app') ? ['Google Chrome'] : [];
+for (const browser of [undefined, ...chrome]) {
+const own = browser ? { browser } : {}, named = browser ? ` in ${browser}` : '';
+done.length = 0;
+await job(`one click is one click${named}`, async () => {
+  let r = await call('open_website', { url: `${site}/once`, ...own });
   if (!/Call Ana/.test(r.text)) { await call('wait_for', { text: 'Call Ana' }); r = await call('read_window'); }
   need(/checkbox[^\n]*Buy milk/.test(r.text), 'the box to tick is not shown');
   for (const [name, does] of [['Call Ana', 'chose Ana'], ['Read report', 'link report'], ['Lima', 'row Lima'], ['Graz', 'cell Graz'], ['14 March', 'day 14'], ['Call Zoe', 'chose Zoe']]) {
@@ -165,6 +170,15 @@ await job('one click is one click', async () => {
     need(done.slice(before).join() === does, `a click on ${name} did: ${done.slice(before).join() || 'nothing'}`);
   }
 });
+await job(`a long page${named}`, async () => {
+  let r = await call('open_website', { url: `${site}/table`, ...own });
+  r = await call('read_window', { find: 'Invoice 1187' });
+  need(/1187/.test(r.text), 'row 1187 was not found');
+  const line = r.text.split('\n').find((l) => /^\W*button "Open".*1187/.test(l));
+  r = await call('click', { control: line ? line.trim() : 'Open in row "Invoice 1187"' });
+  need(await has('open 1187'), 'the right row was not opened');
+});
+}
 
 await job('the right one of three equal buttons', async () => {
   let r = await call('open_website', { url: `${site}/todo` });
@@ -176,15 +190,6 @@ await job('the right one of three equal buttons', async () => {
   await call('click', { control: line.replace(/^[-\s]*/, '') });
   need(await has('delete Pay rent'), 'the right row was not deleted');
   need(done.filter((d) => d.startsWith('delete')).length === 1, 'more than one was deleted');
-});
-
-await job('a long page', async () => {
-  let r = await call('open_website', { url: `${site}/table` });
-  r = await call('read_window', { find: 'Invoice 1187' });
-  need(/1187/.test(r.text), 'row 1187 was not found');
-  const line = r.text.split('\n').find((l) => /^\W*button "Open".*1187/.test(l));
-  r = await call('click', { control: line ? line.trim() : 'Open in row "Invoice 1187"' });
-  need(await has('open 1187'), 'the right row was not opened');
 });
 
 await job('wait for something slow', async () => {

@@ -1367,6 +1367,68 @@ int zoop_page_frame(unsigned int pid, unsigned int wid, double *box) {
         return 1;
     }
 }
+// A browser stops telling of its pages once other windows cover it whole. Windows that fill the
+// screen end at the Dock, so a strip of this one goes a little further, behind the Dock. 1 done,
+// 0 there is no such place, -1 the window does not answer.
+int zoop_peek(unsigned int pid, unsigned int wid) {
+    @autoreleasepool {
+        if (!AXIsProcessTrusted() || !pid || !wid) return 0;
+        AXUIElementRef app = AXUIElementCreateApplication((pid_t)pid);
+        AXUIElementSetMessagingTimeout(app, 1);
+        id w = zoop_window(app, wid);
+        CFRelease(app);
+        if (!w) return -1;
+        AXUIElementRef e = (__bridge AXUIElementRef)w;
+        id p = zoop_attr(e,kAXPositionAttribute), s = zoop_attr(e,kAXSizeAttribute);
+        CGPoint at;
+        CGSize size;
+        if (!p || !s || !AXValueGetValue((__bridge AXValueRef)p,kAXValueTypeCGPoint,&at) ||
+            !AXValueGetValue((__bridge AXValueRef)s,kAXValueTypeCGSize,&size)) return -1;
+        const CGFloat strip = 12, dock = 20, top = NSMaxY(NSScreen.screens.firstObject.frame);
+        for (NSScreen *screen in NSScreen.screens) {
+            NSRect all = screen.frame, free = screen.visibleFrame;
+            if (!NSPointInRect(NSMakePoint(at.x+size.width/2, top-at.y-size.height/2), all)) continue;
+            CGPoint to = at;
+            if (NSMinY(free)-NSMinY(all) > dock) to.y = MAX(at.y, top-NSMinY(free)+strip-size.height);
+            else if (NSMinX(free)-NSMinX(all) > dock) to.x = MIN(at.x, NSMinX(free)-strip);
+            else if (NSMaxX(all)-NSMaxX(free) > dock) to.x = MAX(at.x, NSMaxX(free)+strip-size.width);
+            else return 0;
+            if (CGPointEqualToPoint(to, at)) return 1;
+            AXValueRef value = AXValueCreate(kAXValueTypeCGPoint, &to);
+            AXError error = AXUIElementSetAttributeValue(e, kAXPositionAttribute, value);
+            CFRelease(value);
+            return error == kAXErrorSuccess ? 1 : -1;
+        }
+        return 0;
+    }
+}
+static void zoop_texts(AXUIElementRef e, NSString *words, int depth, int *left, NSMutableArray *found) {
+    if (depth > 60 || --*left < 0 || found.count > 1) return;
+    if ([zoop_attr(e,kAXRoleAttribute) isEqual:(__bridge id)kAXStaticTextRole]) {
+        NSString *own = zoop_words(e,kAXValueAttribute);
+        if (!own.length) own = zoop_words(e,kAXTitleAttribute);
+        if (!own.length) own = zoop_words(e,kAXDescriptionAttribute);
+        if ([own isEqual:words]) [found addObject:(__bridge id)e];
+        return;
+    }
+    for (id kid in zoop_children(e)) zoop_texts((__bridge AXUIElementRef)kid,words,depth+1,left,found);
+}
+// Scrolls a window to the one text in it with these words. 1 asked for, 0 no such text or two.
+int zoop_bring_text(unsigned int pid, unsigned int wid, const char *words) {
+    @autoreleasepool {
+        NSString *text = words ? [NSString stringWithUTF8String:words] : nil;
+        if (!AXIsProcessTrusted() || !text.length) return 0;
+        AXUIElementRef app = AXUIElementCreateApplication((pid_t)pid);
+        AXUIElementSetMessagingTimeout(app, 1);
+        id w = zoop_window(app, wid);
+        CFRelease(app);
+        int left = 40000;
+        NSMutableArray *found = [NSMutableArray array];
+        if (w) zoop_texts((__bridge AXUIElementRef)w,text,0,&left,found);
+        if (found.count != 1) return 0;
+        return AXUIElementPerformAction((__bridge AXUIElementRef)found[0],CFSTR("AXScrollToVisible")) == kAXErrorSuccess;
+    }
+}
 // What is written at a point of the screen, when it is a part of this program.
 int zoop_text_at(unsigned int pid, double x, double y, char *buffer, size_t capacity) {
     @autoreleasepool {

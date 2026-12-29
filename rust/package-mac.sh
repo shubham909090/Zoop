@@ -14,6 +14,7 @@ if [[ "${1:-}" = --distribution ]]; then
   args=(--features distribution)
 fi
 node rust/frontend.mjs
+bash rust/engine.sh mac
 short=$(sed -n 's/^version="\([0-9.]*\).*/\1/p' rust/Cargo.toml)
 python3 rust/notices.py
 cargo build --manifest-path rust/Cargo.toml --release --locked ${args[@]+"${args[@]}"}
