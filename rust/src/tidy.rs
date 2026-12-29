@@ -2094,7 +2094,18 @@ impl Engine {
                 let (pid, wid) = (pid_of(one), number(&id));
                 // With one page in it, nothing came back from the last time.
                 let tabs = blocking(move || native::tab_ids(pid, wid)).await?;
-                let sure = !first || tabs.is_some_and(|t| t.len() == 1);
+                let mut sure = !first || tabs.as_ref().is_some_and(|t| t.len() == 1);
+                // Safari shows no tabs when there is one. Then it has to be the page asked for.
+                if !sure && string(&one["app"]) == "Safari" && tabs.is_some_and(|t| t.is_empty()) {
+                    for _ in 0..15 {
+                        let at = blocking(move || native::page(pid, wid)).await?;
+                        sure = at.is_some_and(|(at, _)| same_page(&at, string(&r["app"])));
+                        if sure {
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(200)).await;
+                    }
+                }
                 self.came_up(r, string(&one["app"]), before, wins, since, sure);
                 self.look_at_tabs(&id, false).await?;
             } else {
