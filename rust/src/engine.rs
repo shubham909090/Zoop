@@ -304,7 +304,7 @@ pub struct Engine {
     #[cfg(windows)]
     pub file: Mutex<Option<Instant>>,
     /// The shortcut that put the cursor in a box of a browser or the Explorer, and what was typed there.
-    pub way: Mutex<Option<Way>>,
+    pub way: Mutex<HashMap<String, Way>>,
     /// What the step that is on now does in the page of a browser window.
     did: Mutex<Option<(String, crate::tidy::Did, String)>>,
     returning: AtomicBool,
@@ -4020,15 +4020,21 @@ impl Engine {
         }
         #[cfg(target_os = "macos")]
         self.menu_away(r).await;
+        // What several steps do to a window is not followed.
+        if matches!(op, "batch" | "flow") {
+            self.way.lock().unwrap().clear();
+        }
         let done = match op {
             "tidy" => self.tidy(r).await,
             "flow" => self.flow(r).await,
             "batch" => self.batch(r).await,
             _ => {
+                #[cfg(windows)]
+                let opens = self.opens_file(r).await;
                 let done = self.in_its_box(r).await;
                 #[cfg(windows)]
-                if done.is_ok() {
-                    self.which_app_now(r).await?;
+                if let (Some(id), Ok(_)) = (opens, &done) {
+                    self.which_app_now(&id).await?;
                 }
                 done
             }
@@ -4066,22 +4072,27 @@ impl Engine {
         );
         Ok(())
     }
-    /// After a step in the Explorer that opens a file. The box takes a moment to come.
+    /// The window of the Explorer in which this step opens a file.
     #[cfg(windows)]
-    async fn which_app_now(&self, r: &V) -> Result<()> {
-        let id = string(&r["windowId"]);
-        let opens = r["double"] == true || matches!(string(&r["key"]), "return" | "enter");
+    async fn opens_file(&self, r: &V) -> Option<String> {
+        if r["double"] != true && !matches!(string(&r["key"]), "return" | "enter") {
+            return None;
+        }
+        let id = self.window_meant(r);
         let slot = {
             let all = self.windows.lock().unwrap();
-            let one = all.iter().find(|(w, _)| w == id && opens);
-            one.map(|(_, w)| w.clone())
+            all.iter().find(|(w, _)| *w == id).map(|(_, w)| w.clone())?
         };
-        let Some(slot) = slot else { return Ok(()) };
-        let owner = slot.lock().await.owner.clone();
-        if !owner.is_some_and(|o| o.1.eq_ignore_ascii_case("explorer.exe")) {
-            return Ok(());
-        }
-        *self.file.lock().unwrap() = Some(Instant::now());
+        let owner = slot.lock().await.owner.clone()?;
+        let explorer = owner.1.eq_ignore_ascii_case("explorer.exe");
+        explorer.then(|| {
+            *self.file.lock().unwrap() = Some(Instant::now());
+            id
+        })
+    }
+    /// After it. The box takes a moment to come.
+    #[cfg(windows)]
+    async fn which_app_now(&self, id: &str) -> Result<()> {
         let before = (system::front_window(), windows::in_front());
         for _ in 0..12 {
             ensure!(!self.which_app().await?, "{}", windows::WHICH_APP);
@@ -4097,27 +4108,56 @@ impl Engine {
     /// One step. When the person had the front since the last one, the box that a shortcut opened for
     /// this step is opened again first.
     async fn in_its_box(&self, r: &V) -> Result<V> {
-        let old = self.way.lock().unwrap().take();
-        let shortcut = string(&r["op"]) == "press";
-        if !shortcut || cfg!(test) {
+        let id = self.window_meant(r);
+        let old = {
+            let mut ways = self.way.lock().unwrap();
+            ways.retain(|_, w| w.at.elapsed() < Duration::from_secs(120));
+            ways.remove(&id)
+        };
+        // Any other key than these has nothing to do with a box.
+        let key = string(&r["key"]);
+        if string(&r["op"]) != "press"
+            || cfg!(test)
+            || old.is_none() && !Way::leads("explorer.exe", key)
+        {
             return self.one(r).await;
         }
-        let id = string(&r["windowId"]);
         let wins = self.read_list().await?;
-        let win = wins.iter().find(|w| w["windowId"] == id);
+        let win = wins.iter().find(|w| w["windowId"] == id.as_str());
         let app = win.map(|w| string(&w["app"])).unwrap_or_default();
-        if let Some(way) = &old
-            && (way.left || win.is_some_and(|w| w["focused"] != true))
-        {
-            for step in way.again(app, r) {
-                self.one(&step).await?;
+        // Nothing more is sent when a step stops halfway, and the next try begins with the box again.
+        let failed = |done: &Result<V>| done.as_ref().map_or(true, |d| d["ok"] == false);
+        let steps = match &old {
+            Some(way) if way.left || win.is_some_and(|w| w["focused"] != true) => way.again(app, r),
+            _ => vec![],
+        };
+        let mut done = Ok(V::Null);
+        for step in steps.iter().chain([r]) {
+            done = self.one(step).await;
+            if failed(&done) {
+                break;
             }
         }
-        let done = self.one(r).await;
-        if done.as_ref().is_ok_and(|d| d["ok"] != false) {
-            *self.way.lock().unwrap() = Way::after(old, app, r);
+        let way = match failed(&done) {
+            true => old.map(|w| Way { left: true, ..w }),
+            false => Way::after(old, app, r),
+        };
+        if let Some(way) = way {
+            self.way.lock().unwrap().insert(id, way);
         }
         done
+    }
+    /// The window that a step is for. A click names only what it saw there.
+    fn window_meant(&self, r: &V) -> String {
+        let of = |v: &V| {
+            let sid = string(v).strip_prefix('@')?.split_once(":e")?.0;
+            self.scopes.lock().unwrap().get(sid).cloned()
+        };
+        let named = string(&r["windowId"]);
+        match named {
+            "" => of(&r["ref"]).unwrap_or_default(),
+            id => id.to_owned(),
+        }
     }
     /// One request, and after it the front goes back to the person at this computer. An action is
     /// often a few requests and a look: they share one turn in front.

@@ -678,26 +678,6 @@ if (win) await job('a page and a link of it next to the window of the person', a
   need(left.length === 1 && /^Of the person(?! and)/.test(left[0]), `left open: ${left.join(', ')}`);
 });
 
-if (win) await job('a browser that goes on where it left off', async () => {
-  // Its last window was closed by Zoop, and the pages in it are not wanted back.
-  const quit = async () => { try { execFileSync('taskkill', ['/im', 'msedge.exe'], { stdio: 'ignore' }); } catch {} await pause(3000); try { execFileSync('taskkill', ['/f', '/im', 'msedge.exe'], { stdio: 'ignore' }); } catch {} await pause(1000); };
-  await quit();
-  execFileSync('reg', ['add', 'HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge', '/v', 'RestoreOnStartup', '/t', 'REG_DWORD', '/d', '1', '/f']);
-  await call('open_website', { url: `${site}/play` });
-  await call('click', { control: 'More' });
-  await pause(1500);
-  await call('clean_up');
-  await until(() => !windows().some((w) => /edge/i.test(w.app)));
-  await pause(2500);
-  await call('open_website', { url: `${site}/todo` });
-  await pause(4000);
-  const open = windows().filter((w) => /edge/i.test(w.app)).map((w) => w.title);
-  console.log(`   [open] ${open.join(' | ')}`);
-  need(open.some((w) => /My tasks/.test(w)), 'the page did not open');
-  need(!open.some((w) => /My tasks and \d+ more|Play|Report/.test(w)), 'pages that were closed are there again');
-  await call('clean_up');
-});
-
 p.kill();
 server.close();
 if (win) try { execFileSync('taskkill', ['/f', '/im', 'msedge.exe'], { stdio: 'ignore' }); } catch {}

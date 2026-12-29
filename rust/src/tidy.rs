@@ -163,6 +163,9 @@ struct Tabs {
     at: Instant,
     /// Those that came up in steps of an agent.
     own: Vec<i64>,
+    /// Several that were there at the first look: a browser that goes on where it left off brought
+    /// back what the user had open. Closed one by one, they would be gone for good.
+    restored: Vec<i64>,
     /// Of these the ones that came later, while the user did nothing: a link opened them.
     links: Vec<i64>,
     /// A step of an agent since that look.
@@ -189,6 +192,7 @@ impl Tabs {
             seen: vec![],
             at: Instant::now(),
             own: vec![],
+            restored: vec![],
             links: vec![],
             step: true,
             blind: false,
@@ -206,6 +210,11 @@ impl Tabs {
     /// Zoop brings it to the front now, from behind: nobody went to it.
     fn fetched(&mut self) {
         (self.front, self.used) = (None, false);
+    }
+    /// The pages that go when the window stays, as the user has more open in it.
+    fn closing(mut self) -> Vec<i64> {
+        self.own.retain(|t| !self.restored.contains(t));
+        self.own
     }
     fn know(&mut self, now: Vec<i64>) {
         self.seen.extend(now);
@@ -235,6 +244,9 @@ impl Tabs {
                 || self.strip && !self.seen.is_empty()
                 || self.seen.iter().any(|t| !self.own.contains(t));
         };
+        if self.browser && self.seen.is_empty() && now.len() > 1 {
+            self.restored.clone_from(&now);
+        }
         let agents = if self.blind {
             alone && !self.lost
         } else {
@@ -1068,9 +1080,7 @@ impl Engine {
         let Some(loan) = self.loan.lock().unwrap().take() else {
             return;
         };
-        if let Some(way) = self.way.lock().unwrap().as_mut()
-            && way.window == loan.with
-        {
+        if let Some(way) = self.way.lock().unwrap().get_mut(&loan.with) {
             way.left = true;
         }
         let by = loan.by;
@@ -1560,7 +1570,7 @@ impl Engine {
                         // The user opened more in it. Only the pages of the agent go, and not the
                         // one that they look at.
                         let tabs = TABS.lock().unwrap().get(id).cloned();
-                        let own = tabs.filter(|t| t.browser).map(|t| t.own);
+                        let own = tabs.filter(|t| t.browser).map(Tabs::closing);
                         for tab in own.into_iter().flatten() {
                             let n = blocking(move || native::tab_by(pid, wid, tab)).await?;
                             let Some(n) = n else { continue };
@@ -1581,24 +1591,6 @@ impl Engine {
                     } else {
                         // A question from last time is still there: closing again adds nothing.
                         let asked = blocking(move || native::window_asks(pid, wid)).await?;
-                        // A browser that goes on where it left off brings the pages of its last
-                        // window back. Those that were closed one by one stay closed.
-                        #[cfg(windows)]
-                        if !asked
-                            && validation::browser(&o.app)
-                            && wins.iter().filter(|w| pid_of(w) == pid).count() == 1
-                        {
-                            let all = blocking(move || native::tab_ids(pid, wid)).await?;
-                            for tab in all.unwrap_or_default() {
-                                let n = blocking(move || native::tab_by(pid, wid, tab)).await?;
-                                let Some(n) = n else { continue };
-                                let done = self.close_tab(pid, id, n, alone_now).await;
-                                native::tab_forget(n);
-                                if !done && blocking(move || native::window_asks(pid, wid)).await? {
-                                    break;
-                                }
-                            }
-                        }
                         !asked
                             && blocking(move || native::window_close(pid, wid)).await?
                             && (self.gone(&mut wins, pid, id).await?
@@ -2150,6 +2142,22 @@ fn a_store_app_is_the_same_one_before_and_after_it_started() {
     assert!(!same_program(&w("notepad.exe", 7), 3, "CalculatorApp.exe"));
 }
 
+#[test]
+fn restored_pages_of_the_user_are_not_closed_one_by_one() {
+    let mut t = Tabs::new(1, "chrome.exe");
+    // Chrome was opened by the agent, and came up with what the user had open the last time.
+    t.look(Some(vec![1, 2, 3]), true, true);
+    // A link in it opened one more, and then the user opened one.
+    t.look(Some(vec![1, 2, 3, 4]), false, true);
+    t.late = None;
+    assert!(t.look(Some(vec![1, 2, 3, 4, 5]), false, false));
+    assert_eq!(t.closing(), [4]);
+    // Its own page alone, and a link of it.
+    let mut t = Tabs::new(1, "chrome.exe");
+    t.look(Some(vec![1]), true, true);
+    t.look(Some(vec![1, 2]), false, true);
+    assert_eq!(t.closing(), [1, 2]);
+}
 #[test]
 fn tabs_of_the_user_and_of_the_agent() {
     let mut t = Tabs::new(1, "Notepad.exe");
