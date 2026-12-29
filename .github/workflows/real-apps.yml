@@ -21,7 +21,7 @@ on:
       mac:
         description: Which Mac, when GitHub has none of one kind free
         type: choice
-        options: [macos-15, macos-14, macos-26]
+        options: [macos-15, macos-26]
         default: macos-15
       cost:
         description: Also measure what Zoop costs at rest (12 minutes more)
@@ -163,6 +163,10 @@ jobs:
           # Zoop only trusts settings that nobody else on the computer can read or change.
           printf '{"sounds":true,"remember":true,"localTrust":true}' > "$p/preferences.json"
           chmod 600 "$p/preferences.json"
+          # Chrome greets nobody here: its first pages are not what is tested.
+          c="$HOME/Library/Application Support/Google/Chrome"
+          mkdir -p "$c" && touch "$c/First Run"
+          defaults write com.google.Chrome DefaultBrowserSettingEnabled -bool false
           open -g -a /Applications/Zoop.app --args --background
           sleep 6
           /Applications/Zoop.app/Contents/MacOS/zoop-cli local start
