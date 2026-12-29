@@ -216,19 +216,23 @@ pub fn add_texts(seen: &mut V, tree: &V, area: [f64; 4]) {
         };
         let [x, y, wide, high] = place(text);
         let (mid_x, mid_y) = (x + wide / 2., y + high / 2.);
-        // A browser puts what is outside at the edge, with no size.
+        // A browser puts what is outside at the edge. Chrome does it inside of that, one point high,
+        // and at the edge of the list on the page that it is in.
+        let thin = wide < 3. || high < 3.;
         let way = match () {
             _ if mid_y <= area[1] => "up",
             _ if mid_y >= area[1] + area[3] => "down",
             _ if mid_x <= area[0] => "left",
             _ if mid_x >= area[0] + area[2] => "right",
+            _ if thin && mid_y < area[1] + area[3] / 2. => "up",
+            _ if thin => "down",
             _ => "",
         };
         if !way.is_empty() {
             away.push(json!([own, way]));
             continue;
         }
-        if wide < 3. || high < 3. || own.chars().count() > 80 {
+        if own.chars().count() > 80 {
             continue;
         }
         let read = |i: &V| {
@@ -624,6 +628,15 @@ fn what_the_picture_misses_the_window_knows() {
         (Some(("Sunday", "down", true)), None)
     );
     assert_eq!(away(&seen, "z"), Some(("Z", "down", true)));
+    // Chrome has them inside of the edge, one point high, on a screen that is not Retina.
+    let thin = |t: &str, y: i64| json!({"role":"statictext","value":t,"bounds":{"x":130,"y":y,"width":60,"height":1}});
+    let tree =
+        json!({"role":"window","children":[thin("Zoe", 649), thin("Ben", 50), thin("Chat", 420)]});
+    let mut seen = json!({"x":100,"y":50,"items":[]});
+    add_texts(&mut seen, &tree, [100., 50., 800., 600.]);
+    for (name, way) in [("Zoe", "down"), ("Ben", "up"), ("Chat", "down")] {
+        assert_eq!(away(&seen, name), Some((name, way, true)));
+    }
 }
 #[test]
 fn cells_that_are_read_as_one_line_are_told_apart() {
