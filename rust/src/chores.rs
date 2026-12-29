@@ -315,13 +315,25 @@ impl Simple {
             );
         }
         // This is how a small model loses a file of the user in which only a line had to go.
-        if plan.what != What::Delete {
+        if plan.what == What::Delete {
+            // The one that is really there: "guests" is guests.txt, and a folder can be "Old.zip".
+            #[cfg(not(target_os = "macos"))]
+            let (file, folder) = {
+                let file = here::there(&plan.from)?;
+                let folder = std::path::Path::new(&file).is_dir();
+                (file, folder)
+            };
+            #[cfg(target_os = "macos")]
+            let (file, folder) = (plan.from.clone(), false);
+            if let Some(asked) = self.doomed.iter().position(|p| *p == file) {
+                self.doomed.remove(asked);
+            } else if folder || validation::written(&file) {
+                let text = whole_file(&file);
+                self.doomed.push(file);
+                bail!(text);
+            }
+        } else {
             self.doomed.clear();
-        } else if let Some(asked) = self.doomed.iter().position(|p| *p == plan.from) {
-            self.doomed.remove(asked);
-        } else if validation::written(&plan.from) {
-            self.doomed.push(plan.from.clone());
-            bail!(whole_file(&plan.from));
         }
         let now = self.do_chore(&plan).await?;
         self.typed = true;
@@ -773,7 +785,7 @@ mod here {
         all
     }
     /// Small models leave the ending away, as the file manager does.
-    fn there(path: &str) -> Result<String> {
+    pub fn there(path: &str) -> Result<String> {
         if Path::new(path).exists() {
             return Ok(path.to_owned());
         }

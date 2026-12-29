@@ -4519,6 +4519,10 @@ impl Simple {
             let is =
                 |c: &&Control| c.name == label && (kind.is_empty() || kind_of(&c.role) == kind);
             all = here().filter(is).collect();
+            // It was one of these, and is gone: the control with that number is another one.
+            if all.is_empty() && here().any(|c| number_name(&c.name)) {
+                return vec![];
+            }
         }
         if all.is_empty() {
             all = pick(&said);
@@ -6816,10 +6820,15 @@ impl Simple {
             }
             // A line of the text can start with "| " itself.
             if !hits.is_empty() && words != shown && words == said {
-                let other = format!("\n{shown}");
-                let mut texts = self.texts.iter();
+                let flat = |text: &str| -> String {
+                    let lines = text.lines().map(|l| format!("\n{}", l.trim()));
+                    lines.collect()
+                };
+                let other = flat(shown);
                 ensure!(
-                    texts.all(|(_, all)| !format!("\n{all}").contains(&other)),
+                    self.texts
+                        .iter()
+                        .all(|(_, all)| !flat(all).contains(&other)),
                     "Nothing was changed: \"{}\" is there with and without a \"| \" of its own. Give old without the \"| \" that is shown in front of each line.",
                     short(shown, 80)
                 );
@@ -6888,8 +6897,12 @@ impl Simple {
         // A line that goes leaves no empty one behind.
         let had = self.texts.iter().find(|(r, _)| *r == at);
         let line = had.is_some_and(|(_, all)| {
-            let all: Vec<&str> = all.lines().map(str::trim).chain([""]).collect();
-            all.join("\n").contains(&format!("\n{old}\n"))
+            all.match_indices(old).any(|(at, _)| {
+                let before = all[..at].trim_end_matches([' ', '\t']);
+                let after = all[at + old.len()..].trim_start_matches([' ', '\t']);
+                before.ends_with(['\n', '\r'])
+                    && (after.is_empty() || after.starts_with(['\n', '\r']))
+            })
         });
         self.act(c, press).await?;
         if new.is_empty() && line {
@@ -8842,7 +8855,12 @@ mod tests {
         let (mut s, _, _, _) = scene(json!([{"role":"textfield","name":"Name","ref":"@a:1"}]));
         let dir = tempfile::tempdir().unwrap();
         let at = |name: &str| dir.path().join(name).to_string_lossy().into_owned();
-        let ask = |name: &str| json!({"action":"delete","path":at(name)});
+        let ask = |name: &str| {
+            for file in ["guests.txt", "order.docx", "photo.png"] {
+                std::fs::write(at(file), "").unwrap();
+            }
+            json!({"action":"delete","path":at(name)})
+        };
         let held = |text: &str| text.contains("deletes all of") && text.contains("change_text");
         // Also when its ending is left away, as in the file manager.
         let (text, _, failed) = s.call("files", &ask("guests")).await;
@@ -8861,9 +8879,11 @@ mod tests {
     #[tokio::test]
     async fn lines_are_found_as_they_are_shown() {
         let long = "word ".repeat(120);
-        let all = format!("Hello\n\nGoodbye\nSum\n| Total\nSum\nTotal\n| Tea | 5 |\n{long}end");
+        let all = format!(
+            "Hello\n\nGoodbye\nSum\n| Total\nSum\nTotal\n| Tea | 5 |\nA |  Milk\n Milk\n125\nPaid\n25\n Paid\n{long}end"
+        );
         let (mut s, _, _, log) = scene(json!([
-            {"role":"textarea","name":"","ref":"@a:1","value":all}]));
+            {"role":"textarea","name":"","ref":"@a:1","value":all,"states":["focused"]}]));
         let (text, _, _) = s.call("read_window", &json!({"window":"w-1"})).await;
         assert!(text.contains("| Hello\n|\n| Goodbye"), "{text}");
         let shown = text.split_once("| word").unwrap().1;
@@ -8883,20 +8903,30 @@ mod tests {
             let press = sent.iter().rfind(|r| r["op"] == "press").unwrap();
             assert_eq!(press["part"], part, "{old}");
         }
-        // The lines with a bar of its own, or the two others as they are shown?
-        let n = log.lock().unwrap().len();
-        let ask = json!({"old":"Sum\n| Total","new":"Updated"});
-        let (text, _, failed) = s.call("change_text", &ask).await;
-        assert!(failed && text.contains("with and without"), "{text}");
-        let sent = log.lock().unwrap()[n..].to_vec();
-        assert!(sent.iter().all(|r| r["op"] != "press"), "{sent:?}");
+        // The lines with a bar of its own, or the others as they are shown?
+        for old in ["Sum\n| Total", "|  Milk"] {
+            let n = log.lock().unwrap().len();
+            let ask = json!({"old":old,"new":"Updated"});
+            let (text, _, failed) = s.call("change_text", &ask).await;
+            assert!(failed && text.contains("with and without"), "{text}");
+            let sent = log.lock().unwrap()[n..].to_vec();
+            assert!(sent.iter().all(|r| r["op"] != "press"), "{sent:?}");
+        }
+        // Only a whole line takes its line break with it: here a 1 stays in front.
+        for (old, breaks) in [("25\nPaid", 0), ("Hello", 0), ("Sum\nTotal", 1)] {
+            let n = log.lock().unwrap().len();
+            let ask = json!({"old":old,"new":""});
+            assert!(!s.call("change_text", &ask).await.2, "{old}");
+            let sent = log.lock().unwrap()[n..].to_vec();
+            let back = |r: &&V| r["key"] == "backspace" && r["part"].is_null();
+            assert_eq!(sent.iter().filter(back).count(), breaks, "{old}");
+        }
     }
     #[tokio::test]
     async fn a_label_like_our_numbers_is_meant_in_quotes() {
         let (mut s, _, _, log) = scene(json!([
             {"role":"link","name":"#2","ref":"@a:1"},
-            {"role":"link","name":"#1","ref":"@a:2"},
-            {"role":"button","name":"","ref":"@a:3"}]));
+            {"role":"link","name":"#1","ref":"@a:2"}]));
         s.call("read_window", &json!({"window":"w-1"})).await;
         for (said, want) in [("link '#1'", "@a:2"), ("link \"#2\"", "@a:1")] {
             let (text, _, failed) = s.call("click", &json!({"control":said})).await;
@@ -8904,6 +8934,15 @@ mod tests {
             let sent = log.lock().unwrap();
             let click = sent.iter().rfind(|r| r["op"] == "click").unwrap();
             assert_eq!(click["ref"], want, "{said}");
+        }
+        // Our number of the first one is no label that is here.
+        for quote in ["'", ""] {
+            let (text, _, _) = s.call("read_window", &json!({"window":"w-1"})).await;
+            let ours = text.split_once("\"#2\" ").unwrap().1;
+            let ours = ours.split_whitespace().next().unwrap();
+            let ask = json!({"control":format!("link {quote}{ours}{quote}")});
+            let (text, _, failed) = s.call("click", &ask).await;
+            assert_eq!(failed, !quote.is_empty(), "{ask}: {text}");
         }
     }
     #[tokio::test]
