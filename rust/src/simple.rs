@@ -4857,6 +4857,10 @@ impl Simple {
                     self.act(words, ask).await?;
                     types = true;
                 }
+                // It is replaced now.
+                if yes && self.taken.as_ref().is_some_and(|(w, _)| *w == c.window) {
+                    (self.goal, self.over) = (None, None);
+                }
                 // What is behind words in a picture only the app knows.
                 self.cursor = (!right && types).then(|| c.window.clone());
                 let wait = if double || c.role == "link" {
@@ -5045,6 +5049,20 @@ impl Simple {
                     NO_FOLDER.trim_end()
                 );
                 self.boxed = None;
+                // A letter can be the yes to "replace the file?". These never are.
+                let no = [
+                    "escape",
+                    "return",
+                    "tab",
+                    "shift+tab",
+                    "left",
+                    "right",
+                    "up",
+                    "down",
+                ];
+                if self.taken.is_some() && !no.contains(&key.as_str()) {
+                    (self.goal, self.over) = (None, None);
+                }
                 let had = self.text_in_use(&id);
                 let names = match MAC {
                     true => key == "return" && app == "finder",
@@ -5292,7 +5310,14 @@ impl Simple {
                 unsure.join(", ")
             );
         }
+        // It said no to replacing a file, and then forgets that the file still waits for its change.
+        let left = self.over.take().map(|path| format!(
+            " Nothing was saved in \"{path}\", it is as it was before. If the task is to add to it or to change it, that is not done yet: open_app with name=\"{path}\" and make the change there."
+        ));
         let Some(ask) = v["asks"].get(0) else {
+            if let Some(left) = left {
+                return Ok(out + &left);
+            }
             // Small models tidy up in the middle of a task, say what they will do next, and stop.
             let next = match std::mem::take(&mut self.typed) {
                 true => {
@@ -5310,9 +5335,10 @@ impl Simple {
         self.on(&id);
         let now = self.read(&id, "", 1).await?;
         Ok(format!(
-            "{out} {} ({}) did not close yet: it asks something first. Answer it: save it if that was the task, do not save what was only a draft of yours, and choose Cancel for anything that is the user's. Then call clean_up again.\n{now}",
+            "{out} {} ({}) did not close yet: it asks something first. Answer it: save it if that was the task, and do not save it if it is only a draft that you typed. Cancel is only for a text of the user. Then call clean_up again.{}\n{now}",
             string(&ask["app"]),
-            string(&ask["title"])
+            string(&ask["title"]),
+            left.unwrap_or_default()
         )
         .trim_start()
         .to_owned())
@@ -6524,8 +6550,18 @@ impl Simple {
                     .filter(|w| w.chars().count() > 2)
                     .any(|w| known.contains(&w));
                 let words = match few && !alike && had.trim().contains('\n') {
-                    true => format!("old=\"the words that go\" new=\"{new}\""),
-                    false => format!("old=\"{line}\" new=\"the new words\""),
+                    true => format!(
+                        "Only if the user named words that have to go: change_text old=\"those words\" new=\"{new}\"."
+                    ),
+                    false => format!(
+                        "To change some words: change_text old=\"{line}\" new=\"the new words\"."
+                    ),
+                };
+                // A small model that is told of three ways takes the last one. So the call for the
+                // likely one is written out.
+                let add = match few {
+                    true => format!("new=\"{new}\" and no old"),
+                    false => "only new".to_owned(),
                 };
                 // Said the first time, small models do that, and the text of the user is gone.
                 let none = match again {
@@ -6545,7 +6581,7 @@ impl Simple {
                     short(last, 60)
                 );
                 bail!(
-                    "Not typed: it would delete {gone}, and that was there before you. The text is still as it was.{fresh}\nTo add it as a new line at the end: change_text with only new.\nTo change some words: change_text {words}.{none}"
+                    "Not typed: it would delete {gone}, and that was there before you. The text is still as it was.{fresh}\n{words}\nTo add it as a new line at the end: change_text with {add}.{none}"
                 );
             }
         }
@@ -9411,6 +9447,14 @@ mod tests {
         let (text, ..) = s.call("read_window", &json!({})).await;
         let told = text.contains("is there already") && text.contains(&call);
         assert!(told && !text.contains("To save:"), "{text}");
+        // Who tidies up now has not done the task, and is told so once.
+        let (text, ..) = s.call("clean_up", &json!({})).await;
+        assert!(
+            text.contains("as it was before") && text.contains(&call),
+            "{text}"
+        );
+        let (text, ..) = s.call("clean_up", &json!({})).await;
+        assert!(!text.contains("as it was before"), "{text}");
         // Another name is another file.
         *view.lock().unwrap() = asks("list.txt").as_array().unwrap().clone();
         let (text, ..) = s.call("read_window", &json!({})).await;
