@@ -1033,8 +1033,11 @@ async fn step(app: &App, ch: &str, a: &V) -> Result<V> {
     // Status, the browser lanes and approved shell work need no desktop control.
     if remote.is_none() && !matches!(op, "web" | "status" | "terminal" | "shell" | "files") {
         let local = state.lock().unwrap().s.role == Role::Local;
+        // The texts of a window have their places without any picture.
+        let texts = r["texts"] == true && (!r["to"].is_object() || r["to"]["texts"] == true);
+        let picture = op == "visual" || matches!(op, "look" | "point") && !texts;
         // Reading a picture is a help. It never makes the computer ask for anything.
-        let missing = missing_permissions(matches!(op, "visual" | "look" | "point"), op != "look");
+        let missing = missing_permissions(picture, op != "look");
         if !missing.is_empty() {
             let mut c = state.lock().unwrap();
             if let Some(id) = activity {

@@ -2006,6 +2006,15 @@ impl Engine {
                 }
                 return self.page_shown(address, &w).await;
             }
+            // Safari opens no second tab for the page that it shows already.
+            if !starts
+                && !own
+                && !system::chromium(&target)
+                && started.elapsed() > Duration::from_millis(1000)
+                && let Some(w) = self.page_there(r, &wins).await?
+            {
+                return self.page_shown(address, &w).await;
+            }
             wins.retain(|w| {
                 before
                     .iter()

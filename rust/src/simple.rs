@@ -4914,7 +4914,8 @@ impl Simple {
                     (self.goal, self.over) = (None, None);
                 }
                 // What is behind words in a picture only the app knows.
-                self.cursor = (!right && types).then(|| c.window.clone());
+                let names = MAC && pick && self.app == "Finder" && c.label == "Rename";
+                self.cursor = (!right && (types || names)).then(|| c.window.clone());
                 let wait = if double || c.role == "link" {
                     1200
                 } else {
@@ -4931,6 +4932,9 @@ impl Simple {
                 }
                 if self.is_file(&c) && !double && !right {
                     done += ITEM;
+                }
+                if names {
+                    done += NAMING;
                 }
                 let shown = self.after(&done, wait).await?;
                 // Something changed. It can be what the page does after a no.
@@ -5548,6 +5552,27 @@ impl Simple {
         let app = v["app"].as_str().unwrap_or(&app).to_owned();
         let behind = if v["behind"] == true { BEHIND } else { "" };
         let shown = self.opened(&format!("{app}{behind}"), &app, &v).await?;
+        // An app can open the documents of the last time again. Those are the user's.
+        let back = !self.texts.is_empty()
+            && writes(&self.app)
+            && one_more(&self.app)
+            && !unsaved(&self.app, &self.title)
+            && self.title != self.app;
+        if back {
+            let title = self.title.clone();
+            let ask = json!({"op":"launch","app":app,"own":true});
+            let v = self.engine(ask).await?;
+            if v["windows"].get(0).is_none() {
+                return Ok(self.of_file(shown));
+            }
+            self.leave();
+            let said = format!(
+                "a new window of your own in {app}. \"{}\" of the user came back there too: leave it as it is",
+                short(&title, 60)
+            );
+            let shown = self.opened(&said, &app, &v).await?;
+            return Ok(self.of_none(shown));
+        }
         Ok(self.of_none(shown))
     }
     /// To change a file, small models open its app, and then write into an empty document.
@@ -5728,7 +5753,9 @@ impl Simple {
         let start = tokio::time::Instant::now();
         let mut shown = self.after(&format!("Opened {path}."), 350).await?;
         // The box for the path goes away, and then the folder is there with the file selected.
-        while start.elapsed() < Duration::from_millis(4000)
+        // On a slow Mac that takes a while. With the box still there, there is no such place.
+        while start.elapsed()
+            < Duration::from_millis(if self.asks_path(path) { 4000 } else { 9000 })
             && (self.asks_path(path) || !self.arrived(path, &was))
         {
             tokio::time::sleep(Duration::from_millis(200)).await;

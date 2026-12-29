@@ -7,13 +7,26 @@
 
 // Notify Rust synchronously on lock, fast user switch, sleep or display changes.
 // Only report the kind of physical event. Never collect keystrokes.
+static NSString *zoop_screens(void) {
+    NSMutableString *all = [NSMutableString string];
+    for (NSScreen *s in NSScreen.screens) [all appendFormat:@"%@ %f\n", NSStringFromRect(s.frame), s.backingScaleFactor];
+    return all;
+}
 void zoop_observe(void (*event)(int)) {
     void (^stop)(NSNotification *) = ^(NSNotification *note) { (void)note; event(0); };
     [NSDistributedNotificationCenter.defaultCenter addObserverForName:@"com.apple.screenIsLocked" object:nil queue:nil usingBlock:stop];
     for (NSString *name in @[NSWorkspaceWillSleepNotification,NSWorkspaceSessionDidResignActiveNotification,NSWorkspaceScreensDidSleepNotification]) {
         [NSWorkspace.sharedWorkspace.notificationCenter addObserverForName:name object:nil queue:nil usingBlock:stop];
     }
-    [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationDidChangeScreenParametersNotification object:nil queue:nil usingBlock:^(NSNotification *n) {(void)n;event(2);}];
+    // This also comes when only the Dock got another size, as with every app that opens next to many.
+    __block NSString *was = zoop_screens();
+    [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationDidChangeScreenParametersNotification object:nil queue:nil usingBlock:^(NSNotification *n) {
+        (void)n;
+        NSString *now = zoop_screens();
+        if ([now isEqual:was]) return;
+        was = now;
+        event(2);
+    }];
 }
 void zoop_request_access(void) {
     static dispatch_once_t prompt;

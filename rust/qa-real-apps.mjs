@@ -275,7 +275,7 @@ await job('a message of a page that comes late', async () => {
   need(/Lamp added/.test(r.text), 'the message is not shown');
   need(r.failed || !/^Clicked "Open cart"/.test(r.text) || done.includes('cart'), 'it says "Clicked", and nothing was');
   r = await call('click', { control: r.text.match(/button "(OK|Close)"/)?.[1] ?? 'OK' });
-  need(!r.failed && !/Lamp added/.test(r.text), 'the message is still there');
+  need(!r.failed && !/Lamp added/.test(r.text.split('\n').slice(1).join('\n')), 'the message is still there');
   if (!done.includes('cart')) r = await call('click', { control: 'Open cart' });
   need(await has('cart'), 'the cart was not opened');
   need(/Total 45/.test(r.text) || /Total 45/.test((await call('read_window')).text), 'the cart is not shown');

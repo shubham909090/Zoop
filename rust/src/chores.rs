@@ -748,7 +748,10 @@ impl Simple {
                 continue;
             };
             let question = string(&w["windowId"]).to_owned();
-            self.read(&question, "", 1).await?;
+            // It is only just coming up, or it is the last one that is going away.
+            if self.read(&question, "", 1).await.is_err() {
+                continue;
+            }
             let yes = |c: &&Control| {
                 c.role == "button" && (c.label.starts_with("Use .") || c.label == "Add")
             };

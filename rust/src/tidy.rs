@@ -2004,6 +2004,20 @@ impl Engine {
         }
         Ok(Some((w, false)))
     }
+    /// The window of this agent that shows this page now.
+    pub async fn page_there(&self, r: &V, wins: &[V]) -> Result<Option<V>> {
+        for w in wins
+            .iter()
+            .filter(|w| owns(string(&r["for"]), string(&w["windowId"])))
+        {
+            let (pid, wid) = (pid_of(w), number(string(&w["windowId"])));
+            let at = blocking(move || native::page(pid, wid)).await?;
+            if at.is_some_and(|(at, _)| same_page(&at, string(&r["app"]))) {
+                return Ok(Some(w.clone()));
+            }
+        }
+        Ok(None)
+    }
     /// The browser window that shows the page just opened, and how it can be closed again.
     pub async fn page_opened(
         &self,
