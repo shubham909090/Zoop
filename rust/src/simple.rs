@@ -3425,7 +3425,9 @@ impl Simple {
             if detail && value.is_empty() {
                 continue;
             }
-            if name.is_empty() && value.is_empty() && !(field && reference.is_some()) {
+            // Windows gives a box to tick no value, only a state.
+            let used = reference.is_some() && (field || ticks(role));
+            if name.is_empty() && value.is_empty() && !used {
                 // A sheet has hundreds of empty cells. They work by name, without a line each.
                 let empty = c["inside"].as_u64().unwrap_or(0) == 0;
                 if let Some(reference) = reference.filter(|_| !cell.is_empty() && empty) {
@@ -9012,6 +9014,38 @@ mod tests {
             let ask = json!({"old":old,"new":new});
             assert!(!s.call("change_text", &ask).await.2, "{old}");
         }
+    }
+    #[tokio::test]
+    async fn a_box_to_tick_in_a_list_item_is_shown() {
+        let row = |t: &str, r: [&str; 3], states: V| {
+            [
+                json!({"role":"option","name":format!("{t}x"),"ref":r[0],"depth":2,"inside":3}),
+                json!({"role":"checkbox","ref":r[1],"row":t,"depth":3,"states":states}),
+                json!({"role":"statictext","name":t,"value":t,"depth":3}),
+                json!({"role":"button","name":"x","ref":r[2],"row":t,"depth":3}),
+            ]
+        };
+        let mut all = row("Buy milk", ["@a:1", "@a:2", "@a:3"], json!([])).to_vec();
+        all.extend(row(
+            "Call Ana",
+            ["@a:4", "@a:5", "@a:6"],
+            json!(["checked"]),
+        ));
+        let (mut s, _, _, log) = scene(V::Array(all));
+        let (text, ..) = s.call("read_window", &json!({"window":"w-1"})).await;
+        let line = |t: &str| {
+            let mut all = text.lines();
+            let line = all.find(|l| l.starts_with("checkbox") && l.contains(t));
+            line.unwrap_or_default().to_owned()
+        };
+        assert!(line("Buy milk").ends_with(" off"), "{text}");
+        assert!(line("Call Ana").ends_with(" on"), "{text}");
+        let ask = json!({"control":line("Buy milk").trim_end_matches(" off")});
+        let (text, _, failed) = s.call("click", &ask).await;
+        assert!(!failed, "{text}");
+        let sent = log.lock().unwrap();
+        let click = sent.iter().rfind(|r| r["op"] == "click").unwrap();
+        assert_eq!(click["ref"], "@a:2");
     }
     #[tokio::test]
     async fn a_label_like_our_numbers_is_meant_in_quotes() {

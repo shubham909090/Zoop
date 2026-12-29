@@ -98,6 +98,11 @@ const pages = {
   '/late': `<title>Late shop</title><h1>Late shop</h1><button onclick="setTimeout(()=>alert('Lamp added'),4000)">Add lamp</button> <button onclick="did('cart');document.querySelector('p').textContent='Total 45'">Open cart</button><p>Closed</p>`,
   '/ask': `<title>Cart</title><h1>Cart</h1><button onclick="say(confirm('Empty the cart?')?'Emptied':'Kept')">Empty</button> <button onclick="say('List '+prompt('Name of the list?'))">Name it</button><p>Three things</p><script>const say=(t)=>{document.querySelector('p').textContent=t;did(t)}</script>`,
   '/twins': `<title>Shelf</title><h1>Shelf</h1><p><label>Pieces <input type=number value=1 min=1></label><p>${[1, 2, 3].map((n) => `<button onclick="did('put ${n} x'+document.querySelector('input').value)">Put</button>`).join(' ')}`,
+  // Words of a list and of tables that a click does something to: exactly one click each.
+  '/once': `<title>Only once</title><h1>Only once</h1><script>let sent=0;addEventListener('dblclick',()=>did('twice'))</script>
+<ul><li><input type=checkbox onchange="did('ticked '+this.checked)"><label onclick="did('words of milk')">Buy milk</label> <button onclick="did('deleted')">x</button></li><li onclick="did('chose Ana')">Call Ana</li><li><a href="#r" onclick="did('link report')">Read report</a></li></ul>
+<table><tr onclick="did('row Lima')"><td>Peru</td><td>Lima</td></tr><tr><td onclick="did('cell Graz')">Graz</td><td><button onclick="did('deleted')">Remove</button></td></tr></table>
+<div role=grid><div role=row><div role=gridcell tabindex=-1 onclick="did('day 14')">14 March</div></div></div><div style="height:2600px"></div><ul><li onclick="did('chose Zoe')">Call Zoe</li></ul>`,
   '/theirs': `<title>Of the person</title><h1>Of the person</h1>`,
   '/slow': `<title>Report</title><h1>Report</h1><button onclick="setTimeout(()=>{document.querySelector('p').textContent='Report ready: 42 pages'},2500)">Make report</button><p>Nothing yet</p>`,
 };
@@ -135,6 +140,20 @@ await job('fill in a web form', async () => {
   for (const part of ['name=Ana Lopes', 'email=ana@lopes.example', 'country=India', 'news=on', 'notes=Calls "after" 5 & before 7: ünïcode ok']) need(sent.includes(part), `missing ${part} in ${sent}`);
   need(/Saved, thank you/.test(r.text) || /Saved, thank you/.test((await call('read_window')).text), 'the answer of the page is not shown');
   need(!done.includes('cancel'), 'Cancel was pressed');
+});
+
+await job('one click is one click', async () => {
+  let r = await call('open_website', { url: `${site}/once` });
+  if (!/Call Ana/.test(r.text)) { await call('wait_for', { text: 'Call Ana' }); r = await call('read_window'); }
+  need(/checkbox[^\n]*Buy milk/.test(r.text), 'the box to tick is not shown');
+  for (const [name, does] of [['Call Ana', 'chose Ana'], ['Read report', 'link report'], ['Lima', 'row Lima'], ['Graz', 'cell Graz'], ['14 March', 'day 14'], ['Call Zoe', 'chose Zoe']]) {
+    const before = done.length;
+    r = await call('click', { control: name });
+    need(!r.failed, `${name} was not clicked`);
+    await has(does);
+    await pause(700);
+    need(done.slice(before).join() === does, `a click on ${name} did: ${done.slice(before).join() || 'nothing'}`);
+  }
 });
 
 await job('the right one of three equal buttons', async () => {

@@ -160,6 +160,77 @@ pub fn chosen_together(tree: &V) -> std::collections::HashSet<String> {
     own.map(|(_, r)| (*r).to_owned()).collect()
 }
 
+fn all_in<'a>(n: &'a V, out: &mut Vec<&'a V>) {
+    for c in n["children"].as_array().into_iter().flatten() {
+        out.push(c);
+        all_in(c, out);
+    }
+}
+/// Those in an item of a list that do something of their own.
+fn is_own(n: &V) -> bool {
+    let role = string(&n["role"]);
+    n["ref_id"].is_string() && !matches!(role, "option" | "cell" | "row" | "group" | "statictext")
+}
+fn says(n: &V) -> String {
+    let words = |k: &str| string(&n[k]).split_whitespace().collect::<Vec<_>>();
+    let own = ["name", "value"].map(|k| words(k).join(" "));
+    own.into_iter().find(|s| !s.is_empty()).unwrap_or_default()
+}
+/// An item of a list, a row and a cell, by ref. Windows knows no press for these: it moves the
+/// real mouse to the middle of them and clicks twice, also when another window is over it. With
+/// the link or button in it that says the same, when there is one.
+pub fn pressed_twice(tree: &V) -> HashMap<String, Option<String>> {
+    let mut all = vec![];
+    all_in(tree, &mut all);
+    let mut out = HashMap::new();
+    for n in all {
+        let does = |what: &str| {
+            let all = n["available_actions"].as_array();
+            all.is_some_and(|a| a.iter().any(|a| a == what))
+        };
+        let twice = match string(&n["role"]) {
+            "option" => !does("Select"),
+            "cell" | "row" => true,
+            _ => false,
+        };
+        let Some(r) = n["ref_id"].as_str().filter(|_| twice && does("Click")) else {
+            continue;
+        };
+        let (mut inside, name) = (vec![], says(n));
+        all_in(n, &mut inside);
+        let mut own = inside.iter().filter(|c| is_own(c));
+        let same = match (own.next(), own.next()) {
+            (Some(one), None) if !name.is_empty() && says(one) == name => {
+                one["ref_id"].as_str().map(str::to_owned)
+            }
+            _ => None,
+        };
+        out.insert(r.to_owned(), same);
+    }
+    out
+}
+/// Where to click on such an item: the first words in it that are not on a button or link of
+/// their own, and the middle of them on the screen. Without a place: it is out of view.
+pub fn words_in(item: &V) -> Option<(String, Option<(i64, i64)>)> {
+    fn first(n: &V) -> Option<&V> {
+        let all = n["children"].as_array().into_iter().flatten();
+        all.filter(|c| !is_own(c)).find_map(|c| {
+            let words = c["role"] == "statictext" && !says(c).is_empty();
+            if words { Some(c) } else { first(c) }
+        })
+    }
+    let bare = item["children"].as_array().is_none_or(Vec::is_empty);
+    let words = first(item).or((bare && !says(item).is_empty()).then_some(item))?;
+    let at = ["x", "y", "width", "height"].map(|k| words["bounds"][k].as_f64().unwrap_or(0.));
+    let [x, y, wide, high] = at;
+    // What is outside gets a place at the edge, with no size.
+    let place = (
+        (x + wide / 2.).round() as i64,
+        (y + high / 2.).round() as i64,
+    );
+    Some((says(words), (wide >= 3. && high >= 3.).then_some(place)))
+}
+
 /// How to find a control in a panel again, without its place on the screen.
 #[derive(Clone, Default)]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -651,6 +722,72 @@ mod tests {
     }
     fn t(s: &str) -> V {
         n("statictext", s)
+    }
+    #[test]
+    fn an_item_that_windows_clicks_twice_is_clicked_on_its_words() {
+        let can = |role: &str, name: &str, id: &str, acts: &[&str], inside: Vec<V>| {
+            json!({"role":role,"name":name,"ref_id":id,"available_actions":acts,"children":inside,
+                "bounds":{"x":0,"y":0,"width":900,"height":20}})
+        };
+        let at = |words: &str, x: i64, wide: i64| json!({"role":"statictext","name":words,"bounds":{"x":x,"y":40,"width":wide,"height":16}});
+        let press = ["ScrollTo", "Click"];
+        let button = || can("button", "x", "@b", &press, vec![at("x", 800, 10)]);
+        let tick = || can("checkbox", "", "@c", &["Toggle", "Click"], vec![]);
+        let milk = || {
+            vec![
+                tick(),
+                json!({"role":"group","children":[at("Buy milk", 30, 60)]}),
+                button(),
+            ]
+        };
+        let link = || {
+            vec![can(
+                "link",
+                "Report",
+                "@l",
+                &press,
+                vec![at("Report", 10, 50)],
+            )]
+        };
+        let tree = json!({"role":"window","children":[
+            can("option", "Buy milkx", "@1", &press, milk()),
+            can("option", "Report", "@2", &press, link()),
+            can("option", "Red", "@3", &["Select", "Click"], vec![]),
+            can("row", "Grid cell", "@4", &press, vec![can("cell", "Grid cell", "@5", &["Select", "Click"], vec![])]),
+            can("cell", "Not to press", "@6", &["ScrollTo"], vec![]),
+            can("cell", "Report 3", "@7", &press, link()),
+            can("treeitem", "Leaf", "@8", &press, vec![]),
+        ]});
+        let mut all: Vec<_> = pressed_twice(&tree).into_iter().collect();
+        all.sort();
+        let link_in = |r: &str| (r.to_owned(), Some("@l".to_owned()));
+        let none = |r: &str| (r.to_owned(), None);
+        assert_eq!(
+            all,
+            [
+                none("@1"),
+                link_in("@2"),
+                none("@4"),
+                none("@5"),
+                none("@7")
+            ]
+        );
+        // Not on the box to tick, and not on the button that deletes it.
+        let item = &tree["children"][0];
+        assert_eq!(
+            words_in(item),
+            Some(("Buy milk".to_owned(), Some((60, 48))))
+        );
+        // A cell of a program says its words itself.
+        let cell = can("cell", "Total", "@9", &press, vec![]);
+        assert_eq!(words_in(&cell), Some(("Total".to_owned(), Some((450, 10)))));
+        // Out of view: at the edge, with no size.
+        let away = can("option", "Far", "@10", &press, vec![at("Far", 0, 0)]);
+        assert_eq!(words_in(&away), Some(("Far".to_owned(), None)));
+        assert_eq!(
+            words_in(&can("option", "x", "@11", &press, vec![button()])),
+            None
+        );
     }
     #[test]
     fn what_is_chosen_together_in_a_list() {

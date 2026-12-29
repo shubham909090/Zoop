@@ -446,6 +446,8 @@ struct Window {
     sends: HashSet<String>,
     /// Those in a list that are chosen together with others of it.
     together: HashSet<String>,
+    /// Items of a list and cells that Windows clicks twice, by ref, with what in them to press.
+    twice: HashMap<String, Option<String>>,
     /// The cells of a spreadsheet, by ref.
     cells: HashMap<String, rows::Cell>,
     /// The title of a new document that is in no file yet.
@@ -734,6 +736,74 @@ impl Engine {
             bail!("The place of a control could not be found. Nothing was done.");
         };
         Ok([x, y, wide, high])
+    }
+    /// One click on the words of something that Windows would click twice (see `pressed_twice`),
+    /// and only when these words are what is there.
+    async fn click_words(
+        &self,
+        (home, selector, id): (&Path, &str, &str),
+        owner: &(u64, String),
+        wins: &[V],
+        reference: &str,
+    ) -> Result<()> {
+        {
+            let guard = self.fallback.lock().unwrap();
+            ensure!(
+                !guard.full && !guard.blocked.contains(id),
+                "Only the mouse pointer can do this, and Zoop may not move it now. Nothing was clicked."
+            );
+        }
+        if focused(wins, unique(wins, id)?) {
+            Box::pin(self.borrow(wins, id)).await?;
+        } else {
+            Box::pin(self.to_front(home, selector, id, owner, wins)).await?;
+            tokio::time::sleep(Duration::from_millis(120)).await;
+        }
+        let (root, pid) = (format!("--root={reference}"), u32::try_from(owner.0)?);
+        for shown in [false, true] {
+            if shown && !Box::pin(self.bring_into_view(home, reference, true)).await {
+                break;
+            }
+            self.check()?;
+            let ask = [
+                "snapshot",
+                selector,
+                &root,
+                "--include-bounds",
+                "--timeout-ms=4000",
+            ];
+            let item = self.desktop(home, &ask, "").await?["tree"].take();
+            let (words, place) = rows::words_in(&item).context(
+                "There are only buttons, links or pictures in it, so nothing was clicked. Click the one you mean.",
+            )?;
+            let Some((x, y)) = place else {
+                continue;
+            };
+            // A browser answers with a guess, and has the right answer a moment later.
+            let there = tokio::task::spawn_blocking(move || {
+                let _ = crate::tidy::native::text_at(pid, x, y);
+                std::thread::sleep(Duration::from_millis(100));
+                crate::tidy::native::text_at(pid, x, y)
+            });
+            let there = there.await?.unwrap_or_default();
+            let its = [&words, string(&item["name"])];
+            if there.trim().is_empty() || !its.iter().any(|t| crate::words::same(&there, t)) {
+                continue;
+            }
+            ensure!(
+                !self.pause().await?,
+                "The user was typing or clicking just now, so nothing was clicked. Read the window again first."
+            );
+            self.check()?;
+            ensure!(
+                self.hand(id, owner.0, (x, y), None, "").await?,
+                "Something else is in front of it, so nothing was clicked."
+            );
+            return Ok(());
+        }
+        bail!(
+            "Its words cannot be seen now, or something is over them, so nothing was clicked. Scroll to it, or close what is over it."
+        )
     }
     /// The pointer clicks at a place of a window, or takes what is there to another place, and
     /// goes back to where the person left it. Says whether the window was there to take it.
@@ -2684,6 +2754,11 @@ impl Engine {
                         }
                     }
                     w.together = rows::chosen_together(&d["tree"]);
+                    w.twice = if cfg!(windows) {
+                        rows::pressed_twice(&d["tree"])
+                    } else {
+                        Default::default()
+                    };
                     w.cells = if canvas {
                         rows::cells(&d["tree"])
                     } else {
@@ -3544,7 +3619,25 @@ impl Engine {
             "rightClick" if cfg!(windows) => bail!(
                 "Menus of the right mouse button cannot be used on Windows, so nothing was clicked. What they do has a key or a button too: copy is ctrl+c, paste ctrl+v, a new name for a file f2, delete is delete."
             ),
+            "click"
+                if r["double"] != true && w.twice.get(reference).is_some_and(Option::is_none) =>
+            {
+                ensure!(
+                    panel.is_none(),
+                    "Something is open over this window, so nothing was clicked."
+                );
+                let at = (home.as_path(), selector.as_str(), id.as_str());
+                Box::pin(self.click_words(at, &owner, &wins, reference)).await?;
+                json!({
+                    "steps": [{"mechanism":"physical_synthetic","outcome":"succeeded","label":"words"}],
+                    "disposition": {"delivery":"delivered_unverified"},
+                    "foregroundRequested": true,
+                })
+            }
             "click" | "rightClick" => {
+                let inner = w.twice.get(reference).cloned().flatten();
+                let inner = inner.filter(|_| op == "click" && r["double"] != true);
+                let reference = inner.as_deref().unwrap_or(reference);
                 let done = Box::pin(pointer(vec![
                     match op {
                         "click" if r["double"] == true => "double-click",
