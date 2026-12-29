@@ -816,6 +816,36 @@ int zoop_window_asks(unsigned int pid, unsigned int wid) {
         return 0;
     }
 }
+static void zoop_buttons(AXUIElementRef e, int depth, int *left, NSMutableArray *found) {
+    if (depth > 6 || --*left < 0) return;
+    if ([zoop_words(e,kAXRoleAttribute) isEqual:@"AXButton"]) { [found addObject:(__bridge id)e]; return; }
+    for (id kid in zoop_children(e)) zoop_buttons((__bridge AXUIElementRef)kid,depth+1,left,found);
+}
+// Safari asks before a page with typed text goes, also when all of it was sent. Only for a page
+// that was told to close a moment ago, and had no question open before that.
+int zoop_leave_page(unsigned int pid, unsigned int wid) {
+    @autoreleasepool {
+        NSString *bundle = [NSRunningApplication runningApplicationWithProcessIdentifier:(pid_t)pid].bundleIdentifier;
+        if (!AXIsProcessTrusted() || ![bundle hasPrefix:@"com.apple.Safari"]) return 0;
+        AXUIElementRef app = AXUIElementCreateApplication((pid_t)pid);
+        AXUIElementSetMessagingTimeout(app, 1);
+        id w = zoop_window(app, wid), sheet = nil;
+        CFRelease(app);
+        if (!w) return 0;
+        for (id kid in zoop_children((__bridge AXUIElementRef)w))
+            if ([zoop_words((__bridge AXUIElementRef)kid,kAXRoleAttribute) isEqual:@"AXSheet"]) sheet = kid;
+        if (!sheet) return 0;
+        int left = 200;
+        NSMutableArray *all = [NSMutableArray array];
+        zoop_buttons((__bridge AXUIElementRef)sheet,0,&left,all);
+        id no = zoop_attr((__bridge AXUIElementRef)sheet,kAXCancelButtonAttribute);
+        if (all.count != 2 || left < 0) return 0;
+        NSUInteger stay = no ? [all indexOfObject:no] : [all indexOfObjectPassingTest:^BOOL(id b, __unused NSUInteger i, __unused BOOL *stop) {
+            return [zoop_words((__bridge AXUIElementRef)b,kAXTitleAttribute) isEqual:@"Cancel"];
+        }];
+        return stay != NSNotFound && AXUIElementPerformAction((__bridge AXUIElementRef)all[1 - stay],kAXPressAction)==kAXErrorSuccess;
+    }
+}
 // The window in front fills the screen: a film, a call or a talk, where nobody touches a key.
 int zoop_full_screen(void) {
     @autoreleasepool {

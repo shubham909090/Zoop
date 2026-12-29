@@ -809,6 +809,41 @@ struct Boxed {
     of: usize,
 }
 
+/// The Mac's Calculator gives small numbers as words: "negative three point five" is -3.5.
+fn unspoken(text: &str) -> String {
+    const WORDS: [&str; 10] = [
+        "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
+    ];
+    static SPOKEN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        let n = WORDS.join("|");
+        regex::Regex::new(&format!(r"\b(negative )?({n}) point((?: (?:{n}))+)\b")).unwrap()
+    });
+    let digit = |w: &str| WORDS.iter().position(|n| *n == w).unwrap_or(0).to_string();
+    let number = |c: &regex::Captures| {
+        let sign = if c.get(1).is_some() { "-" } else { "" };
+        let rest: String = c[3].split_whitespace().map(digit).collect();
+        format!("{sign}{}.{rest}", digit(&c[2]))
+    };
+    SPOKEN.replace_all(text, number).into_owned()
+}
+
+/// What a calculator shows after a sum: the lines that are new in its window or have a number.
+fn result(before: &str, after: &str) -> Option<String> {
+    let said = |l: &str| match l.strip_prefix("statictext ") {
+        Some(l) => l.split('"').nth(1).map(str::to_owned),
+        None => l.strip_prefix("text: ").map(str::to_owned),
+    };
+    let told =
+        |l: &&str| l.contains(|c: char| c.is_ascii_digit()) || !before.lines().any(|b| b == *l);
+    let best: Vec<_> = after
+        .lines()
+        .filter(told)
+        .filter_map(said)
+        .take(4)
+        .collect();
+    (!best.is_empty()).then(|| best.join(" · "))
+}
+
 /// A call in words, without the window: that has another id each time.
 fn call_name(name: &str, args: &V) -> String {
     let said = args.as_object().into_iter().flatten();
@@ -3812,6 +3847,9 @@ impl Simple {
             true => SUMS,
             false => "",
         };
+        if !sums.is_empty() {
+            out = unspoken(&out);
+        }
         let out = format!("{head}{cells}{part}\n{sums}{out}");
         let out = out.trim_end().to_owned();
         if find.is_empty() && page == 1 {
@@ -4362,6 +4400,11 @@ impl Simple {
         // Like the text of a box, a new number takes the place of what is there.
         let new = text.starts_with(|c: char| c.is_ascii_digit() || c == '(');
         let clear = button(&["all clear", "clear", "ac", "c"]).filter(|_| new);
+        // In the middle of a sum the Mac's own takes only the last number of it away.
+        let clear = match clear {
+            Some(c) if self.app == "Calculator" && plain(&c.name) == "clear" => key('='),
+            c => c,
+        };
         let typed = text.chars().filter(|c| *c == '\n' || !c.is_whitespace());
         let keys: Option<Vec<_>> = typed.map(key).collect();
         Some(clear.into_iter().chain(keys?).cloned().collect())
@@ -6059,19 +6102,30 @@ impl Simple {
             if let Some((keys, pressed)) = keys.or_else(own) {
                 let pressed = pressed.trim_end().to_owned();
                 self.on(&window);
+                let before = self.full.1.clone();
                 for key in &keys {
                     let press = json!({"op":"click","ref":key.reference});
                     self.act(key, press).await?;
                 }
                 let done = format!("Pressed the buttons for \"{}\".", short(&pressed, 60));
                 let shown = self.after(&done, 400).await?;
+                let open = match !enter
+                    && pressed.contains(['+', '-', '−', '*', '×', '/', '÷'])
+                    && pressed.ends_with(|c: char| c.is_ascii_digit() || c == '%' || c == ')')
+                    && self.keypad(&window, "=").is_some()
+                {
+                    true => " This is not worked out yet: send text=\"=\" for the result.",
+                    false => "",
+                };
                 // The same sum once more changes nothing, and that must not read like a failure.
-                let mut own = self.full.1.lines().filter_map(|l| l.strip_prefix("text: "));
-                return Ok(match (own.next(), shown.split_once('\n')) {
-                    (Some(says), Some((_, rest))) => {
-                        format!("{done} It shows now: {}.\n{rest}", short(says, 200))
+                let Some((first, rest)) = shown.split_once('\n') else {
+                    return Ok(shown);
+                };
+                return Ok(match result(&before, &self.full.1) {
+                    Some(says) => {
+                        format!("{done} It shows now: {}.{open}\n{rest}", short(&says, 200))
                     }
-                    _ => shown,
+                    None => format!("{first}{open}\n{rest}"),
                 });
             }
         }
@@ -8926,6 +8980,22 @@ mod tests {
         }
     }
     #[test]
+    fn a_calculator_says_its_result() {
+        let said = "text: zero point one five × 7 − 8 · negative three point zero five";
+        assert_eq!(unspoken(said), "text: 0.15 × 7 − 8 · -3.05");
+        let old = "text: Calculator\ntext: Expression is 7 + 5=\nstatictext \"Display is 12\" #4";
+        let new = "text: Calculator\ntext: Expression is 3 × 4=\nstatictext \"Display is 12\" #4";
+        assert_eq!(
+            result(old, new).unwrap(),
+            "Expression is 3 × 4= · Display is 12"
+        );
+        let new = new.replace("12", "36");
+        let both = "Expression is 3 × 4= · Display is 36";
+        assert_eq!(result(old, &new).unwrap(), both);
+        assert_eq!(result(&new, &new).unwrap(), both);
+        assert_eq!(result("text: 12", "text: Error").unwrap(), "Error");
+    }
+    #[test]
     fn what_a_window_shows_is_no_reason() {
         let said = "There is nothing named Cart here.\nWindow w-7: Shop\nThis window has a private field (password or code).";
         assert_eq!(explain(&anyhow::anyhow!(said)), said);
@@ -9023,6 +9093,10 @@ mod tests {
         s.call("type_text", &json!({"text":"+4","enter":true}))
             .await;
         assert_eq!(pressed(&log), "Add 4 Equals");
+        // A sum that is still open is told.
+        let (text, _, _) = s.call("type_text", &json!({"text":"12 + 3"})).await;
+        assert!(text.contains("send text=\"=\" for the result"), "{text}");
+        assert_eq!(pressed(&log), "All Clear 1 2 Add 3");
         // Not every part has a button: nothing is pressed.
         let (_, _, failed) = s.call("type_text", &json!({"text":"12 apples"})).await;
         assert!(failed && pressed(&log).is_empty());

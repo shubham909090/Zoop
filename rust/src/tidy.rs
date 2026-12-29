@@ -1244,11 +1244,12 @@ impl Engine {
                         continue;
                     } else {
                         // A question from last time is still there: closing again adds nothing.
-                        !blocking(move || {
-                            native::window_asks(pid, wid) || !native::window_close(pid, wid)
-                        })
-                        .await?
-                            && self.gone(&mut wins, pid, id).await?
+                        let asked = blocking(move || native::window_asks(pid, wid)).await?;
+                        !asked
+                            && blocking(move || native::window_close(pid, wid)).await?
+                            && (self.gone(&mut wins, pid, id).await?
+                                || blocking(move || native::leave_page(pid, wid)).await?
+                                    && self.gone(&mut wins, pid, id).await?)
                     };
                     if gone {
                         closed.push(label);
@@ -1416,6 +1417,8 @@ impl Engine {
     }
     async fn close_tab(&self, pid: u32, id: &str, n: i64) -> bool {
         let wid = number(id);
+        let asks = move || native::window_asks(pid, wid);
+        let asked = blocking(asks).await.unwrap_or(true);
         let close = move || native::tab_close(pid, wid, n);
         let mut done = blocking(close).await.unwrap_or(-2);
         if done == -1 && self.pause().await.is_ok() {
@@ -1437,6 +1440,14 @@ impl Engine {
                 if !there.unwrap_or(true) {
                     done = 1;
                 }
+            }
+        }
+        let leave = move || native::window_asks(pid, wid) && native::leave_page(pid, wid);
+        if done == -2 && !asked && blocking(leave).await.unwrap_or(false) {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            let there = blocking(move || native::tab_there(pid, wid, n)).await;
+            if !there.unwrap_or(true) {
+                done = 1;
             }
         }
         if done >= 0 {
@@ -1745,6 +1756,7 @@ pub mod native {
         fn zoop_app_runs(pid: i32) -> i32;
         fn zoop_window_close(pid: u32, wid: u32) -> i32;
         fn zoop_window_asks(pid: u32, wid: u32) -> i32;
+        fn zoop_leave_page(pid: u32, wid: u32) -> i32;
         fn zoop_window_there(wid: u32) -> i32;
         fn zoop_window_over(pid: u32, wid: u32) -> u32;
         fn zoop_full_screen() -> i32;
@@ -1820,6 +1832,10 @@ pub mod native {
     }
     pub fn full_screen() -> bool {
         unsafe { zoop_full_screen() == 1 }
+    }
+    /// Answers the question of Safari about a page that was just told to close.
+    pub fn leave_page(pid: u32, wid: usize) -> bool {
+        unsafe { zoop_leave_page(pid, wid as u32) == 1 }
     }
     pub fn window_asks(pid: u32, wid: usize) -> bool {
         unsafe { zoop_window_asks(pid, wid as u32) == 1 }

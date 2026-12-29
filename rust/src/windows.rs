@@ -1346,6 +1346,9 @@ pub mod beside {
     pub fn window_there(wid: usize) -> bool {
         unsafe { IsWindow(Some(hwnd(wid))).as_bool() }
     }
+    pub fn leave_page(_: u32, _: usize) -> bool {
+        false
+    }
     /// A window with a question of its own open takes no input until that is answered.
     pub fn window_asks(_: u32, wid: usize) -> bool {
         let w = hwnd(wid);
