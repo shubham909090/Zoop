@@ -546,6 +546,10 @@ pub fn real_key(front: usize, combo: &str) -> Option<bool> {
         let _ = unsafe { GetGUIThreadInfo(0, &mut i) };
         i.hwndFocus.0 as usize
     };
+    // Only for keys that lead to a box. Any other would act on the files.
+    if crate::engine::Way::leads("explorer.exe", combo) && focus() == front {
+        into_the_files(front);
+    }
     let in_front = || unsafe { GetForegroundWindow() }.0 as usize == front;
     let down = |code: &u16| unsafe { GetAsyncKeyState((*code).into()) } < 0;
     let input = || {
@@ -595,6 +599,56 @@ pub fn real_key(front: usize, combo: &str) -> Option<bool> {
         }
     }
     Some(false)
+}
+/// A window of the Explorer that comes from behind another one can have the keyboard on its frame.
+/// No key does anything there. A person would click between the files first.
+fn into_the_files(front: usize) {
+    use ::windows::Win32::{
+        Foundation::{HWND, LPARAM},
+        System::Com::{
+            CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
+        },
+        UI::{
+            Accessibility::{CUIAutomation, IUIAutomation},
+            WindowsAndMessaging::{
+                EnumChildWindows, FindWindowExW, GetClassNameW, IsWindowVisible,
+            },
+        },
+    };
+    fn class(w: HWND) -> String {
+        let mut class = [0u16; 32];
+        let n = unsafe { GetClassNameW(w, &mut class) }.max(0) as usize;
+        String::from_utf16_lossy(&class[..n])
+    }
+    // Every tab has files of its own. Only those of the one shown can be seen.
+    unsafe extern "system" fn each(w: HWND, files: LPARAM) -> ::windows::core::BOOL {
+        let found = class(w) == "SHELLDLL_DefView" && unsafe { IsWindowVisible(w) }.as_bool();
+        if found {
+            unsafe { *(files.0 as *mut usize) = w.0 as usize };
+        }
+        (!found).into()
+    }
+    let top = HWND(front as *mut _);
+    if class(top) != "CabinetWClass" {
+        return;
+    }
+    let mut files = 0usize;
+    unsafe {
+        let _ = EnumChildWindows(Some(top), Some(each), LPARAM(&raw mut files as isize));
+        if files == 0 || CoInitializeEx(None, COINIT_MULTITHREADED).is_err() {
+            return;
+        }
+        let _com = Apartment;
+        let files = HWND(files as *mut _);
+        let list = ::windows::core::w!("DirectUIHWND");
+        let list = FindWindowExW(Some(files), None, list, None).unwrap_or(files);
+        let ui: ::windows::core::Result<IUIAutomation> =
+            CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER);
+        if let Ok(e) = ui.and_then(|ui| ui.ElementFromHandle(list)) {
+            let _ = e.SetFocus();
+        }
+    }
+    std::thread::sleep(std::time::Duration::from_millis(80));
 }
 /// The keys of a shortcut: what is held, and what is pressed. `layout` finds the key of a
 /// character, and 0x100 in its answer means with shift.

@@ -342,7 +342,7 @@ pub struct Way {
 }
 impl Way {
     /// Pressing these again leads to the same place, in the apps where they lead to a box.
-    fn leads(app: &str, key: &str) -> bool {
+    pub(crate) fn leads(app: &str, key: &str) -> bool {
         let explorer = app.eq_ignore_ascii_case("explorer.exe");
         match key {
             "ctrl+l" | "cmd+l" | "alt+d" | "ctrl+f" | "cmd+f" => browser(app) || explorer,
