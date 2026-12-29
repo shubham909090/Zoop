@@ -528,8 +528,13 @@ impl Simple {
                     .zip(split(path))
                     .is_some_and(|((a, x), (b, y))| same_path(a, b) && bare(stem(x)) == bare(y))
         };
+        // Finder does not always tell what is selected, and then the list still shows it.
+        let on = |c: &Control| c.window == self.place.0 && self.is_file(c) && is_file(c, last);
         same_path(place, path)
             || matches!(self.picked.as_slice(), [one] if file(one))
+            || self.picked.is_empty()
+                && split(path).is_some_and(|(dir, _)| same_path(place, dir))
+                && self.controls.iter().any(on)
             // Nothing in an empty folder tells where it is. And a link has another path.
             || bare(&self.title) == bare(last) && (place.is_empty() || !same_path(place, was))
     }
@@ -734,8 +739,12 @@ impl Simple {
         }
         self.engine(press("key", "cmd+a")).await?;
         self.engine(press("text", name)).await?;
-        self.engine(press("key", "return")).await?;
-        // The question about the ending can take a moment to come, and there is none for a folder.
+        let mut last = press("key", "return");
+        last["ending"] = json!(ending(name).unwrap_or_default());
+        if self.engine(last).await?["answered"] == true {
+            return Ok(());
+        }
+        // One that came later, or that has other words.
         let start = tokio::time::Instant::now();
         while start.elapsed() < Duration::from_secs(4) {
             tokio::time::sleep(Duration::from_millis(250)).await;

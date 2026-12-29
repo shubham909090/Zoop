@@ -3442,6 +3442,12 @@ impl Simple {
                 v => short(v, if says(role) { 1500 } else { 300 }),
             };
             let reference = c["ref"].as_str();
+            let framed = role == "group" && name.is_empty() && title.contains(&value);
+            // Safari has the words of a part that takes a click as its value.
+            let name = match name.is_empty() && role == "group" && reference.is_some() {
+                true => short(&value, 160),
+                false => name,
+            };
             let field = is_field(role);
             let cell = string(&c["cell"]).to_owned();
             // What is on the control just listed, in pieces of its own.
@@ -3558,7 +3564,8 @@ impl Simple {
                 continue;
             };
             // The title bar says the title once more, and a grip or a bar of buttons says nothing.
-            if name.is_empty() && (role == "handle" || role == "group" && title.contains(&value))
+            if framed
+                || name.is_empty() && role == "handle"
                 || matches!(role, "tablist" | "toolbar")
             {
                 continue;
@@ -4391,6 +4398,16 @@ impl Simple {
             near.dedup();
         }
         let own = self.of_kind(&window, kind);
+        let blind = match self.pictures.blind
+            && near.is_empty()
+            && kind == Kind::Any
+            && validation::browser(&self.app)
+        {
+            true => {
+                " Is it only drawn there? Zoop can see that once the user turns on Screen Recording for it in System Settings, Privacy & Security."
+            }
+            false => "",
+        };
         let near = if near.is_empty() && !own.is_empty() {
             own
         } else if let (true, Some(way)) = (near.is_empty(), self.way_back(&window, &name)) {
@@ -4399,12 +4416,6 @@ impl Simple {
             "Use a name from this list:".to_owned()
         } else {
             format!("Did you mean {}?", near.join(" or "))
-        };
-        let blind = match self.pictures.blind {
-            true => {
-                " Is it only drawn there? Zoop can see that once the user turns on Screen Recording for it in System Settings, Privacy & Security."
-            }
-            false => "",
         };
         bail!(
             "There is nothing named {} here now, so nothing was done.{blind} {near}\n{now}",
@@ -4937,6 +4948,12 @@ impl Simple {
                     done += NAMING;
                 }
                 let shown = self.after(&done, wait).await?;
+                // Finder can miss it, as it can miss the key.
+                if names {
+                    self.naming = self
+                        .chosen_file(&c.window)
+                        .map(|f| (c.window.clone(), f.called()));
+                }
                 // Something changed. It can be what the page does after a no.
                 let asks = kind_of(&c.role) == "button" && !c.bar && !shown.contains(UNASKED);
                 if asks && self.unasked && !self.question && self.warned.insert(c.window.clone()) {
@@ -5884,7 +5901,8 @@ impl Simple {
         for round in 0..6 {
             let (mut there, mut near) = (vec![], vec![]);
             for w in &maybe {
-                let request = json!({"op":"snapshot","windowId":w["windowId"]});
+                // Where the page ends is told only when asked for.
+                let request = json!({"op":"snapshot","windowId":w["windowId"],"nested":true});
                 let Ok(v) = self.engine(request).await else {
                     continue;
                 };
@@ -9398,6 +9416,22 @@ mod tests {
             let (text, _, failed) = s.call("click", &ask).await;
             assert_eq!(failed, !quote.is_empty(), "{ask}: {text}");
         }
+    }
+    #[tokio::test]
+    async fn the_words_of_a_part_that_takes_a_click_are_its_name() {
+        let (mut s, _, _, log) = scene(json!([
+            {"role":"button","name":"Send","ref":"@a:1"},
+            {"role":"group","value":"Call Zoe","ref":"@a:2","states":["offscreen"]}]));
+        let (text, ..) = s.call("read_window", &json!({"window":"w-1"})).await;
+        assert!(
+            text.contains("group \"Call Zoe\"\n") || text.ends_with("group \"Call Zoe\""),
+            "{text}"
+        );
+        let (text, _, failed) = s.call("click", &json!({"control":"Call Zoe"})).await;
+        assert!(!failed, "{text}");
+        let sent = log.lock().unwrap();
+        let click = sent.iter().rfind(|r| r["op"] == "click").unwrap();
+        assert_eq!(click["ref"], "@a:2");
     }
     #[tokio::test]
     async fn a_line_goes_into_the_box_in_use_also_when_it_is_empty() {

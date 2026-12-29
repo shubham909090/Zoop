@@ -237,8 +237,9 @@ await job('text, drawings and drags on a page without controls', async () => {
   need(await has('day 17'), 'the 17th was not clicked');
   await call('drag', { from: 'A', to: 'B' });
   need(await has('dropped A on B'), 'A was not dropped on B');
-  await call('click', { control: 'Leave table' });
-  need(await has('drawing stop'), 'the words in the drawing were not clicked');
+  const drawn = await call('click', { control: 'Leave table' });
+  // Without Screen Recording nothing sees a drawing. Then it has to say what is missing.
+  need(/turns on Screen Recording/.test(drawn.text) || await has('drawing stop'), 'the words in the drawing were not clicked');
   need(!done.includes('drawing start'), 'the wrong words were clicked');
 });
 

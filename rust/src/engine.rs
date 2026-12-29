@@ -2034,6 +2034,13 @@ impl Engine {
                 break;
             }
         }
+        // A long page keeps the browser busy, and then it does not tell what it shows.
+        if !own
+            && !system::chromium(&target)
+            && let Some(w) = self.page_there(r, &browsers().await?).await?
+        {
+            return self.page_shown(address, &w).await;
+        }
         Ok(json!({"ok":true,"app":address,"windows":wins,
             "next":if wins.is_empty() {"Opened. No browser window changed its title yet: list windows and read the browser."} else {"The page opened in this browser window. Read it; it may still be loading."}}))
     }
@@ -4026,7 +4033,23 @@ impl Engine {
                 );
                 let root = format!("--root={reference}");
                 let args = ["snapshot", &selector, &root, "--timeout-ms=8000"];
-                let list = self.desktop(&home, &args, "").await?;
+                let list = match self.desktop(&home, &args, "").await {
+                    // A table with thousands of parts. A search in it has no such limit.
+                    Err(e) if e.to_string().contains("TREE_TOO_LARGE") => {
+                        let text = format!("--text={to}");
+                        let find = [
+                            "find",
+                            &selector,
+                            &root,
+                            &text,
+                            "--limit=5",
+                            "--timeout-ms=20000",
+                        ];
+                        let found = self.desktop(&home, &find, "").await?;
+                        json!({"tree":{"children":found["matches"]}})
+                    }
+                    list => list?,
+                };
                 let row = rows::with_text(&list["tree"], &to, &private)
                     .context("Nothing in this list has that text. Nothing was scrolled.")?;
                 self.desktop(&home, &["scroll-to", row, "--timeout-ms=3000"], "")
@@ -4087,6 +4110,28 @@ impl Engine {
                     tokio::task::spawn_blocking(system::cursor_line).await?
                 {
                     out["line"] = json!({"n":n,"of":of,"text":text});
+                }
+            }
+        }
+        // Return after a new name with another ending: Finder asks whether that is meant. While Finder
+        // is in front, that question is in no list of windows, so its button is pressed directly.
+        #[cfg(target_os = "macos")]
+        if op == "press"
+            && let Some(ending) = r["ending"].as_str().filter(|_| owner.1 == "Finder")
+        {
+            let start = Instant::now();
+            let mut asked = false;
+            while start.elapsed() < Duration::from_millis(if asked { 4000 } else { 1500 }) {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                self.check()?;
+                let (pid, ending) = (u32::try_from(owner.0)?, ending.to_owned());
+                let answer = move || crate::tidy::native::new_ending(pid, &ending);
+                match tokio::task::spawn_blocking(answer).await? {
+                    1 => {
+                        out["answered"] = json!(true);
+                        break;
+                    }
+                    n => asked |= n < 0,
                 }
             }
         }
@@ -5471,6 +5516,37 @@ esac
     assert!(string(&found["next"]).contains("plain text"));
     let whole = e.run(&json!({"op":"snapshot","windowId":"w-1"})).await;
     assert!(format!("{:#}", whole.unwrap_err()).contains("--query"));
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_list_too_long_to_read_is_searched_for_the_row() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir()?;
+    let script = root.path().join("desktop");
+    fs::write(
+        &script,
+        r#"#!/bin/sh
+case "$1" in
+list-windows) echo '{"ok":true,"data":[{"id":"w-1","app_name":"Fixture","pid":987654,"state":{"is_focused":true}}]}' ;;
+snapshot)
+  case "$*" in *--root=*) echo '{"ok":false,"error":{"code":"TREE_TOO_LARGE","message":"RefMap serialized to 1144350 bytes"}}'; exit 0 ;; esac
+  echo '{"ok":true,"data":{"snapshot_id":"snapA","complete":true,"window":{"id":"w-1"},"tree":{"role":"table","name":"Invoices","ref_id":"@snapA:e1"}}}' ;;
+find)
+  case "$*" in *--root=@snapA:e1*"--text=invoice 1187"*) ;; *) exit 1 ;; esac
+  echo '{"ok":true,"data":{"matches":[{"role":"statictext","name":"Invoice 1187"},{"role":"row","name":"Invoice 1187 12.00","ref_id":"@snapF:e9"}]}}' ;;
+scroll-to) test "$2" = "@snapF:e9" && echo '{"ok":true,"data":{}}' ;;
+*) exit 1 ;;
+esac
+"#,
+    )?;
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o700))?;
+    let e = Engine::new(script);
+    let v = e.run(&json!({"op":"snapshot","windowId":"w-1"})).await?;
+    let list = string(&v["controls"][0]["ref"]);
+    e.run(&json!({"op":"scroll","ref":list,"to":"Invoice 1187"}))
+        .await?;
     Ok(())
 }
 
