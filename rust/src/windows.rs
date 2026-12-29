@@ -1373,7 +1373,8 @@ pub mod beside {
     pub fn stay(_: u32, wid: usize) -> bool {
         unsafe {
             GetWindow(hwnd(wid), GW_ENABLEDPOPUP).is_ok_and(|asks| {
-                asks != hwnd(wid) && PostMessageW(Some(asks), WM_CLOSE, WPARAM(0), LPARAM(0)).is_ok()
+                asks != hwnd(wid)
+                    && PostMessageW(Some(asks), WM_CLOSE, WPARAM(0), LPARAM(0)).is_ok()
             })
         }
     }
@@ -1385,14 +1386,14 @@ pub mod beside {
                 IMMDeviceEnumerator, MMDeviceEnumerator, eConsole, eRender,
             },
             System::{
-                Com::{CLSCTX_ALL, IUnknown},
+                Com::CLSCTX_ALL,
                 Diagnostics::ToolHelp::{
                     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
                     TH32CS_SNAPPROCESS,
                 },
             },
         };
-        use ::windows::core::Interface;
+        use ::windows::core::{IUnknown, Interface};
         let _com = Apartment::new();
         let loud = || -> ::windows::core::Result<Vec<u32>> {
             let mut all = vec![];

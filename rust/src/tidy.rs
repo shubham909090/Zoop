@@ -1430,7 +1430,10 @@ impl Engine {
             // Unsaved work stays as it was, and is the user's now.
             for ask in &asks {
                 let id = string(&ask["windowId"]).to_owned();
-                let pid = wins.iter().find(|w| w["windowId"] == id.as_str()).map(pid_of);
+                let pid = wins
+                    .iter()
+                    .find(|w| w["windowId"] == id.as_str())
+                    .map(pid_of);
                 let wid = number(&id);
                 if let Some(pid) = pid {
                     blocking(move || native::stay(pid, wid)).await?;

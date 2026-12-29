@@ -817,6 +817,9 @@ pub struct Simple {
     naming: Option<(String, String)>,
     /// This window asks whether a file may be replaced, and whether a yes was held back already.
     taken: Option<(String, bool)>,
+    /// The folder that a chore was done in, and its window.
+    #[cfg(target_os = "macos")]
+    folder: Option<(String, String)>,
 }
 struct Boxed {
     window: String,
@@ -1995,6 +1998,8 @@ impl Simple {
             boxed: None,
             naming: None,
             taken: None,
+            #[cfg(target_os = "macos")]
+            folder: None,
             warned: Default::default(),
         }
     }
@@ -4530,6 +4535,10 @@ impl Simple {
     async fn run(&mut self, name: &str, args: &V) -> Result<(String, Option<String>)> {
         self.start().await?;
         self.left &= name == "clean_up";
+        #[cfg(target_os = "macos")]
+        if !matches!(name, "files" | "read_window") {
+            self.folder = None;
+        }
         self.reads = match name {
             "read_window" => self.reads + 1,
             _ => 0,
