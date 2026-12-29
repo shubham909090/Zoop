@@ -327,6 +327,8 @@ export class PeerSession {
       return this.request(undefined,req.listen===true);
     }
     if (req.kind !== 'engine') throw Error('Use zoop archive to review past sessions.');
+    if (req.request.op === 'files' && (req.request.action === 'fetch' || req.request.action === 'send'))
+      throw Error('Copying files needs the Zoop app on your own computer. Without it you can list folders, and read or write small text files with the terminal.');
     const agent = worker(req.request.agent);
     const epoch = this.epoch;
     const session = this.history.current;

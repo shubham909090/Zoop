@@ -122,6 +122,47 @@ pub fn open_document(path: &str) -> Result<String> {
     );
     open("notepad.exe", &format!("\"{path}\"")).map(|_| String::new())
 }
+/// The box "Select an app to open this file". Windows shows it also for files that have an app, once
+/// after another one for them was installed. It is in no list of windows, not even in the one of
+/// Windows, and while it is there no other window gets any keys.
+pub fn which_app() -> Option<usize> {
+    use ::windows::{
+        Win32::UI::WindowsAndMessaging::{FindWindowExW, IsWindowVisible},
+        core::w,
+    };
+    let mut last = None;
+    loop {
+        let one = unsafe { FindWindowExW(None, last, w!("Open With"), None) }.ok()?;
+        if unsafe { IsWindowVisible(one) }.as_bool() {
+            return Some(one.0 as usize);
+        }
+        last = Some(one);
+    }
+}
+/// Closes it, the way its own Escape does. The file stays closed. True when it is gone.
+pub fn which_app_away() -> bool {
+    use ::windows::Win32::{
+        Foundation::{HWND, LPARAM, WPARAM},
+        UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE},
+    };
+    for _ in 0..20 {
+        let Some(one) = which_app() else { return true };
+        let one = Some(HWND(one as *mut _));
+        let _ = unsafe { PostMessageW(one, WM_CLOSE, WPARAM(0), LPARAM(0)) };
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    which_app().is_none()
+}
+/// Opens the file with the program that Windows would propose in that box.
+pub fn open_with_its_app(path: &str) -> Result<()> {
+    let kind = path.rsplit('.').next().unwrap_or_default().to_lowercase();
+    let app = opener(&format!(".{kind}"));
+    let ours = crate::validation::windows_path(path) && crate::validation::document(path);
+    let there = std::path::Path::new(&app).is_file() && app.to_lowercase().ends_with(".exe");
+    anyhow::ensure!(ours && there && has_app(&kind), "{WHICH_APP}");
+    open(&app, &format!("\"{path}\""))
+}
+pub const WHICH_APP: &str = "The file was not opened: Windows asked in a box which app should show files of this kind. Zoop closed that box, as no other window gets any keys while it is there. Open the app you want for it and open the file from there with ctrl+o, or ask the user to choose an app for these files.";
 /// The endings of files that are nothing but text, so that any editor shows them.
 fn plain_text(kind: &str) -> bool {
     const KINDS: [&str; 10] = [

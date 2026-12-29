@@ -300,6 +300,11 @@ pub struct Engine {
     pub loan: Mutex<Option<crate::tidy::Loan>>,
     /// When a request came or ended last, and whether the front is on its way back.
     pub last: Mutex<Instant>,
+    /// When an agent opened a file last. Windows can ask then which app should show it.
+    #[cfg(windows)]
+    pub file: Mutex<Option<Instant>>,
+    /// The shortcut that put the cursor in a box of a browser or the Explorer, and what was typed there.
+    pub way: Mutex<Option<Way>>,
     /// What the step that is on now does in the page of a browser window.
     did: Mutex<Option<(String, crate::tidy::Did, String)>>,
     returning: AtomicBool,
@@ -323,6 +328,70 @@ pub struct Engine {
     windows: Mutex<VecDeque<(String, Arc<AsyncMutex<Window>>)>>,
     cancel: watch::Sender<bool>,
     shell: Mutex<HashMap<String, crate::shell::Shell>>,
+}
+/// How the cursor got into the address box or the search box of a window. Such a box closes, or
+/// forgets what was selected in it, when another window comes to the front. What the agent types
+/// next would then go to the end of the old address, or to the list of files.
+pub struct Way {
+    pub window: String,
+    key: String,
+    typed: String,
+    /// Another window was in front since then.
+    pub left: bool,
+    at: Instant,
+}
+impl Way {
+    /// Pressing these again leads to the same place, in the apps where they lead to a box.
+    fn leads(app: &str, key: &str) -> bool {
+        let explorer = app.eq_ignore_ascii_case("explorer.exe");
+        match key {
+            "ctrl+l" | "cmd+l" | "alt+d" | "ctrl+f" | "cmd+f" => browser(app) || explorer,
+            "ctrl+e" | "f4" => explorer,
+            _ => false,
+        }
+    }
+    /// The same after this step, which went well.
+    fn after(old: Option<Self>, app: &str, r: &V) -> Option<Self> {
+        let (window, key) = (string(&r["windowId"]), string(&r["key"]));
+        if string(&r["op"]) != "press" || !string(&r["into"]).is_empty() || r["block"].is_string() {
+            return None;
+        }
+        if Self::leads(app, key) {
+            return Some(Self {
+                window: window.to_owned(),
+                key: key.to_owned(),
+                typed: String::new(),
+                left: false,
+                at: Instant::now(),
+            });
+        }
+        let mut way = old.filter(|w| w.window == window)?;
+        way.typed += r["text"].as_str()?;
+        (way.left, way.at) = (false, Instant::now());
+        Some(way)
+    }
+    /// What has to be done again before this step, so that it goes where it was meant to go.
+    fn again(&self, app: &str, r: &V) -> Vec<V> {
+        let (window, key) = (string(&r["windowId"]), string(&r["key"]));
+        let same = string(&r["op"]) == "press" && window == self.window;
+        let meant = string(&r["into"]).is_empty() && !matches!(key, "escape" | "tab" | "shift+tab");
+        if !same || !meant || Self::leads(app, key) || self.at.elapsed() > Duration::from_secs(120)
+        {
+            return vec![];
+        }
+        let mut steps = vec![json!({"op":"press","windowId":window,"key":self.key})];
+        if !self.typed.is_empty() {
+            steps.push(json!({"op":"press","windowId":window,"text":self.typed}));
+        }
+        for step in &mut steps {
+            for who in ["for", "by"] {
+                if r[who].is_string() {
+                    step[who] = r[who].clone();
+                }
+            }
+        }
+        steps
+    }
 }
 /// A menu that a step can have opened in a window.
 #[cfg(target_os = "macos")]
@@ -500,6 +569,9 @@ impl Engine {
             input: AsyncMutex::new(()),
             loan: Mutex::default(),
             last: Mutex::new(Instant::now()),
+            way: Mutex::default(),
+            #[cfg(windows)]
+            file: Mutex::default(),
             did: Mutex::new(None),
             returning: AtomicBool::new(false),
             arrivals: Mutex::default(),
@@ -1455,20 +1527,28 @@ impl Engine {
         owner: &(u64, String),
         wins: &[V],
     ) -> Result<()> {
-        Box::pin(self.borrow(wins, id)).await?;
-        self.check()?;
-        self.desktop(home, &["focus-window", selector, "--headed"], "")
-            .await?;
-        let after = self.list(home).await?;
-        let target = unique(&after, id)?;
-        ensure!(
-            target["pid"] == owner.0
-                && target["app"] == owner.1
-                && focused(&after, target)
-                && !protected(target),
-            "Target changed during focus. Nothing was sent."
-        );
-        Ok(())
+        // Another window can come up at that moment. Nothing was sent, so once more does no harm.
+        for again in [true, false] {
+            Box::pin(self.borrow(wins, id)).await?;
+            self.check()?;
+            let there = self
+                .desktop(home, &["focus-window", selector, "--headed"], "")
+                .await;
+            let after = self.list(home).await?;
+            let target = unique(&after, id)?;
+            ensure!(
+                target["pid"] == owner.0 && target["app"] == owner.1 && !protected(target),
+                "Target changed during focus. Nothing was sent."
+            );
+            if there.is_ok() && focused(&after, target) {
+                return Ok(());
+            }
+            if !again {
+                there?;
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+        bail!("Target changed during focus. Nothing was sent.")
     }
     /// A control in a panel, pressed without its place on the screen. None when it is not there.
     #[cfg(target_os = "macos")]
@@ -2043,7 +2123,19 @@ impl Engine {
             let last = last.unwrap_or_default().to_string_lossy().into_owned();
             // Its new window, or the one it already had, brought to the front.
             let started = Instant::now();
+            let document = path && crate::validation::document(name);
+            if document {
+                *self.file.lock().unwrap() = Some(started);
+            }
+            let mut asked = false;
             loop {
+                if document && self.which_app().await? {
+                    ensure!(!asked, "{}", windows::WHICH_APP);
+                    asked = true;
+                    let file = name.to_owned();
+                    let open = move || windows::open_with_its_app(&file);
+                    tokio::task::spawn_blocking(open).await??;
+                }
                 let mut wins = self.read_list().await?;
                 wins.retain(|w| {
                     w["accessible"] != false
@@ -2511,6 +2603,8 @@ impl Engine {
             } else {
                 "--timeout-ms=8000"
             };
+            // A page that could not be read in time takes a small computer longer to search, too.
+            const SEARCH: &str = "--timeout-ms=20000";
             let behind = win["focused"] != true;
             let chromium = system::chromium(&owner.1);
             let canvas = crate::validation::canvas(&owner.1);
@@ -2582,9 +2676,26 @@ impl Engine {
                 } else {
                     self.desktop(&home, &args, "").await
                 };
-                if whole.as_ref().is_err_and(too_large) {
+                // The time was over before the end of it: what was read cannot be used, and the rest
+                // is not known. On a small computer a long article is like that every time.
+                let cut_short = whole.as_ref().is_ok_and(|d| {
+                    d["complete"] != true
+                        && string(&d["identity_unproven_reason"]).contains("cut short")
+                }) && !menu
+                    && !popover
+                    && panel.is_none()
+                    && !retried;
+                if cut_short || whole.as_ref().is_err_and(too_large) {
                     w.long = Some(string(&win["title"]).to_owned());
                 }
+                if cut_short && searched {
+                    continue;
+                }
+                // The plain tools show the headings of a long page instead, and search it.
+                ensure!(
+                    !cut_short || r["nested"] != true,
+                    "This window is too long to read whole on this computer. (TREE_TOO_LARGE)"
+                );
                 let mut d = match whole {
                     Ok(d) => d,
                     // A whole read that is too large deep may still fit shallower,
@@ -2617,7 +2728,7 @@ impl Engine {
                         let text = format!("--text={query}");
                         let search = async |role: &str| {
                             let kind = format!("--role={role}");
-                            let mut find = vec!["find", &selector, "--limit=80", timeout];
+                            let mut find = vec!["find", &selector, "--limit=80", SEARCH];
                             if !query.is_empty() {
                                 find.push(&text);
                             }
@@ -2909,7 +3020,10 @@ impl Engine {
                         c.as_object_mut().unwrap().remove("ref");
                     }
                 }
-                let mut read = json!({"ok":true,"batchVerify":true,"ownerInputRequired":owner_input,"contentMissing":thin,"readRetried":retried,"searched":d["note"].is_string(),"next":if let Some(n)=d["note"].as_str().filter(|_| !owner_input && !thin){n}else if owner_input{"Let the owner take control for private input. Do not capture or type credentials."}else if thin{"Check the exact window and refresh a scoped snapshot. Only use a fresh photo with approved screen sharing. Never guess a target."}else{"Use only refs from this snapshot."},"windowId":id,"snapshotId":if observe{V::Null}else{json!(sid)},"title":win["title"],"app":win["app"],"complete":!thin&&d["complete"]==true&&controls.len()<600,"identityUnproven":d["identity_unproven"]==true,"controls":controls});
+                let beginning = format!(
+                    "This window is too long to read whole on this computer: this is only how it begins, without refs. Search it for the rest and for what you want to use: `snapshot {id} --query <words you expect there>`, optionally with `--role link|button|textfield`."
+                );
+                let mut read = json!({"ok":true,"batchVerify":true,"ownerInputRequired":owner_input,"contentMissing":thin,"readRetried":retried,"searched":d["note"].is_string(),"next":if let Some(n)=d["note"].as_str().filter(|_| !owner_input && !thin){n}else if owner_input{"Let the owner take control for private input. Do not capture or type credentials."}else if cut_short{beginning.as_str()}else if thin{"Check the exact window and refresh a scoped snapshot. Only use a fresh photo with approved screen sharing. Never guess a target."}else{"Use only refs from this snapshot."},"windowId":id,"snapshotId":if observe{V::Null}else{json!(sid)},"title":win["title"],"app":win["app"],"complete":!thin&&d["complete"]==true&&controls.len()<600,"identityUnproven":d["identity_unproven"]==true,"controls":controls});
                 if w.unasked {
                     read["unasked"] = json!(true);
                 }
@@ -3358,7 +3472,15 @@ impl Engine {
                 // with the owner; only Escape and Tab may move away from it.
                 let leaves = text.is_none() && matches!(key, "escape" | "tab" | "shift+tab");
                 if !leaves {
-                    let labels = tokio::task::spawn_blocking(system::focused_input).await?;
+                    let mut labels = tokio::task::spawn_blocking(system::focused_input).await?;
+                    // A box that a shortcut opened can take a moment on a small computer.
+                    for wait in [100, 200, 300, 400] {
+                        if labels.is_some() || text.is_none() || sheet || cfg!(test) {
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(wait)).await;
+                        labels = tokio::task::spawn_blocking(system::focused_input).await?;
+                    }
                     // Text into a list or a button would type-select items, and a
                     // following Return could rename the wrong file.
                     let place = tokio::task::spawn_blocking(system::cursor).await?;
@@ -3892,17 +4014,108 @@ impl Engine {
         // with concurrent requests on either side of an action.
         let _guard = self.exclusive().await;
         crate::tidy::person();
+        #[cfg(windows)]
+        if op != "tidy" {
+            self.which_app_first().await?;
+        }
         #[cfg(target_os = "macos")]
         self.menu_away(r).await;
         let done = match op {
             "tidy" => self.tidy(r).await,
             "flow" => self.flow(r).await,
             "batch" => self.batch(r).await,
-            _ => self.one(r).await,
+            _ => {
+                let done = self.in_its_box(r).await;
+                #[cfg(windows)]
+                if done.is_ok() {
+                    self.which_app_now(r).await?;
+                }
+                done
+            }
         };
         // An agent that asks for a window in front wants it to stay there.
         if op == "window" {
             self.loan.lock().unwrap().take();
+        }
+        done
+    }
+    /// Whether the box of Windows that asks for an app is there because of an agent, and gone now.
+    #[cfg(windows)]
+    pub async fn which_app(&self) -> Result<bool> {
+        if tokio::task::spawn_blocking(windows::which_app)
+            .await?
+            .is_none()
+        {
+            return Ok(false);
+        }
+        let opened = self.file.lock().unwrap().map(|at| at.elapsed());
+        let theirs = crate::tidy::person().is_some_and(|p| opened.is_none_or(|o| p < o));
+        ensure!(
+            !theirs,
+            "Windows asks the user which app should open a file, and no other window gets any keys while that box is there. Nothing was done. Ask the user to answer it, then go on."
+        );
+        Ok(tokio::task::spawn_blocking(windows::which_app_away).await?)
+    }
+    /// Before a step: the box can have come up late.
+    #[cfg(windows)]
+    async fn which_app_first(&self) -> Result<()> {
+        ensure!(
+            !self.which_app().await?,
+            "{} This step was not done.",
+            windows::WHICH_APP
+        );
+        Ok(())
+    }
+    /// After a step in the Explorer that opens a file. The box takes a moment to come.
+    #[cfg(windows)]
+    async fn which_app_now(&self, r: &V) -> Result<()> {
+        let id = string(&r["windowId"]);
+        let opens = r["double"] == true || matches!(string(&r["key"]), "return" | "enter");
+        let slot = {
+            let all = self.windows.lock().unwrap();
+            let one = all.iter().find(|(w, _)| w == id && opens);
+            one.map(|(_, w)| w.clone())
+        };
+        let Some(slot) = slot else { return Ok(()) };
+        let owner = slot.lock().await.owner.clone();
+        if !owner.is_some_and(|o| o.1.eq_ignore_ascii_case("explorer.exe")) {
+            return Ok(());
+        }
+        *self.file.lock().unwrap() = Some(Instant::now());
+        let before = (system::front_window(), windows::in_front());
+        for _ in 0..12 {
+            ensure!(!self.which_app().await?, "{}", windows::WHICH_APP);
+            // What was opened is there: another window, or another folder in this one.
+            let now = (system::front_window(), windows::in_front());
+            if now != before || window_number(id) != Some(now.0) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        Ok(())
+    }
+    /// One step. When the person had the front since the last one, the box that a shortcut opened for
+    /// this step is opened again first.
+    async fn in_its_box(&self, r: &V) -> Result<V> {
+        let old = self.way.lock().unwrap().take();
+        let shortcut = string(&r["op"]) == "press";
+        if !shortcut || cfg!(test) {
+            return self.one(r).await;
+        }
+        let id = string(&r["windowId"]);
+        let wins = self.read_list().await?;
+        let win = wins.iter().find(|w| w["windowId"] == id);
+        let app = win.map(|w| string(&w["app"])).unwrap_or_default();
+        if let Some(way) = &old
+            && (way.left || win.is_some_and(|w| w["focused"] != true))
+        {
+            for step in way.again(app, r) {
+                self.one(&step).await?;
+            }
+        }
+        let done = self.one(r).await;
+        if done.as_ref().is_ok_and(|d| d["ok"] != false) {
+            *self.way.lock().unwrap() = Way::after(old, app, r);
         }
         done
     }
@@ -4681,6 +4894,46 @@ mod tests {
             out.len()
         };
         assert_eq!((count(false), count(true)), (600, 1500));
+    }
+    #[test]
+    fn a_box_that_closed_is_opened_again() {
+        let key = |k: &str| json!({"op":"press","windowId":"w-1","key":k,"for":"a"});
+        let text = |t: &str| json!({"op":"press","windowId":"w-1","text":t,"for":"a"});
+        for (app, k) in [
+            ("chrome.exe", "ctrl+l"),
+            ("explorer.exe", "ctrl+l"),
+            ("Safari", "cmd+l"),
+        ] {
+            let way = Way::after(None, app, &key(k)).unwrap();
+            // The old address is selected again, so the new one takes its place.
+            let again = way.again(app, &text("example.com"));
+            assert_eq!(again, [key(k)], "{app}");
+            let way = Way::after(Some(way), app, &text("example.com")).unwrap();
+            // The Explorer forgets what was typed, and return would open the file behind it.
+            assert_eq!(
+                way.again(app, &key("return")),
+                [key(k), text("example.com")]
+            );
+            // These have nothing to do with the box, or leave it.
+            assert!(way.again(app, &key("escape")).is_empty());
+            assert!(way.again(app, &key(k)).is_empty());
+            let mut other = text("x");
+            other["windowId"] = json!("w-2");
+            assert!(way.again(app, &other).is_empty());
+            let named = json!({"op":"press","windowId":"w-1","text":"x","into":"@e1"});
+            assert!(way.again(app, &named).is_empty());
+            // It is over with return, a click or a named box.
+            assert!(Way::after(Some(way), app, &key("return")).is_none());
+        }
+        // In an editor the same keys select one more line, or put it in the middle.
+        for (app, k) in [
+            ("Code.exe", "ctrl+l"),
+            ("WINWORD.EXE", "ctrl+e"),
+            ("Notes", "cmd+l"),
+        ] {
+            assert!(Way::after(None, app, &key(k)).is_none(), "{app}");
+        }
+        assert!(Way::after(None, "chrome.exe", &text("x")).is_none());
     }
     #[test]
     fn punctuation_shortcuts_are_keys() {

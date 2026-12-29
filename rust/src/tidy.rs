@@ -1068,6 +1068,11 @@ impl Engine {
         let Some(loan) = self.loan.lock().unwrap().take() else {
             return;
         };
+        if let Some(way) = self.way.lock().unwrap().as_mut()
+            && way.window == loan.with
+        {
+            way.left = true;
+        }
         let by = loan.by;
         let Ok(wins) = self.live_windows().await else {
             return;
@@ -1386,6 +1391,9 @@ impl Engine {
         static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
         let _one = ONE.lock().await;
         self.pages_after(true).await?;
+        // One that belongs to the user stays.
+        #[cfg(windows)]
+        let _ = self.which_app().await;
         let who = string(&r["for"]).to_owned();
         // The agent forgot it: nobody is there to answer a question.
         let alone_now = r["alone"] == true;
@@ -1573,6 +1581,24 @@ impl Engine {
                     } else {
                         // A question from last time is still there: closing again adds nothing.
                         let asked = blocking(move || native::window_asks(pid, wid)).await?;
+                        // A browser that goes on where it left off brings the pages of its last
+                        // window back. Those that were closed one by one stay closed.
+                        #[cfg(windows)]
+                        if !asked
+                            && validation::browser(&o.app)
+                            && wins.iter().filter(|w| pid_of(w) == pid).count() == 1
+                        {
+                            let all = blocking(move || native::tab_ids(pid, wid)).await?;
+                            for tab in all.unwrap_or_default() {
+                                let n = blocking(move || native::tab_by(pid, wid, tab)).await?;
+                                let Some(n) = n else { continue };
+                                let done = self.close_tab(pid, id, n, alone_now).await;
+                                native::tab_forget(n);
+                                if !done && blocking(move || native::window_asks(pid, wid)).await? {
+                                    break;
+                                }
+                            }
+                        }
                         !asked
                             && blocking(move || native::window_close(pid, wid)).await?
                             && (self.gone(&mut wins, pid, id).await?

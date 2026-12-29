@@ -83,6 +83,8 @@ impl Shell {
         });
         let out = Arc::new(Mutex::new(Output::default()));
         let sink = out.clone();
+        #[cfg(windows)]
+        let mut answer = Some(writer.clone());
         std::thread::spawn(move || {
             let mut buf = [0; 4096];
             while let Ok(n) = reader.read(&mut buf) {
@@ -91,6 +93,15 @@ impl Shell {
                 }
                 let mut out = sink.lock().unwrap();
                 out.bytes.extend_from_slice(&buf[..n]);
+                // The console of Windows asks where the cursor is before it starts anything, and
+                // waits for that. It is at the beginning.
+                #[cfg(windows)]
+                if answer.is_some()
+                    && out.bytes.windows(4).any(|b| b == b"\x1b[6n")
+                    && let Some(tell) = answer.take()
+                {
+                    let _ = tell.try_send(b"\x1b[1;1R".to_vec());
+                }
                 let len = out.bytes.len();
                 if len > 65536 {
                     out.truncated = true;
@@ -182,7 +193,9 @@ pub async fn run(
         .context("Shell closed")?;
     let output = std::mem::take(&mut *s.out.lock().unwrap());
     let text = String::from_utf8_lossy(&output.bytes);
-    let text = regex::Regex::new(r"\x1b\[[0-?]*[ -/]*[@-~]")?.replace_all(&text, "");
+    // Colours, places, and the name for the title bar.
+    let text = regex::Regex::new(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(\x07|\x1b\\)?")?
+        .replace_all(&text, "");
     let text: String = text
         .chars()
         .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
@@ -194,4 +207,34 @@ pub async fn run(
     Ok(
         json!({"ok":true,"id":id,"idleTimeoutMs":300000,"exitCode":exit,"output":text,"truncated":output.truncated}),
     )
+}
+#[cfg(test)]
+#[tokio::test]
+async fn a_terminal_answers() -> Result<()> {
+    let shell = Mutex::new(HashMap::new());
+    let (stop, _) = watch::channel(false);
+    let ask = async |r: V| run(&shell, &r, &stop, None).await;
+    let id = ask(json!({"action":"open","waitMs":2500})).await?["id"].take();
+    let line = json!({"action":"line","id":id,"line":"echo ('ab'+'cd')","waitMs":1500});
+    #[cfg(unix)]
+    let line = {
+        let mut line = line;
+        line["line"] = json!("echo ab'c'd");
+        line
+    };
+    let mut said = String::new();
+    let mut step = line;
+    for _ in 0..12 {
+        let r = ask(step).await?;
+        said += string(&r["output"]);
+        if said.contains("abcd") {
+            break;
+        }
+        step = json!({"action":"read","id":id,"waitMs":800});
+    }
+    assert!(said.contains("abcd"), "{said:?}");
+    assert!(!said.contains("]0;"), "{said:?}");
+    let closed = ask(json!({"action":"close","id":id})).await?;
+    assert_eq!(closed["closed"], true);
+    Ok(())
 }

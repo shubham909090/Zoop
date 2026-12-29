@@ -14,7 +14,9 @@ static void panel(int x,int y,int w,int h,int opacity) {
 static BOOL CALLBACK monitor(HMONITOR m,HDC dc,LPRECT r,LPARAM data){
     (void)m;(void)dc;(void)data;
     int x=r->left,y=r->top,w=r->right-x,h=r->bottom-y;
-    panel(x,y,w,h,14);
+    // Inside of the lines: a window as large as the screen makes Windows say that a full-screen app
+    // runs, and then it holds back the notifications, and Zoop takes the person for busy.
+    panel(x+3,y+3,w-6,h-6,14);
     panel(x,y,w,3,155);panel(x,r->bottom-3,w,3,155);
     panel(x,y,3,h,155);panel(r->right-3,y,3,h,155);
     return TRUE;

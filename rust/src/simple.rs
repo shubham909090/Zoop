@@ -919,8 +919,8 @@ fn call_name(name: &str, args: &V) -> String {
     format!("{name} {}", said.collect::<Vec<_>>().join(" "))
 }
 /// The control a call means, as the model wrote it.
-const CONTROL: [&str; 9] = [
-    "control", "id", "name", "label", "field", "element", "ref", "number", "into",
+const CONTROL: [&str; 10] = [
+    "control", "id", "name", "label", "field", "element", "ref", "number", "into", "target",
 ];
 fn wanted(args: &V) -> String {
     arg(args, &CONTROL)
@@ -4728,7 +4728,18 @@ impl Simple {
                 listing(&wins)
             }
             "open_app" => {
-                const NAMES: [&str; 6] = ["name", "app", "app_name", "application", "path", "file"];
+                const NAMES: [&str; 10] = [
+                    "name",
+                    "app",
+                    "app_name",
+                    "application",
+                    "path",
+                    "file",
+                    "open",
+                    "url",
+                    "address",
+                    "target",
+                ];
                 self.open_app(&arg(args, &NAMES)).await?
             }
             "files" => self.chore(args).await?,
@@ -6567,7 +6578,9 @@ impl Simple {
                     _ => format!("the text that is in {}", c.called()),
                 };
                 let line = short(like(&had, &text), 60);
-                let fresh = match writes(&self.app) {
+                // A file that has its name was opened for what is in it.
+                let saved = self.title.contains('.');
+                let fresh = match writes(&self.app) && !saved {
                     true => format!("\nIf it is for a new document: press_key {more} first."),
                     false => String::new(),
                 };

@@ -6,7 +6,7 @@ import { spawn, execFileSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 
 const [bin, flag] = process.argv.slice(2);
 if (flag !== '--disposable') throw Error('Only on a throwaway computer: add --disposable');
@@ -307,6 +307,31 @@ if (win) await job('the person keeps the front', async () => {
   need(/in-front/.test(now), `after a key: ${now}`);
 });
 
+// One command of the CLI, as another agent gives them: time goes by between two of them.
+function cli(...args) {
+  const t = Date.now();
+  let said;
+  try { said = execFileSync(bin, ['--json', 'local', ...args], { encoding: 'utf8' }); } catch (e) { said = `${e.stdout || e.stderr || e}`; }
+  console.log(`   [cli ${Date.now() - t} ms] ${args.join(' ')} -> ${said.slice(0, 240).replace(/\s+/g, ' ')}`);
+  return said;
+}
+if (win) await job('a box that closes when the person goes on', async () => {
+  // Between a shortcut and what is typed after it, the window of the person is in front again. Then
+  // a browser forgets what was selected in its address, and the Explorer closes the box for it.
+  const back = async (after) => { for (let i = 0; i < 12; i++) { if (/in-front/.test(front())) return; await pause(400); } throw Error(`their window did not come back after ${after}`); };
+  const go = async (id, address, title) => {
+    works('in-front');
+    for (const step of [['press', id, 'ctrl+l'], ['type', id, address]]) { cli(...step); await back(step[0]); }
+    cli('press', id, 'enter');
+    need(await until(() => windows().some((w) => w.windowId === id && w.title.includes(title))), `not there: ${windows().find((w) => w.windowId === id)?.title}`);
+  };
+  await call('open_website', { url: `${site}/todo` });
+  await go(windows().find((w) => /My tasks/.test(w.title)).windowId, `${site}/table`, 'Invoices');
+  mkdirSync(join(folder, 'Papers'), { recursive: true });
+  await call('open_app', { name: join(folder, 'Papers') });
+  await go(windows().find((w) => /Papers/.test(w.title)).windowId, folder, basename(folder));
+});
+
 await job('a double click, and Enter after typing', async () => {
   let r = await call('open_website', { url: `${site}/play` });
   r = await call('click', { control: 'Card', button: 'double' });
@@ -505,6 +530,18 @@ if (win) await job('a file that no app here opens', async () => {
   need(!(await call('press_key', { key: 'ctrl+end' })).failed, 'no key arrives any more');
 });
 
+if (win) await job('Windows asks which app should open a file', async () => {
+  writeFileSync(join(folder, 'Papers', 'Plan.zqx'), 'x');
+  let r = await call('open_app', { name: join(folder, 'Papers') });
+  const file = /Plan\.zqx/.test(r.text) ? 'Plan.zqx' : 'Plan';
+  r = await call('click', { control: file, button: 'double' });
+  // On a slow computer the box comes after the answer. Then the next step tells of it.
+  if (!r.failed) { await pause(3000); r = await call('press_key', { key: 'home' }); }
+  need(r.failed && /asked in a box which app/.test(r.text), 'it does not say that Windows asks for an app');
+  r = await call('open_app', { name: join(folder, 'Papers', 'Dear Ana.txt') });
+  need(!(await call('press_key', { key: 'ctrl+end' })).failed, 'no key arrives any more');
+});
+
 await job('make a folder', async () => {
   const papers = join(folder, 'Papers');
   let r = await call('open_app', { name: papers });
@@ -639,6 +676,26 @@ if (win) await job('a page and a link of it next to the window of the person', a
   const left = windows().filter((w) => /edge/i.test(w.app) && !/Year in Review|Welcome/.test(w.title)).map((w) => w.title);
   console.log(`   [left] ${left.join(' | ')}`);
   need(left.length === 1 && /^Of the person(?! and)/.test(left[0]), `left open: ${left.join(', ')}`);
+});
+
+if (win) await job('a browser that goes on where it left off', async () => {
+  // Its last window was closed by Zoop, and the pages in it are not wanted back.
+  const quit = async () => { try { execFileSync('taskkill', ['/im', 'msedge.exe'], { stdio: 'ignore' }); } catch {} await pause(3000); try { execFileSync('taskkill', ['/f', '/im', 'msedge.exe'], { stdio: 'ignore' }); } catch {} await pause(1000); };
+  await quit();
+  execFileSync('reg', ['add', 'HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge', '/v', 'RestoreOnStartup', '/t', 'REG_DWORD', '/d', '1', '/f']);
+  await call('open_website', { url: `${site}/play` });
+  await call('click', { control: 'More' });
+  await pause(1500);
+  await call('clean_up');
+  await until(() => !windows().some((w) => /edge/i.test(w.app)));
+  await pause(2500);
+  await call('open_website', { url: `${site}/todo` });
+  await pause(4000);
+  const open = windows().filter((w) => /edge/i.test(w.app)).map((w) => w.title);
+  console.log(`   [open] ${open.join(' | ')}`);
+  need(open.some((w) => /My tasks/.test(w)), 'the page did not open');
+  need(!open.some((w) => /My tasks and \d+ more|Play|Report/.test(w)), 'pages that were closed are there again');
+  await call('clean_up');
 });
 
 p.kill();
