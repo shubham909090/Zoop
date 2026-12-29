@@ -6547,7 +6547,9 @@ impl Simple {
                 shown = shown.replacen(&done, &format!("{done}{other}"), 1);
             }
         }
-        if !enter && lost.is_empty() && unsaved(&self.app, &self.title) {
+        if !enter && lost.is_empty() && self.typing.save {
+            lost = " To save it now: press_key return.".to_owned();
+        } else if !enter && lost.is_empty() && unsaved(&self.app, &self.title) {
             let key = if MAC { "cmd+s" } else { "ctrl+s" };
             lost = format!(" It is in no file yet. To save it: press_key {key}.");
         }
@@ -6776,10 +6778,12 @@ impl Simple {
         rest["text"] = json!(name);
         rest["window"] = json!(window);
         if wanted(args).is_empty() {
-            let mut boxes = self.controls.iter().filter(|c| is_field(&c.role));
-            let first = boxes.find(|c| c.window == window && !c.label.is_empty());
+            let own = |c: &&Control| c.window == window && is_field(&c.role) && !c.label.is_empty();
+            let all: Vec<_> = self.controls.iter().filter(own).collect();
+            // The box for the name has the cursor when the panel opens.
+            let on = all.iter().find(|c| c.state.contains(" focused"));
             rest["control"] = json!(
-                first
+                on.or(all.first())
                     .context("Nothing was typed: name the text box.")?
                     .label
             );
