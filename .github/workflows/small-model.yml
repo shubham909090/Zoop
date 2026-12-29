@@ -1,0 +1,96 @@
+name: Small model
+# A small open model (Ollama, no graphics card) does real jobs in the real apps of GitHub's throwaway
+# Windows computers with the released app. The list of jobs: rust/qa-small-model-real.mjs
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release to install
+        required: true
+        default: zoop-v0.8.0
+      ref:
+        description: Branch or commit with rust/qa-small-model-real.mjs
+        required: true
+        default: zoop/rust-release-candidate
+      model:
+        description: Model of Ollama
+        required: true
+        default: qwen3:8b
+      only:
+        description: Only these jobs (names with commas)
+        required: false
+permissions:
+  contents: write # only to see a draft release: a build that is still being tested
+jobs:
+  windows:
+    if: github.ref == 'refs/heads/main'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, windows-11-arm]
+        part: [1, 2, 3]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - name: Get the model
+        shell: pwsh
+        env:
+          MODEL: ${{ inputs.model }}
+          ARCH: ${{ matrix.os == 'windows-11-arm' && 'arm64' || 'amd64' }}
+        run: |
+          curl.exe -sSfL -o ollama.zip "https://github.com/ollama/ollama/releases/latest/download/ollama-windows-$env:ARCH.zip"
+          mkdir ollama | Out-Null
+          tar.exe -xf ollama.zip -C ollama
+          $env:OLLAMA_FLASH_ATTENTION = '1'; $env:OLLAMA_NUM_PARALLEL = '1'; $env:OLLAMA_KEEP_ALIVE = '-1'
+          Start-Process "$pwd\ollama\ollama.exe" -ArgumentList serve -WindowStyle Hidden
+          Start-Sleep 5
+          & "$pwd\ollama\ollama.exe" pull $env:MODEL 2>&1 | Select-Object -Last 1
+      - name: Put away the first-run questions of Windows
+        shell: pwsh
+        run: |
+          New-Item 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\OOBE' -Force | New-ItemProperty -Name DisablePrivacyExperience -Value 1 -PropertyType DWord -Force | Out-Null
+          Get-Process | Where-Object { $_.ProcessName -match 'WWAHost|OOBE|CloudExperience' } | Format-Table Id, ProcessName, MainWindowTitle -AutoSize
+          Get-Process WWAHost, UserOOBEBroker -ErrorAction SilentlyContinue | Stop-Process -Force
+          # A browser somebody already uses: no welcome tour.
+          New-Item 'HKLM:\SOFTWARE\Policies\Microsoft\Edge' -Force | New-ItemProperty -Name HideFirstRunExperience -Value 1 -PropertyType DWord -Force | Out-Null
+      - name: Install
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          gh release download $env:TAG -R $env:GITHUB_REPOSITORY -p Zoop-Setup-x64.exe -D setup
+          Start-Process setup/Zoop-Setup-x64.exe -ArgumentList /S -Wait
+          $app = "$env:LOCALAPPDATA\Programs\Zoop"
+          Get-ChildItem $app -Recurse -File | Select-Object -ExpandProperty FullName
+          # This computer's owner is the test: the choice the app saves for "Always allow".
+          & "$app\zoop.exe" --version
+          Start-Process "$app\zoop.exe" -ArgumentList --background
+          Start-Sleep 8
+          Get-Process | Where-Object MainWindowTitle | Format-Table Id, ProcessName, MainWindowTitle -AutoSize
+          Get-ChildItem "$env:APPDATA\Zoop Lab"
+          Get-Process zoop | Stop-Process -Force
+          Start-Sleep 1
+          $p = "$env:APPDATA\Zoop Lab\preferences.json"
+          if (Test-Path $p) { Get-Content $p }
+          Set-Content -LiteralPath $p -Value '{"sounds":true,"remember":true,"localTrust":true}' -NoNewline
+          Start-Process "$app\zoop.exe" -ArgumentList --background
+          Start-Sleep 6
+          & "$app\cli\zoop.exe" local start
+          # On a first day Windows 11 opens its Start menu by itself.
+          (New-Object -ComObject WScript.Shell).SendKeys('{ESC}')
+      - name: Real jobs
+        shell: pwsh
+        env:
+          MODEL: ${{ inputs.model }}
+          ONLY: ${{ inputs.only }}
+          PART: ${{ matrix.part }}/3
+          SHOW: 1
+        run: |
+          $watch = 'while (1) { Get-Process wsl -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 1 }'
+          Start-Process pwsh -WindowStyle Hidden -ArgumentList '-NoProfile', '-Command', $watch
+          node rust/qa-small-model-real.mjs "$env:LOCALAPPDATA\Programs\Zoop\cli\zoop.exe" $env:MODEL $env:ONLY
