@@ -299,6 +299,16 @@ async fn brought_back(t: &Tabs, wid: usize, now: Option<&[i64]>) -> Result<Vec<i
 fn used(id: &str) -> bool {
     TABS.lock().unwrap().get(id).is_some_and(|t| t.used)
 }
+/// A question holds this window, and it is not only the last one that is going away.
+async fn still_asks(pid: u32, wid: usize) -> Result<bool> {
+    for _ in 0..8 {
+        if !blocking(move || native::window_asks(pid, wid)).await? {
+            return Ok(false);
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    Ok(true)
+}
 /// The person was in this window, now or before. What is typed in there can be theirs, so no
 /// question about it is answered for them.
 fn been_there(id: &str) -> bool {
@@ -1638,7 +1648,8 @@ impl Engine {
                         continue;
                     } else {
                         // A question from last time is still there: closing again adds nothing.
-                        let asked = blocking(move || native::window_asks(pid, wid)).await?;
+                        // The one of the window before it is only just going away.
+                        let asked = still_asks(pid, wid).await?;
                         !asked && self.close_window(&mut wins, pid, id, alone_now).await?
                     };
                     if gone {
@@ -1930,13 +1941,24 @@ impl Engine {
         // time, they could throw away what was typed.
         let safari = |w: &V| w["windowId"] == id && w["app"] == "Safari";
         let again = cfg!(target_os = "macos") && wins.iter().any(safari);
-        let mut told = 0;
-        for _ in 0..12 {
+        let (mut told, start) = (0, Instant::now());
+        let mut tries = 0;
+        while start.elapsed() < Duration::from_secs(12) {
             self.check()?;
             if blocking(asks).await? {
-                if alone || !blocking(move || native::leave_page(pid, wid)).await? {
+                if alone {
                     return Ok(false);
                 }
+                // It comes up without its buttons, and the last one takes a moment to go away.
+                if !blocking(move || native::leave_page(pid, wid)).await? {
+                    tries += 1;
+                    if tries > 8 {
+                        return Ok(false);
+                    }
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                    continue;
+                }
+                tries = 0;
             } else {
                 // The person can have gone to it meanwhile.
                 if told == 4 || told > 0 && (!again || used(id)) {
@@ -1957,8 +1979,7 @@ impl Engine {
     async fn close_tab(&self, pid: u32, id: &str, n: i64, alone: bool) -> bool {
         let wid = number(id);
         let alone = alone || been_there(id);
-        let asks = move || native::window_asks(pid, wid);
-        let asked = blocking(asks).await.unwrap_or(true);
+        let asked = still_asks(pid, wid).await.unwrap_or(true);
         let close = move || native::tab_close(pid, wid, n);
         let mut done = blocking(close).await.unwrap_or(-2);
         if done == -1 && self.pause().await.is_ok() {
@@ -1985,7 +2006,17 @@ impl Engine {
         }
         let leave = move || native::window_asks(pid, wid) && native::leave_page(pid, wid);
         // What the user wrote in there is theirs to give up, and so is any other question.
-        if done == -2 && !alone && !asked && !used(id) && blocking(leave).await.unwrap_or(false) {
+        let mut left = false;
+        if done == -2 && !alone && !asked && !used(id) {
+            for _ in 0..6 {
+                left = blocking(leave).await.unwrap_or(false);
+                if left {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+        }
+        if left {
             tokio::time::sleep(Duration::from_millis(500)).await;
             let there = blocking(move || native::tab_there(pid, wid, n)).await;
             if !there.unwrap_or(true) {
@@ -2105,19 +2136,26 @@ impl Engine {
             if !show {
                 let id = string(&one["windowId"]).to_owned();
                 let (pid, wid) = (pid_of(one), number(&id));
-                // With one page in it, nothing came back from the last time.
-                let tabs = blocking(move || native::tab_ids(pid, wid)).await?;
-                let mut sure = !first || tabs.as_ref().is_some_and(|t| t.len() == 1);
-                // Safari shows no tabs when there is one. Then it has to be the page asked for.
-                if !sure && string(&one["app"]) == "Safari" && tabs.is_some_and(|t| t.is_empty()) {
-                    for _ in 0..15 {
-                        let at = blocking(move || native::page(pid, wid)).await?;
-                        sure = at.is_some_and(|(at, _)| same_page(&at, string(&r["app"])));
-                        if sure {
-                            break;
-                        }
-                        tokio::time::sleep(Duration::from_millis(200)).await;
+                // With one page in it, nothing came back from the last time. Safari shows no tabs
+                // when there is one: then it has to be the page asked for, which can take a while.
+                let (mut sure, start) = (!first, Instant::now());
+                while !sure {
+                    let tabs = blocking(move || native::tab_ids(pid, wid)).await?;
+                    sure = tabs.as_ref().is_some_and(|t| t.len() == 1);
+                    let bare = tabs.as_ref().is_some_and(Vec::is_empty);
+                    if sure || !bare && tabs.is_some() || bare && one["app"] != "Safari" {
+                        break;
                     }
+                    let mut web = false;
+                    if bare && let Some((at, _)) = blocking(move || native::page(pid, wid)).await? {
+                        sure = same_page(&at, string(&r["app"]));
+                        web = at.starts_with("http");
+                    }
+                    let most = Duration::from_secs(if bare && !web { 9 } else { 3 });
+                    if sure || start.elapsed() > most {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(200)).await;
                 }
                 self.came_up(r, string(&one["app"]), before, wins, since, sure);
                 self.look_at_tabs(&id, false).await?;

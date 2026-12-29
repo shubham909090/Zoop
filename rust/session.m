@@ -1528,21 +1528,32 @@ static NSURL *zoop_first_file(AXUIElementRef list) {
     }
     return nil;
 }
+// The folder that a row is in: one that is open in the list, or that of the list itself, `place`. The
+// rows can also stand below a heading, which is no folder. Nil when it does not tell.
+static NSString *zoop_folder_of(AXUIElementRef row, NSString *place) {
+    id level = zoop_attr(row,kAXDisclosureLevelAttribute), by = zoop_attr(row,kAXDisclosedByRowAttribute);
+    if (![level isKindOfClass:NSNumber.class]) return nil;
+    if (!by) return [level intValue] ? nil : place;
+    int some = 60;
+    NSString *name = nil;
+    NSURL *at = zoop_file_of((__bridge AXUIElementRef)by,0,&some,&name);
+    if (at) return at.path;
+    return [zoop_attr((__bridge AXUIElementRef)by,kAXDisclosureLevelAttribute) isEqual:@0] ? place : nil;
+}
 // All that is selected in a list, one line each, whatever it is: the next key goes to all of it. Its
-// path, or the folder `place` of the list, "//" and its name when Finder has no path for it. "?" when
-// nothing tells what it is, as in a folder that is open in the list.
+// path, or its folder, "//" and its name when Finder has no path for it. "?" when nothing tells.
 static NSArray<NSString *> *zoop_selected(AXUIElementRef list, NSString *place, BOOL *folder) {
     BOOL rows = ![zoop_words(list,kAXRoleAttribute) isEqual:@"AXList"];
-    id first = rows ? [zoop_rows_of(list,NO) firstObject] : nil;
-    id top = first ? zoop_attr((__bridge AXUIElementRef)first,kAXDisclosureLevelAttribute) : nil;
     NSMutableArray *found = [NSMutableArray array];
     for (id one in zoop_rows_of(list,YES)) {
         int some = 60;
         NSString *name = nil, *line = @"?";
         NSURL *at = zoop_file_of((__bridge AXUIElementRef)one,0,&some,&name);
-        BOOL own = !rows || (top && [zoop_attr((__bridge AXUIElementRef)one,kAXDisclosureLevelAttribute) isEqual:top]);
         if (at.path) line = at.path;
-        else if (place && own && name.length && ![name containsString:@"/"]) line = [NSString stringWithFormat:@"%@//%@",place,name];
+        else if (place && name.length && ![name containsString:@"/"]) {
+            NSString *in = rows ? zoop_folder_of((__bridge AXUIElementRef)one,place) : place;
+            if (in) line = [NSString stringWithFormat:@"%@//%@",in,name];
+        }
         [found addObject:line];
         if (found.count == 1) *folder = at.path && at.hasDirectoryPath;
         if (found.count >= 200) break;
