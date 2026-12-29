@@ -103,22 +103,24 @@ pub fn launch(name: &str) -> Result<String> {
     open(&format!(r"shell:AppsFolder\{id}"), "")?;
     Ok(found)
 }
-/// Opens a file that is no program with the app that this computer has for it.
-pub fn open_document(path: &str) -> Result<()> {
+/// Opens a file that is no program with the app that this computer has for it. Says which app shows
+/// it only when that is its folder.
+pub fn open_document(path: &str) -> Result<String> {
+    let folder = || show_path(path).map(|_| "File Explorer".to_owned());
     let ours = crate::validation::windows_path(path) && crate::validation::document(path);
     anyhow::ensure!(ours, "Not a document");
     if !std::path::Path::new(path).is_file() {
-        return show_path(path);
+        return folder();
     }
     let kind = path.rsplit('.').next().unwrap_or_default().to_lowercase();
     if has_app(&kind) {
-        return open(path, "").or_else(|_| show_path(path));
+        return open(path, "").map(|_| String::new()).or_else(|_| folder());
     }
     anyhow::ensure!(
         crate::validation::plain_text(&kind),
         "No app on this computer opens .{kind} files, so nothing was opened. Tell the user."
     );
-    open("notepad.exe", &format!("\"{path}\""))
+    open("notepad.exe", &format!("\"{path}\"")).map(|_| String::new())
 }
 /// Whether an app here opens files with this ending. Without one Windows puts up its box "Pick an
 /// app". That box is in no list of windows, and while it is there no other window gets any keys.
@@ -167,14 +169,15 @@ pub fn show_path(path: &str) -> Result<()> {
 pub fn open(target: &str, argument: &str) -> Result<()> {
     use ::windows::{
         Win32::UI::{Shell::*, WindowsAndMessaging::SW_SHOWNORMAL},
-        core::{HSTRING, PCWSTR, w},
+        core::{HSTRING, PCWSTR},
     };
     let _com = Apartment::new()?;
     let (target, argument) = (HSTRING::from(target), HSTRING::from(argument));
     let mut what = SHELLEXECUTEINFOW {
         cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
         fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
-        lpVerb: w!("open"),
+        // None: what a double click does. Paint has no "open" for a picture, only "edit".
+        lpVerb: PCWSTR::null(),
         lpFile: PCWSTR(target.as_ptr()),
         lpParameters: PCWSTR(argument.as_ptr()),
         nShow: SW_SHOWNORMAL.0,

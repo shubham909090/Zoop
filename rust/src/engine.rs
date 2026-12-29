@@ -1958,7 +1958,7 @@ impl Engine {
             let app = tokio::task::spawn_blocking(move || {
                 if path && crate::validation::document(&wanted) {
                     // Its app shows it, whichever that is.
-                    return windows::open_document(&wanted).map(|_| String::new());
+                    return windows::open_document(&wanted);
                 }
                 if path {
                     windows::show_path(&wanted)?;

@@ -481,7 +481,7 @@ if (win) await job('a file that no app here opens', async () => {
   need(box === '0', 'Windows asks for an app');
   writeFileSync(join(folder, 'Papers', 'Leaf.png'), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64'));
   r = await call('open_app', { name: join(folder, 'Papers', 'Leaf.png') });
-  need(!r.failed, 'a picture is not opened');
+  need(!r.failed || /No app on this computer opens \.png/.test(r.text), 'a picture is not opened');
   r = await call('open_app', { name: join(folder, 'Papers', 'Dear Ana.txt') });
   need(!(await call('press_key', { key: 'ctrl+end' })).failed, 'no key arrives any more');
 });

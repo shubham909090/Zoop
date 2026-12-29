@@ -5306,7 +5306,8 @@ impl Simple {
                 };
                 self.leave();
                 let said = format!("a new window of your own in {app}{has}");
-                return self.opened(&said, &app, &v).await;
+                let shown = self.opened(&said, &app, &v).await?;
+                return Ok(self.of_none(shown));
             }
         }
         let page =
@@ -5386,7 +5387,16 @@ impl Simple {
         let v = self.engine(json!({"op":"launch","app":app})).await?;
         let app = v["app"].as_str().unwrap_or(&app).to_owned();
         let behind = if v["behind"] == true { BEHIND } else { "" };
-        self.opened(&format!("{app}{behind}"), &app, &v).await
+        let shown = self.opened(&format!("{app}{behind}"), &app, &v).await?;
+        Ok(self.of_none(shown))
+    }
+    /// To change a file, small models open its app, and then write into an empty document.
+    fn of_none(&self, shown: String) -> String {
+        if !unsaved(&self.app, &self.title) {
+            return shown;
+        }
+        let note = "\nThis is a new, empty document. To read or change a file that is there already: open_app with its full path.\nWindow w-";
+        shown.replacen("\nWindow w-", note, 1)
     }
     /// Shows a folder, or a file in its folder, and opens it from there when it is a document. On a
     /// Mac Finder goes there: if Zoop looked into the folder itself, macOS would ask the user.
@@ -5420,7 +5430,8 @@ impl Simple {
                 }
                 done => done?,
             };
-            if validation::document(path) && v["windows"].get(0).is_some() {
+            let folder = v["app"] == "File Explorer";
+            if validation::document(path) && !folder && v["windows"].get(0).is_some() {
                 let name = path.rsplit('\\').next().unwrap_or(path);
                 let shown = self.opened(&format!("\"{name}\""), name, &v).await?;
                 return Ok(self.of_file(shown));
@@ -9988,6 +9999,25 @@ mod tests {
             ("Window\nlink \"Loading more\"", false),
         ] {
             assert_eq!(loads(list), is, "{list}");
+        }
+    }
+    #[tokio::test]
+    async fn an_empty_document_is_not_the_file_of_the_task() {
+        let (mut s, _, _, _) = scene(json!([]));
+        for (app, title, empty) in [
+            ("notepad.exe", "Untitled - Notepad", true),
+            ("TextEdit", "Untitled 2", true),
+            ("notepad.exe", "plan.txt - Notepad", false),
+            ("Safari", "Untitled", false),
+        ] {
+            (s.app, s.title) = (app.to_owned(), title.to_owned());
+            let text = s.of_none(format!("Opened it.\nWindow w-1: {title}\nWindow w-2"));
+            let told = text.starts_with("Opened it.\nThis is a new, empty document.");
+            assert_eq!(
+                told && text.contains("full path.\nWindow w-1"),
+                empty,
+                "{text}"
+            );
         }
     }
     #[tokio::test]
