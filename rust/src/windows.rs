@@ -398,7 +398,8 @@ pub fn focus_kind() -> i32 {
         let several = at
             .start
             .CurrentAriaProperties()
-            .is_ok_and(|p| p.to_string().contains("multiline=true"));
+            .is_ok_and(|p| p.to_string().contains("multiline=true"))
+            || beside::takes_lines(&at.start);
         match at.start.CurrentControlType().map_or(0, |c| c.0) {
             // Edit and ComboBox.
             50003 | 50004 if several => 2,
@@ -1234,6 +1235,20 @@ pub mod beside {
         let mut class = [0u16; 64];
         let n = unsafe { GetClassNameW(hwnd(wid), &mut class) }.max(0) as usize;
         String::from_utf16_lossy(&class[..n])
+    }
+    /// A plain box of Windows for more than one line, as in the old Notepad, or one that has some.
+    pub fn takes_lines(e: &IUIAutomationElement) -> bool {
+        const ES_MULTILINE: i32 = 4;
+        let plain = |w: HWND| {
+            class_of(w.0 as usize).to_lowercase().contains("edit")
+                && unsafe { GetWindowLongW(w, GWL_STYLE) } & ES_MULTILINE != 0
+        };
+        let value = || unsafe {
+            e.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)?
+                .CurrentValue()
+        };
+        unsafe { e.CurrentNativeWindowHandle() }.is_ok_and(plain)
+            || value().is_ok_and(|v| v.to_string().trim_end().contains(['\r', '\n']))
     }
     /// What a Store app shows while it starts. A moment later it is inside the window that stays.
     pub fn unframed(wid: usize) -> bool {

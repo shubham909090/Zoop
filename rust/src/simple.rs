@@ -2244,7 +2244,7 @@ impl Simple {
         }
         let wins = self.windows().await?;
         self.remember(&wins);
-        // Also a whole line of a list: "w-12 Notes: Trip".
+        // Also a whole line of a list: "w-12 Notes: Trip", or "Trip (Notes)" from above a window.
         let start = wanted.split([' ', ':', ',']).next().unwrap_or_default();
         let number = start.strip_prefix("w-").unwrap_or(wanted);
         let id = if !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()) {
@@ -2258,12 +2258,12 @@ impl Simple {
         let found = if found.is_empty() {
             wins.iter()
                 .filter(|w| {
+                    let (app, title) = (string(&w["app"]), string(&w["title"]));
                     contains("app", w)
                         || contains("title", w)
                         || contains("profile", w)
-                        || lower
-                            == format!("{}: {}", string(&w["app"]), string(&w["title"]))
-                                .to_lowercase()
+                        || lower == format!("{app}: {title}").to_lowercase()
+                        || lower == format!("{title} ({app})").to_lowercase()
                 })
                 .collect()
         } else {
@@ -6182,6 +6182,17 @@ impl Simple {
         if files && !wanted(args).is_empty() && !text.contains(['\n', '\t']) {
             let window = self.target(&window_of(args)).await?;
             let all = self.named(&window, &wanted(args), Kind::Field);
+            // Its box is open and has the cursor. The file next to it has the same name.
+            if let [one] = all.as_slice()
+                && is_field(&one.role)
+                && one.state.contains(" focused")
+                && self.controls.iter().any(|c| {
+                    c.window == window && self.is_file(c) && plain(&c.label) == plain(&one.label)
+                })
+            {
+                let name = json!({"text":text,"window":window,"enter":true});
+                return Box::pin(self.type_text(&name)).await;
+            }
             if let [one] = all.as_slice()
                 && self.is_file(one)
                 && one.spot.is_none()
@@ -9542,6 +9553,7 @@ mod tests {
             {"role":"textfield","name":"Search Wiki","ref":"@a:3"},
             {"role":"statictext","name":"Welcome"}]));
         wins.lock().unwrap()[0]["app"] = json!("Google Chrome");
+        wins.lock().unwrap()[0]["title"] = json!("Wiki");
         s.call("read_window", &json!({})).await;
         for part in [1, 2] {
             let args = json!({"find":"Burj Khalifa","part":part});
@@ -9557,11 +9569,26 @@ mod tests {
         )
         .await;
         assert_eq!(log.lock().unwrap()[0]["ref"], "@a:3");
-        // A window by the whole line of a list.
-        let (text, _, failed) = s
-            .call("read_window", &json!({"window":"w-1 Google Chrome: Wiki"}))
-            .await;
+        // A window by the whole line of a list, or as it is called above what is in it.
+        for name in ["w-1 Google Chrome: Wiki", "Wiki (Google Chrome)"] {
+            let (text, _, failed) = s.call("read_window", &json!({"window":name})).await;
+            assert!(!failed, "{text}");
+        }
+    }
+    #[tokio::test]
+    async fn the_box_for_the_name_of_a_file_has_the_cursor_already() {
+        let (mut s, _, wins, log) = scene(json!([
+            {"role":"option","name":"New folder","ref":"@a:1","states":["selected"]},
+            {"role":"textfield","name":"New folder","ref":"@a:2","states":["focused"]}]));
+        *wins.lock().unwrap() =
+            json!([{"windowId":"w-1","app":"explorer.exe","title":"Papers","focused":true}]);
+        s.call("read_window", &json!({})).await;
+        let name = json!({"control":"New folder","text":"Archive","enter":true});
+        let (text, _, failed) = s.call("type_text", &name).await;
         assert!(!failed, "{text}");
+        let log = log.lock().unwrap();
+        assert!(log.iter().any(|r| r["text"] == "Archive"), "{log:?}");
+        assert!(log.iter().all(|r| r["ref"].is_null()), "{log:?}");
     }
     #[tokio::test]
     async fn after_a_question_is_answered_its_window_goes_on() {

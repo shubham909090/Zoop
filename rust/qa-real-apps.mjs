@@ -442,6 +442,17 @@ await job('read a long file to its end, change one line, save it', async () => {
   await call('press_key', { key: `${mod}+s` });
   const right = all.join('\n').replace('Tuesday', 'Friday');
   need(await until(() => readFileSync(file, 'utf8').replace(/\r\n?/g, '\n').trim() === right), `the file says: ${readFileSync(file, 'utf8').slice(900, 1200)}`);
+  // One more line, the way small models do it: they name the box each time.
+  const box = last.match(/text box "([^"]+)"/)?.[1];
+  if (!box) return;
+  const line = { control: box, text: '\nBring a pen' };
+  r = await call('type_text', line);
+  need(r.failed, 'one line took the place of the whole text');
+  await call('press_key', { key: win ? 'ctrl+end' : 'cmd+down' });
+  r = await call('type_text', line);
+  need(!r.failed, 'the new line was refused');
+  await call('press_key', { key: `${mod}+s` });
+  need(await until(() => readFileSync(file, 'utf8').replace(/\r\n?/g, '\n').trim() === `${right}\nBring a pen`), `the file ends: ${readFileSync(file, 'utf8').slice(-120)}`);
 });
 
 await job('open a file by its path, and one that is not there', async () => {
@@ -467,6 +478,10 @@ await job('make a folder', async () => {
   r = await call('type_text', { text: 'Old letters', enter: true });
   need(await until(() => existsSync(join(papers, 'Old letters'))), 'the folder is not there');
   need(/Old letters/.test(r.text), 'the folder is not shown');
+  // The box for the name goes by the name that is in it, too.
+  r = await call('press_key', { key: win ? 'ctrl+shift+n' : 'cmd+shift+n' });
+  r = await call('type_text', { control: win ? 'New folder' : 'untitled folder', text: 'Bills', enter: true });
+  need(!r.failed && await until(() => existsSync(join(papers, 'Bills'))), 'the second folder has not got its name');
 });
 
 await job('drag a file into a folder', async () => {
