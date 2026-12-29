@@ -2168,6 +2168,9 @@ fn start() -> Result<()> {
         .invoke_handler(tauri::generate_handler![bridge])
         .setup(move |app| {
             system::install();
+            if let Ok(p) = profile() {
+                tidy::recall(p.join("opened.json"));
+            }
             if background {
                 hide_main(app.handle());
                 #[cfg(windows)]

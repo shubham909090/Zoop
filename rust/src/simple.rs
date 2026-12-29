@@ -24,6 +24,7 @@ const LINES: usize = 60;
 const CHARS: usize = 4500;
 const MAC: bool = cfg!(target_os = "macos");
 
+const NOWHERE: &str = "Nothing in this whole window";
 const CHANGED: &str = "The window changed, so nothing was done.";
 const SAME: &str = " Nothing in the window changed.";
 const NAMING: &str = " In Finder, return changes the name of the selected item: type_text the new name (without a control) and press return, or press escape. To open an item, click it with button double.";
@@ -45,11 +46,47 @@ const ITEM: &str = if MAC {
     " If that only selected it: to open it, click it with button double. To rename it, press_key f2, then type_text the new name (without a control) with enter true."
 };
 /// Where a file is saved. On a Mac only the name goes in there, and Zoop goes to the folder first.
-const SAVE: &str = if MAC {
-    "To save: type_text the name into \"Save As:\" with enter true. A full path works there too, e.g. ~/Documents/List.\n"
-} else {
-    "To save: type_text the name into \"File name:\" with enter true. A full path works there too, e.g. C:\\Users\\Ana\\List.txt.\n"
-};
+fn to_save(folder: &str) -> String {
+    let (name, path) = match MAC {
+        true => ("Save As:", "~/Documents/List"),
+        false => ("File name:", "C:\\Users\\Ana\\List.txt"),
+    };
+    let here = match folder {
+        "" => String::new(),
+        folder => format!("It goes into the folder \"{folder}\". "),
+    };
+    format!(
+        "To save: type_text the name into \"{name}\" with enter true. {here}For another folder type its full path and the name, e.g. {path}.\n"
+    )
+}
+/// A Save panel that is open: the name of its window, the folder it shows, and the name for the
+/// file as it was typed.
+struct Saving {
+    title: String,
+    folder: String,
+    name: String,
+}
+impl Saving {
+    /// The window has the name of the file now, so it was saved.
+    fn done(&self, title: &str) -> Option<String> {
+        let last = self.name.rsplit(['/', '\\']).next()?.trim();
+        let stem = last.rsplit_once('.').map_or(last, |(stem, _)| stem);
+        let title = title.to_lowercase();
+        (!stem.is_empty()
+            && title != self.title.to_lowercase()
+            && !title.starts_with('*')
+            && title.contains(&stem.to_lowercase()))
+        .then(
+            || match self.name.contains(['/', '\\']) || self.folder.is_empty() {
+                true => format!(" It is saved as \"{}\".", self.name.trim()),
+                false => format!(
+                    " It is saved as \"{last}\" in the folder \"{}\".",
+                    self.folder
+                ),
+            },
+        )
+    }
+}
 /// A calculator. Without this small models press one button after another.
 const SUMS: &str = "To work something out: type_text all of it at once without a control, e.g. text=\"240*15%=\".\n";
 const FRESH: &str = " For a new empty document: press_key {}.";
@@ -78,16 +115,31 @@ fn unsaved(app: &str, title: &str) -> bool {
     writes(app) && matches!(name, "untitled" | "document" | "book" | "presentation")
         || app.eq_ignore_ascii_case("notepad.exe") && title.starts_with('*') && !title.contains('.')
 }
-/// A box has several lines, and a text in their place keeps less than half of them.
-fn losing(state: &str, text: &str) -> bool {
-    let was = state.split_once(" = \"").map_or("", |(_, was)| was);
-    let was = was.rsplit_once('"').map_or(was, |(w, _)| w);
-    let lines: Vec<&str> = was.split("\\n").map(str::trim).collect();
-    let lines: Vec<&str> = lines.into_iter().filter(|l| !l.is_empty()).collect();
-    // The last one can be cut off.
-    let there = |l: &&&str| text.contains(l.trim_end_matches('…'));
-    let kept = lines.iter().filter(there).count();
-    lines.len() > 1 && kept * 2 < lines.len()
+/// There is much in a box, and a text in its place keeps less than half of it.
+fn losing(was: &str, text: &str) -> bool {
+    let lines = was.lines().map(str::trim).filter(|l| !l.is_empty());
+    let lines: Vec<&str> = lines.collect();
+    let kept = lines.iter().filter(|l| text.contains(**l)).count();
+    let size = was.trim().chars().count();
+    match lines.len() {
+        0 => false,
+        1 => size > 200 && kept == 0 && text.trim().chars().count() * 2 < size,
+        n => kept * 2 < n,
+    }
+}
+/// "Day: Friday" is meant for the line "Day: Tuesday", when there is one such line.
+fn same_label<'a>(all: &'a str, new: &str) -> Option<&'a str> {
+    let label = |l: &str| {
+        let (label, value) = l.trim().split_once(':')?;
+        let fits = (1..=40).contains(&label.chars().count()) && !value.trim().is_empty();
+        fits.then(|| label.trim().to_lowercase())
+    };
+    let own = label(new).filter(|_| !new.trim().contains('\n'))?;
+    let mut lines = all.lines().map(str::trim);
+    let one = lines.find(|l| label(l).as_ref() == Some(&own))?;
+    lines
+        .all(|l| label(l).as_ref() != Some(&own))
+        .then_some(one)
 }
 /// The line of a text that new words are most likely meant for: it begins like them.
 fn like<'a>(all: &'a str, new: &str) -> &'a str {
@@ -184,7 +236,7 @@ pub fn tools(vision: bool) -> Vec<V> {
     let mut list = vec![
         (
             "open_app",
-            "Open an app, a folder or a file and show its window.",
+            "Open an app, a folder or a file and show its window. Also to go on in another app: the others stay open.",
             schema(
                 json!({"name":text("App name, e.g. Notes, or the full path of a folder or file")}),
                 &["name"],
@@ -276,7 +328,7 @@ pub fn tools(vision: bool) -> Vec<V> {
             "clean_up",
             "The last step of a task: closes the windows, tabs and apps you opened. What was open before stays.",
             schema(
-                json!({"keep":text("Leave out, saved work is safe. Only if the user asked to leave something open for them: its title.")}),
+                json!({"user_wants_open":text("Leave out: saved work is safe. Only if the user asked to leave a window open: its title.")}),
                 &[],
             ),
         ),
@@ -333,6 +385,8 @@ struct Control {
     /// The window says it is there, and its picture could not be read there.
     told: bool,
     place: Option<&'static str>,
+    /// It is the browser's, not the page's: the address, a tab, a button next to them.
+    bar: bool,
 }
 impl Control {
     fn key(&self) -> String {
@@ -492,6 +546,15 @@ pub struct Simple {
     /// The last picture, and the window that was in front in it.
     frame: Option<(String, Option<String>)>,
     typing: Typing,
+    saving: Option<Saving>,
+    /// A text that would have replaced one of somebody: the box, and the text. Not done yet.
+    refused: Option<((String, String), String)>,
+    /// How many parts the last list had.
+    parts: usize,
+    /// The last search: the window, the words, and what came out of it.
+    found: Option<(String, String, String)>,
+    /// A window with a private field in it.
+    private: Option<String>,
     /// The window as read last, to say when an action changed nothing.
     seen: (String, u64),
     /// The first page of a window as the model was told it last.
@@ -912,6 +975,34 @@ fn number_name(name: &str) -> bool {
     name.strip_prefix('#')
         .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
+/// The text has these words, given in small letters. Shops write "£23.21" and not "price".
+fn has(text: &str, words: &str) -> bool {
+    const MONEY: [&str; 7] = [
+        "price", "prices", "cost", "costs", "cheapest", "amount", "amounts",
+    ];
+    text.to_lowercase().contains(words)
+        || words
+            .split(|c: char| !c.is_alphabetic())
+            .any(|w| MONEY.contains(&w))
+            && amount(text)
+}
+/// A sum of money: £23.21, 5 €, USD 40.
+fn amount(text: &str) -> bool {
+    const CODES: [&str; 9] = ["usd", "eur", "gbp", "inr", "chf", "rs", "rs.", "kr", "kr."];
+    let digit = |w: &str| w.starts_with(|c: char| c.is_ascii_digit());
+    let sign = |c: char| "£$€₹¥₩₽₺₫฿₴₦₱₪₡".contains(c);
+    let words: Vec<String> = text.split_whitespace().map(str::to_lowercase).collect();
+    let code = |i: usize| {
+        words
+            .get(i)
+            .is_some_and(|w| CODES.contains(&&**w) || w.chars().all(sign))
+    };
+    (0..words.len()).any(|i| {
+        let w = &words[i];
+        w.contains(sign) && w.contains(|c: char| c.is_ascii_digit())
+            || digit(w) && (code(i + 1) || i > 0 && code(i - 1))
+    })
+}
 /// The same words with or without quotes, "in row" and the colon after a label.
 fn loose(s: &str) -> String {
     let s = format!(" {} ", plain(&s.replace(['"', '“', '”', '(', ')'], " ")));
@@ -1201,6 +1292,11 @@ impl Simple {
             known: HashMap::new(),
             frame: None,
             typing: Typing::default(),
+            saving: None,
+            refused: None,
+            parts: 1,
+            found: None,
+            private: None,
             seen: Default::default(),
             tries: Default::default(),
             past: vec![],
@@ -1425,6 +1521,42 @@ impl Simple {
             ),
         }
     }
+    /// What was asked for in a window. A search that found all there is, and a part that is not
+    /// there, are told: small models go on and on with them.
+    async fn look_for(&mut self, id: &str, find: &str, part: usize) -> Result<String> {
+        self.parts = 1;
+        let mut out = self.read(id, find, part).await?;
+        if !find.is_empty() {
+            let none = out.starts_with(NOWHERE);
+            if part > 1 && (none || part > self.parts) {
+                let first = match none {
+                    true => format!("{NOWHERE} contains \"{find}\"."),
+                    false => format!("You have seen all that has \"{find}\" in it."),
+                };
+                self.parts = 1;
+                out = self.read(id, "", part).await?;
+                let part = part.min(self.parts);
+                return Ok(format!("{first} This is part {part} of the window:\n{out}"));
+            }
+            let ids = |l: &str| -> String {
+                let words = l.split(' ').filter(|w| !w.starts_with('#'));
+                words.collect::<Vec<_>>().join(" ")
+            };
+            let now = (id.to_owned(), find.to_lowercase(), ids(&out));
+            if self.found.as_ref() == Some(&now) {
+                out = format!(
+                    "You searched for \"{find}\" here before, and this is all that has it. To read all of the window, call read_window with part=1 and without find.\n{out}"
+                );
+            }
+            self.found = Some(now);
+        } else if part > self.parts {
+            out = match self.parts {
+                1 => format!("There is no part {part}: this is all of the window.\n{out}"),
+                n => format!("There is no part {part}. This is the last one, part {n}.\n{out}"),
+            };
+        }
+        Ok(out)
+    }
     async fn read(&mut self, id: &str, find: &str, page: usize) -> Result<String> {
         // What was shown on another page, or around a search, was seen as well.
         let told = self.told(id);
@@ -1566,7 +1698,7 @@ impl Simple {
                     string(&c["cell"]).eq_ignore_ascii_case(find.trim())
                         || ["name", "value", "description"]
                             .iter()
-                            .any(|k| string(&c[*k]).to_lowercase().contains(&lower))
+                            .any(|k| has(string(&c[*k]), &lower))
                 })
             })
         };
@@ -1623,7 +1755,7 @@ impl Simple {
         }
         let now = self.read_all(id).await?;
         Ok(format!(
-            "Nothing in this whole window contains \"{find}\", on no page of it: do not search for it here again.{} The window now:\n{now}",
+            "{NOWHERE} contains \"{find}\", on no page of it: do not search for it here again.{} The window now:\n{now}",
             if find.contains(['/', '\\']) || matches!(string(&v["app"]), "Finder" | "explorer.exe")
             {
                 format!(" {}", GO.trim_end())
@@ -1873,7 +2005,9 @@ impl Simple {
         self.title = title.to_owned();
         let head = format!("Window {id}: {} ({})", short(title, 80), string(&v["app"]));
         let mut out = String::new();
+        self.private.take_if(|p| p == id);
         if v["ownerInputRequired"] == true {
+            self.private = Some(id.to_owned());
             out +=
                 "This window has a private field (password or code). Ask the user to fill it in.\n";
         }
@@ -1898,8 +2032,27 @@ impl Simple {
             save = MAC && name == "The panel \"save\"";
             filing = save || MAC && name == "The panel \"open\"";
         }
-        if save {
-            out += SAVE;
+        self.saving = save.then(|| {
+            let value = |c: &V| string(&c["value"]).to_owned();
+            let is =
+                |c: &&V, names: [&str; 2]| names.contains(&string(&c["name"]).trim_matches(':'));
+            let at = all.iter().find(|c| is(c, ["Where", "Where:"]));
+            let bar = |c: &V| Some(string(&c["name"]).strip_prefix("Address: ")?.to_owned());
+            Saving {
+                title: title.to_owned(),
+                folder: at
+                    .map(value)
+                    .or_else(|| all.iter().find_map(bar))
+                    .unwrap_or_default(),
+                name: all
+                    .iter()
+                    .find(|c| is_field(string(&c["role"])) && is(c, ["Save As", "File name"]))
+                    .map(value)
+                    .unwrap_or_default(),
+            }
+        });
+        if let Some(to) = &self.saving {
+            out += &to_save(&to.folder);
         } else if filing {
             out += FOLDER;
             // The first thing such an app shows when it has nothing open.
@@ -2310,7 +2463,7 @@ impl Simple {
                 let one = words.chars().count() == 1 && words.starts_with(mark);
                 // The title bar of a document.
                 let named = *words == title && writes(&self.app);
-                if role == "statictext" && (one || named) {
+                if one && role != "heading" || named && role == "statictext" {
                     continue;
                 }
                 // Windows gives a text again for each of its parts.
@@ -2538,6 +2691,7 @@ impl Simple {
                     by: String::new(),
                     told: false,
                     place: None,
+                    bar: aside || is_page && i < page_at && top(&i),
                 }),
                 heading: false,
                 text: seen_as,
@@ -2642,10 +2796,7 @@ impl Simple {
                         .control
                         .as_ref()
                         .map_or(("", ""), |c| (c.label.as_str(), c.cell.as_str()));
-                    cell.to_lowercase() == lower
-                        || [name, &l.text]
-                            .iter()
-                            .any(|s| s.to_lowercase().contains(&lower))
+                    cell.to_lowercase() == lower || [name, &l.text].iter().any(|s| has(s, &lower))
                 })
                 .collect();
             if !hits.is_empty() {
@@ -2705,6 +2856,7 @@ impl Simple {
                 false => None,
             };
         let next = next.and_then(|i| Some((i, goes_on(&lines[i])?)));
+        self.parts = pages.len();
         let page = page.clamp(1, pages.len());
         let shown = &pages[page - 1];
         let mut joined = false;
@@ -2807,6 +2959,7 @@ impl Simple {
     async fn after_in(&mut self, done: &str, settle: u64, app: &str) -> Result<String> {
         self.frame = None;
         self.long = None;
+        let saving = self.saving.take().filter(|_| !names_it(done, "Cancel"));
         tokio::time::sleep(Duration::from_millis(settle)).await;
         let shown = async {
             let mut wins = self.windows().await?;
@@ -2913,6 +3066,12 @@ impl Simple {
             }
             let now = news.unwrap_or(now);
             let mut note = note.to_owned();
+            if let Some(saved) = saving
+                .filter(|_| self.saving.is_none() && !self.typing.panel)
+                .and_then(|s| s.done(&self.title))
+            {
+                note = saved;
+            }
             if before == self.seen && note.is_empty() {
                 note = self.picture_news(&next).await.unwrap_or(SAME.into());
             }
@@ -3006,9 +3165,29 @@ impl Simple {
             );
             return Ok(c);
         }
+        let boxes = |c: &Control| c.window == window && is_field(&c.role) && !c.bar;
+        if kind == Kind::Field && self.typing.page && !self.controls.iter().any(boxes) {
+            bail!(
+                "This page has no text box, so nothing was typed. To write in another app, go there first with open_app.\n{now}"
+            );
+        }
         if kind == Kind::Field && self.typing.fields == 0 && !self.typing.page {
             bail!("{NO_TEXT_BOX} {}\n{now}", self.openers(&window));
         }
+        // Words that were read are named as if they were a button.
+        let words = plain(
+            name.trim_start_matches("text:")
+                .trim_matches([' ', '"', '“', '”']),
+        );
+        let only = |l: &str| {
+            let text = l.strip_prefix("text: ").or(l.strip_prefix("heading: "));
+            text.is_some_and(|t| plain(t).contains(&words))
+        };
+        ensure!(
+            words.chars().count() < 4 || !now.lines().any(only),
+            "\"{}\" is only text, so nothing was done. If you wanted to read it, that is done: go on with the next step of the task.\n{now}",
+            short(&words, 60)
+        );
         // Best those that have every word of it, with their row; else a similar name.
         // Without the number: that is of a list from before.
         let low = loose(&name.replace(" in row ", " "));
@@ -3125,7 +3304,8 @@ impl Simple {
             })
         };
         let pad = ('0'..='9').all(|c| key(c).is_some()) || ('a'..='z').all(|c| key(c).is_some());
-        if !pad || self.typing.fields > 0 || text.chars().count() > 100 {
+        let private = self.private.as_deref() == Some(window);
+        if !pad || private || self.typing.fields > 0 || text.chars().count() > 100 {
             return None;
         }
         // Like the text of a box, a new number takes the place of what is there.
@@ -3199,7 +3379,7 @@ impl Simple {
             }
             // "The dropdown", where there is only one.
             let word = said.trim_start_matches("the ");
-            let mut own = here().filter(|c| kind_of(&c.role) == word);
+            let mut own = here().filter(|c| kind_of(&c.role) == word && !c.bar);
             if all.is_empty()
                 && self.typing.whole
                 && self.typing.window == window
@@ -3215,7 +3395,13 @@ impl Simple {
         if fit.is_empty() {
             fit = pick(&said).into_iter().filter(fits).collect();
         }
-        let best = if fit.is_empty() { all } else { fit };
+        let mut best = if fit.is_empty() { all } else { fit };
+        // With one tab in it, closing that and closing the window are the same.
+        let tab = |c: &&Control| c.bar && matches!(kind_of(&c.role), "tab" | "radio button");
+        if said == "close" && best.len() == 2 && here().filter(tab).count() == 1 {
+            let whole: Vec<_> = best.iter().copied().filter(|c| c.row.is_empty()).collect();
+            best = if whole.len() == 1 { whole } else { best };
+        }
         best.into_iter().cloned().collect()
     }
     /// Sends one action. If the window changed first, nothing was sent: show it again.
@@ -3250,7 +3436,10 @@ impl Simple {
                 self.open_app(&arg(args, &["name", "app", "app_name", "application"]))
                     .await?
             }
-            "clean_up" => self.clean_up(&arg(args, &["keep", "except"])).await?,
+            "clean_up" => {
+                self.clean_up(&arg(args, &["user_wants_open", "keep", "except"]))
+                    .await?
+            }
             "open_website" => {
                 self.open_website(
                     &arg(args, &["url", "address", "website", "name"]),
@@ -3270,12 +3459,8 @@ impl Simple {
                 };
                 let find = arg(args, &["find", "query", "search", "text"]);
                 self.pictures.asked = true;
-                self.read(
-                    &id,
-                    &find,
-                    count(args, "part", count(args, "page", 1)) as usize,
-                )
-                .await?
+                let part = count(args, "part", count(args, "page", 1)) as usize;
+                self.look_for(&id, &find, part).await?
             }
             "click" => {
                 // Small models give the name of a button as "button".
@@ -3689,7 +3874,7 @@ impl Simple {
         let Some(ask) = v["asks"].get(0) else {
             // Small models tidy up in the middle of a task and stop there.
             return Ok(
-                out + " Is a part of the task not done yet? Then do it now. If not, tell the user the result."
+                out + " If a part of the task is not done yet, call the tool for it now, before you answer. If all is done, tell the user the result."
             );
         };
         let id = string(&ask["windowId"]).to_owned();
@@ -3864,6 +4049,13 @@ impl Simple {
                 }
             }
             let there = there.context("Finder has no window now. Try again in a moment.")?;
+            // Another folder in a window of the user would lose their place in it.
+            let theirs = |w: &V| w["windowId"] == there["windowId"] && w["own"] != true;
+            ensure!(
+                !wins.iter().any(theirs),
+                "Finder gave you no window of your own just now, so nothing was opened. The user has this one open: {}. Use read_window with its id only if the task is about it, or try again in a moment.",
+                window_line(&there)
+            );
             let id = string(&there["windowId"]).to_owned();
             let wins = self.windows().await?;
             self.remember(&wins);
@@ -3923,10 +4115,11 @@ impl Simple {
                     && w["accessible"] != false
                     && string(&w["title"]).contains(stem)
             };
+            let open = |w: &&V| of_it(w) && validation::shows_file(string(&w["title"]), file);
             let new = |w: &&V| !known.contains_key(string(&w["windowId"]));
             // It can be open already: then its app only shows that window.
             let there = wins.iter().filter(of_it).find(new);
-            let there = there.or_else(|| wins.iter().find(of_it).filter(|_| round > 2));
+            let there = there.or_else(|| wins.iter().find(open).filter(|_| round > 2));
             if let Some(w) = there {
                 let id = string(&w["windowId"]).to_owned();
                 if new(&w) {
@@ -4541,7 +4734,12 @@ impl Simple {
         if !wanted(args).is_empty()
             && let Some((c, old)) = self.part_of_text(args).await?
         {
-            return self.change_part(&c, &old, &whole).await;
+            ensure!(
+                text.is_empty() || !whole.is_empty(),
+                "Nothing was changed: give the words that take the place of \"{}\".",
+                short(&old, 80)
+            );
+            return self.change_part(&c, &old, &whole, enter).await;
         }
         let boxed = |c: &Control| is_field(&c.role) && c.cell.is_empty() && !c.label.is_empty();
         let mut form = false;
@@ -4624,21 +4822,30 @@ impl Simple {
             return self.after(&done, 250).await;
         }
         if let Some(c) = into.as_ref().filter(|c| is_field(&c.role)) {
-            let name = format!("{}{}", c.label, c.in_row());
-            if self.written.insert((c.window.clone(), name)) && losing(&c.state, &text) {
+            let key = (c.window.clone(), format!("{}{}", c.label, c.in_row()));
+            let at = c.inner.as_ref().unwrap_or(&c.reference);
+            let had = self.texts.iter().find(|(r, _)| r == at);
+            let had = had.map_or(String::new(), |(_, all)| all.clone());
+            let again = self.refused.take() == Some((key.clone(), text.clone()));
+            if had.is_empty() || again {
+                // What is in it now is the agent's own.
+                self.written.insert(key);
+            } else if !self.written.contains(&key) && losing(&had, &text) {
+                if let Some(line) = same_label(&had, &text) {
+                    return self.change_part(c, line, text.trim(), enter).await;
+                }
+                self.refused = Some((key, text.clone()));
                 let (end, more) = match MAC {
                     true => ("cmd+down", "cmd+n"),
                     false => ("ctrl+end", "ctrl+n"),
                 };
-                let at = c.inner.as_ref().unwrap_or(&c.reference);
-                let had = self.texts.iter().find(|(r, _)| r == at);
-                let line = had.map_or("", |(_, all)| like(all, &text));
+                let line = short(like(&had, &text), 60);
                 let fresh = match writes(&self.app) {
-                    true => format!(" For a new document: press_key {more}."),
+                    true => format!("\nFor a new document: press_key {more}."),
                     false => String::new(),
                 };
                 bail!(
-                    "Nothing was typed yet: this would replace all the text that is in {}. To change only a part of it, call type_text with control set to the old words as they are there, e.g. control \"{line}\", and text set to the new ones. To add to it, press_key {end} and then type_text without a control, beginning with a new line.{fresh} To replace all of it, send the same call again.",
+                    "Not typed: it would delete the text that is in {} now. The text is still as it was.\nTo change some words of it: type_text control=\"{line}\" text=\"the new words\".\nTo add to its end: press_key {end}, then type_text without control.{fresh}\nTo delete all of it and have only this: send the same call again.",
                     c.called()
                 );
             }
@@ -4784,6 +4991,14 @@ impl Simple {
             }
             done += " Pressed Enter.";
         }
+        let named = place
+            .as_ref()
+            .map(|b| b.called.0.trim_matches(':').to_owned());
+        if let Some(to) = &mut self.saving
+            && named.is_none_or(|n| ["Save As", "File name"].contains(&&*n))
+        {
+            to.name = text.trim().to_owned();
+        }
         let mut shown = self.after(&done, if enter { 1200 } else { 250 }).await?;
         // Some boxes cut text off, correct it or do not keep it. A page can take a moment to show it.
         if let Some(was) = place.filter(|_| !enter)
@@ -4814,6 +5029,10 @@ impl Simple {
         if !self.named(&window, &said, Kind::Any).is_empty() {
             return Ok(None);
         }
+        // A number is that of a control from a list before.
+        if number_name(&plain(&said)) {
+            return Ok(None);
+        }
         let said = said.trim_start_matches("| ").trim();
         let bare = said.trim_matches(['"', '“', '”']);
         let mut hits = vec![];
@@ -4828,13 +5047,15 @@ impl Simple {
                 let lines: Vec<&str> = all.lines().map(str::trim).collect();
                 let same = |l: &&&str| l.to_lowercase() == words.to_lowercase();
                 let whole: Vec<&&str> = lines.iter().filter(same).collect();
+                let exact = whole.iter().filter(|l| ***l == words).count();
                 let within = lines.iter().filter(|l| l.contains(words));
-                match (whole.as_slice(), all.matches(words).count()) {
-                    (_, _) if words.is_empty() => {}
-                    ([one], _) => hits.push((c.clone(), one.to_string())),
-                    (_, 1) => hits.push((c.clone(), words.to_owned())),
-                    (_, 0) => {}
-                    (_, n) => {
+                match (exact, all.matches(words).count(), whole.as_slice()) {
+                    _ if words.is_empty() => {}
+                    (1, ..) | (_, 1, _) => hits.push((c.clone(), words.to_owned())),
+                    // In other letters it is that line, when there is one.
+                    (_, 0, [one]) => hits.push((c.clone(), one.to_string())),
+                    (_, 0, _) => {}
+                    (_, n, _) => {
                         let all: Vec<_> = within.take(6).map(|l| format!("\"{l}\"")).collect();
                         bail!(
                             "\"{words}\" is there {n} times, so nothing was changed. Set control to the whole line: {}.",
@@ -4854,7 +5075,13 @@ impl Simple {
         Ok(hits.pop())
     }
     /// Other words take the place of these. The rest of the text stays, with how it looks.
-    async fn change_part(&mut self, c: &Control, old: &str, new: &str) -> Result<String> {
+    async fn change_part(
+        &mut self,
+        c: &Control,
+        old: &str,
+        new: &str,
+        enter: bool,
+    ) -> Result<String> {
         let at = c.inner.as_ref().unwrap_or(&c.reference).clone();
         let mut press = json!({"op":"press","windowId":c.window,"into":at,"part":old});
         if new.is_empty() {
@@ -4869,15 +5096,20 @@ impl Simple {
         self.boxed = None;
         self.on(&c.window.clone());
         self.cursor = Some(c.window.clone());
-        let name = format!("{}{}", c.label, c.in_row());
-        self.written.insert((c.window.clone(), name));
         let mut done = format!("Changed \"{}\" to \"{}\".", short(old, 80), short(new, 80));
         if MAC && !validation::browser(&self.app) && writes(&self.app) {
             done += " To save it: press_key cmd+s.";
         } else if writes(&self.app) {
             done += " To save it: press_key ctrl+s.";
         }
-        self.after(&done, 300).await
+        // In a text of several lines it would only be one more line.
+        let one_line = !c.role.contains("area") && c.role != "document" && !new.contains('\n');
+        if enter && one_line {
+            let press = json!({"op":"press","windowId":c.window,"key":"return","into":at});
+            self.engine(press).await?;
+            done += " Pressed Enter.";
+        }
+        self.after(&done, if enter { 1200 } else { 300 }).await
     }
     /// A Mac's Save panel takes only the name: first it goes to the folder.
     async fn save_to(&mut self, args: &V, path: &str) -> Result<String> {
@@ -6505,15 +6737,19 @@ mod tests {
         );
         assert!(text.contains("For a new document"), "{text}");
         assert!(log.lock().unwrap().iter().all(|r| r["op"] != "setValue"));
+        // Another text is another question.
+        assert!(s.call("type_text", &call("Add David")).await.2);
+        assert!(s.call("type_text", &call("Total 3")).await.2);
         // Asked for twice it is meant, and what the agent wrote itself is its own.
-        view.lock().unwrap()[0]["value"] = json!("Total 3");
         assert!(!s.call("type_text", &call("Total 3")).await.2);
         view.lock().unwrap()[0]["value"] = json!("a\nb\nc");
+        s.call("read_window", &json!({})).await;
         assert!(!s.call("type_text", &call("Total 4")).await.2);
         // Most of it stays: a line more, or one changed.
-        assert!(losing(" = \"a1\\nb2\\nc3\"", "d4"));
-        assert!(!losing(" = \"a1\\nb2\\nc…\" focused", "a1\nb2\nc3\nd4"));
-        assert!(!losing(" = \"one line\"", "x") && !losing(" (empty)", "x"));
+        assert!(losing("a1\nb2\nc3", "d4") && !losing("a1\nb2\nc3", "a1\nb2\nc3\nd4"));
+        assert!(!losing("one line", "x") && !losing("", "x"));
+        let long = "So it goes. ".repeat(40);
+        assert!(losing(&long, "Summary") && !losing(&long, &long.replace("So", "Thus")));
         assert!(unsaved("TextEdit", "Untitled 2") && unsaved("WINWORD.EXE", "Document1 - Word"));
         assert!(unsaved("Notepad.exe", "*Shopping list - Notepad"));
         assert!(!unsaved("TextEdit", "notes.txt") && !unsaved("Safari", "Untitled"));
@@ -6576,6 +6812,117 @@ mod tests {
         );
     }
     #[tokio::test]
+    async fn a_search_that_found_all_there_is_leads_on() {
+        let mut all = vec![
+            json!({"role":"textfield","name":"Address and search bar","value":"shop.example","ref":"@a:1"}),
+            json!({"role":"webarea","name":"Shop","ref":"@a:2","inside":300}),
+        ];
+        for n in 0..100 {
+            all.push(json!({"role":"listmarker","name":"◦"}));
+            all.push(
+                json!({"role":"link","name":format!("Book {n}"),"ref":format!("@a:{}", n + 10)}),
+            );
+            let sum = match n % 50 {
+                7 => format!("£{n}.50"),
+                _ => format!("Page {n}"),
+            };
+            all.push(json!({"role":"statictext","name":sum}));
+        }
+        let (mut s, _, wins, log) = scene(json!(all));
+        wins.lock().unwrap()[0]["app"] = json!("Google Chrome");
+        let (text, ..) = s.call("read_window", &json!({})).await;
+        assert!(text.contains("part 1 of ") && !text.contains('◦'), "{text}");
+        // Sums of money are the prices, also where that word is not.
+        let ask = |find: &str, part: u64| json!({"find":find,"part":part});
+        let (text, ..) = s.call("read_window", &ask("price", 1)).await;
+        assert!(
+            text.contains("£7.50") && text.contains("£57.50") && !text.contains("Page 20"),
+            "{text}"
+        );
+        let (text, ..) = s.call("read_window", &ask("price", 1)).await;
+        assert!(
+            text.starts_with("You searched for \"price\" here before"),
+            "{text}"
+        );
+        // The next part of what was found is the next part of the window.
+        let (text, ..) = s.call("read_window", &ask("price", 2)).await;
+        assert!(
+            text.contains("This is part 2 of the window") && text.contains("Page 40"),
+            "{text}"
+        );
+        let (text, ..) = s.call("read_window", &ask("zebra", 2)).await;
+        assert!(
+            text.starts_with(NOWHERE) && text.contains("Page 40"),
+            "{text}"
+        );
+        let (text, ..) = s.call("read_window", &json!({"part":9})).await;
+        assert!(text.starts_with("There is no part 9."), "{text}");
+        assert!(amount("Only 5 € left") && amount("USD 40") && !amount("5 rooms") && !amount("€"));
+        // "Text box" is never the address, and words are no button.
+        let ask = json!({"control":"text box","text":"Ana"});
+        let (text, _, failed) = s.call("type_text", &ask).await;
+        assert!(failed && text.contains("open_app"), "{text}");
+        let (text, _, failed) = s.call("click", &json!({"control":"text: Page 3"})).await;
+        assert!(failed && text.contains("is only text"), "{text}");
+        assert!(
+            log.lock()
+                .unwrap()
+                .iter()
+                .all(|r| r["op"] == "snapshot" || r["op"] == "windows" || r["op"] == "look")
+        );
+    }
+    #[tokio::test(start_paused = true)]
+    async fn where_a_file_is_saved_is_told() {
+        let (where_to, name) = match MAC {
+            true => (
+                json!({"role":"popupbutton","name":"Where:","value":"Papers","ref":"@a:3"}),
+                "Save As:",
+            ),
+            false => (
+                json!({"role":"toolbar","name":"Address: Papers"}),
+                "File name:",
+            ),
+        };
+        let (mut s, view, wins, _) = scene(json!([
+            {"role":"textarea","name":"text","ref":"@a:1","value":"7"},
+            {"role":"sheet","name":"save","inside":3},
+            where_to,
+            {"role":"textfield","name":name,"value":"Untitled","ref":"@a:4"},
+            {"role":"button","name":"Save","ref":"@a:5"}]));
+        let title = if MAC { "Untitled 2" } else { "Save As" };
+        wins.lock().unwrap()[0]["title"] = json!(title);
+        let (text, ..) = s.call("read_window", &json!({})).await;
+        assert!(
+            text.contains("It goes into the folder \"Papers\"."),
+            "{text}"
+        );
+        let saved = |title: &str, name: &str| {
+            let to = Saving {
+                title: "Untitled 2".into(),
+                folder: "Papers".into(),
+                name: name.into(),
+            };
+            to.done(title)
+        };
+        let done = saved("Count.rtf", "Count").unwrap();
+        assert_eq!(done, " It is saved as \"Count\" in the folder \"Papers\".");
+        assert!(
+            saved("Count", "~/Files/Count")
+                .unwrap()
+                .contains("~/Files/Count")
+        );
+        for (title, name) in [
+            ("Untitled 2", "Untitled 2"),
+            ("*Count", "Count"),
+            ("Notes", "Count"),
+        ] {
+            assert_eq!(saved(title, name), None);
+        }
+        view.lock().unwrap().truncate(1);
+        let (text, ..) = s.call("read_window", &json!({})).await;
+        assert!(!text.contains("To save:"), "{text}");
+    }
+    #[tokio::test]
     async fn a_part_of_a_text_is_changed_by_its_words() {
         let plan = "Plan\nRoom: 4\nDay: Tuesday\nAna\nAnabel and Ana\nTime: 10";
         let (mut s, _, _, log) = scene(json!([
@@ -6583,13 +6930,25 @@ mod tests {
             {"role":"button","name":"Plan","ref":"@a:2"},
         ]));
         s.call("read_window", &json!({"window":"w-1"})).await;
-        // What a model does first is answered with the call that does it.
+        // What a model does first is meant for the line with that label, or answered with the call
+        // that changes some words.
         let all = json!({"control":"text","text":"Day: Friday"});
         let (text, _, failed) = s.call("type_text", &all).await;
+        assert!(!failed, "{text}");
+        assert_eq!(log.lock().unwrap().last().unwrap()["part"], "Day: Tuesday");
+        let all = json!({"control":"text","text":"Day is Friday"});
+        let (text, _, failed) = s.call("type_text", &all).await;
         assert!(
-            failed && text.contains("control \"Day: Tuesday\""),
+            failed && text.contains("control=\"Day: Tuesday\" text="),
             "{text}"
         );
+        assert_eq!(same_label("Day: 1\nDay: 2", "Day: 3"), None);
+        assert_eq!(same_label("a\n Day: 1\nb", "day: 3"), Some("Day: 1"));
+        // A number is that of a control, and nothing takes the place of words.
+        for (control, new) in [("#4", "x"), ("Day: Tuesday", "\n")] {
+            let ask = json!({"control":control,"text":new});
+            assert!(s.call("type_text", &ask).await.2);
+        }
         for (control, new, want) in [
             (
                 "Day: Tuesday",

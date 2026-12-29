@@ -527,22 +527,25 @@ pub fn type_text(
 /// the keyboard focus is not a text input (a file list, a button).
 pub fn focused_input() -> Option<String> {
     #[cfg(target_os = "macos")]
-    {
-        unsafe extern "C" {
-            fn zoop_focused_input() -> *const std::ffi::c_char;
-        }
-        let labels = unsafe { zoop_focused_input() };
-        (!labels.is_null()).then(|| {
-            unsafe { std::ffi::CStr::from_ptr(labels) }
-                .to_string_lossy()
-                .into_owned()
-        })
-    }
+    return input_of(0);
     #[cfg(windows)]
     {
         // Unreadable focus counts as a private text field: fail closed.
         windows::focused_input().unwrap_or_else(|_| Some("password".into()))
     }
+}
+/// The names of the text box that is in use in this app, or wherever the keyboard is.
+#[cfg(target_os = "macos")]
+pub fn input_of(pid: u64) -> Option<String> {
+    unsafe extern "C" {
+        fn zoop_focused_input(of: i32) -> *const std::ffi::c_char;
+    }
+    let labels = unsafe { zoop_focused_input(pid as i32) };
+    (!labels.is_null()).then(|| {
+        unsafe { std::ffi::CStr::from_ptr(labels) }
+            .to_string_lossy()
+            .into_owned()
+    })
 }
 /// Presses a control in the panel on a window, or chooses an option of a dropdown there. What it
 /// did: None when there is no such control, Err with the options when there is no such option.

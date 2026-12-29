@@ -964,7 +964,13 @@ impl Engine {
         let reads = matches!(args[0], "snapshot" | "get" | "find") || args[0].starts_with("list-");
         let own = (!reads).then(crate::tidy::Own::new);
         let done = Box::pin(self.process(cmd, input, false)).await;
-        drop(own);
+        // Most steps ask the app, and use no key or pointer.
+        let asked = |s: &V| s["mechanism"] == "semantic_api" || s["outcome"] == "skipped";
+        let steps = done.as_ref().ok().and_then(|d| d["steps"].as_array());
+        match own {
+            Some(own) if steps.is_some_and(|s| !s.is_empty() && s.iter().all(asked)) => own.quiet(),
+            own => drop(own),
+        }
         done
     }
     /// Where a template for a new document is, once it can be seen. The list of them makes new ones
@@ -1727,6 +1733,8 @@ impl Engine {
             .await??;
             let stem = std::path::Path::new(name).file_stem();
             let stem = stem.unwrap_or_default().to_string_lossy().into_owned();
+            let last = std::path::Path::new(name).file_name();
+            let last = last.unwrap_or_default().to_string_lossy().into_owned();
             // Its new window, or the one it already had, brought to the front.
             let started = Instant::now();
             loop {
@@ -1734,7 +1742,11 @@ impl Engine {
                 wins.retain(|w| {
                     w["accessible"] != false
                         && if app.is_empty() {
-                            string(&w["title"]).contains(&stem)
+                            let title = string(&w["title"]);
+                            title.contains(&stem)
+                                && (w["focused"] != true
+                                    || before.iter().all(|b| b["windowId"] != w["windowId"])
+                                    || crate::validation::shows_file(title, &last))
                         } else {
                             crate::validation::is_app(w, &app)
                         }
@@ -2778,8 +2790,11 @@ impl Engine {
                     {
                         let (words, t, app) = (part.clone(), t.to_owned(), (owner.0, at));
                         let put = move || {
-                            let _own = crate::tidy::Own::new();
-                            system::part_in(Some(app), &words, Some(&t))
+                            let names = system::input_of(app.0).unwrap_or_default();
+                            match names.lines().any(private_search) {
+                                true => system::Part::Untaken,
+                                false => system::part_in(Some(app), &words, Some(&t)),
+                            }
                         };
                         if found(tokio::task::spawn_blocking(put).await?)? {
                             w.refs.clear();
@@ -3397,6 +3412,9 @@ impl Engine {
         now();
         let done = self.run(r).await;
         now();
+        if !matches!(string(&r["op"]), "status" | "windows" | "snapshot" | "look") {
+            crate::tidy::save();
+        }
         if (self.loan.lock().unwrap().is_some() || self.tabs_wait())
             && !self.returning.swap(true, Ordering::AcqRel)
         {
@@ -3407,6 +3425,7 @@ impl Engine {
                 self.give_back().await;
                 drop(guard);
                 self.tabs_after().await;
+                crate::tidy::save();
             });
         }
         done

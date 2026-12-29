@@ -375,3 +375,35 @@ fn only_the_app_that_was_asked_for() {
         assert!(pick(other, &apps).is_err(), "{other}");
     }
 }
+
+/// A window with this title shows this file, and not another one with a similar name: the title
+/// begins with its name, whole or without its ending.
+pub fn shows_file(title: &str, file: &str) -> bool {
+    let title = title.trim_start_matches('*').to_lowercase();
+    let file = file.to_lowercase();
+    let stem = file.rsplit_once('.').map_or(&*file, |(stem, _)| stem);
+    let ends = |rest: &str| {
+        rest.is_empty()
+            || [" - ", " — ", " – ", " ("]
+                .iter()
+                .any(|s| rest.starts_with(s))
+    };
+    [&*file, stem]
+        .iter()
+        .any(|n| title.strip_prefix(n).is_some_and(ends))
+}
+#[test]
+fn a_window_shows_the_very_file() {
+    for title in [
+        "plan.txt",
+        "plan",
+        "Plan.txt - Notepad",
+        "*plan - Notepad",
+        "plan.txt — Edited",
+    ] {
+        assert!(shows_file(title, "plan.txt"), "{title}");
+    }
+    for title in ["plan.html", "planet", "My plan", "plan b", "plan.txt.bak"] {
+        assert!(!shows_file(title, "plan.txt"), "{title}");
+    }
+}

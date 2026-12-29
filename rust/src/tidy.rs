@@ -54,8 +54,21 @@ pub fn person() -> Option<Duration> {
     person_at(&mut h, last).map(|at| at.elapsed())
 }
 /// What is typed or clicked while this lives is Zoop's own.
-pub struct Own(Instant);
+pub struct Own(Instant, Option<Instant>);
 impl Own {
+    /// Nothing was typed or clicked after all: what came meanwhile was the person.
+    pub fn quiet(self) {
+        let mut h = HANDS.lock().unwrap();
+        h.ours.retain(|(from, _)| *from != self.0);
+        if h.ours
+            .iter()
+            .all(|(_, to)| to.is_some_and(|to| to < self.0))
+        {
+            h.seen = self.1;
+        }
+        drop(h);
+        std::mem::forget(self);
+    }
     pub fn new() -> Self {
         person();
         let from = Instant::now();
@@ -64,7 +77,7 @@ impl Own {
         let old = |to: Instant| from.duration_since(to) > Duration::from_secs(5);
         h.ours.retain(|(_, to)| !to.is_some_and(old));
         h.ours.push((from, None));
-        Self(from)
+        Self(from, h.seen)
     }
 }
 impl Drop for Own {
@@ -361,6 +374,155 @@ fn journal(who: &str, app: &str, pid: u32, what: What) {
             what,
         });
     }
+}
+/// What agents opened is known also after Zoop was started again: it can get an update in the
+/// middle of a task. The file, and what is in it.
+static BOOK: Mutex<Option<(PathBuf, String)>> = Mutex::new(None);
+/// When an app was started, in seconds. Its number alone can belong to another one later.
+fn born(pid: u32) -> Option<u64> {
+    let at = std::time::SystemTime::now().checked_sub(native::app_age(pid)?)?;
+    let since = at.duration_since(std::time::UNIX_EPOCH).ok()?;
+    Some(since.as_secs())
+}
+fn write_down() -> V {
+    let mut opened = serde_json::Map::new();
+    for (who, all) in JOURNAL.lock().unwrap().iter() {
+        let all = all.iter().filter_map(|o| {
+            let (window, first) = match &o.what {
+                What::Window(id) => (json!(id), V::Null),
+                What::App(first) => (V::Null, json!(first)),
+                // The number of a tab is only good for this run.
+                What::Tab(..) => return None,
+            };
+            Some(json!({"app":o.app,"pid":o.pid,"window":window,"first":first}))
+        });
+        let all: Vec<V> = all.collect();
+        if !all.is_empty() {
+            opened.insert(who.clone(), json!(all));
+        }
+    }
+    if opened.is_empty() {
+        return V::Null;
+    }
+    let started = STARTED.lock().unwrap().clone();
+    let given = GIVEN.lock().unwrap().clone();
+    let tabs: serde_json::Map<String, V> = TABS
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(id, t)| {
+            let t = json!({"pid":t.pid,"browser":t.browser,"strip":t.strip,"theirs":t.theirs,
+                "seen":t.seen,"own":t.own,"links":t.links,"used":t.used});
+            (id.clone(), t)
+        })
+        .collect();
+    json!({"opened":opened,"started":started,"given":given,"tabs":tabs})
+}
+/// After a step. Nothing is written when nothing changed.
+pub fn save() {
+    let Some((path, had)) = BOOK.lock().unwrap().clone() else {
+        return;
+    };
+    let mut now = write_down();
+    let text = now.to_string();
+    if text == had {
+        return;
+    }
+    let done = if now.is_null() {
+        std::fs::remove_file(&path).is_ok() || !path.exists()
+    } else {
+        for all in now["opened"].as_object_mut().into_iter().flatten() {
+            for o in all.1.as_array_mut().into_iter().flatten() {
+                o["born"] = json!(born(pid_of(o)));
+            }
+        }
+        ipc::save(&path, &now).is_ok()
+    };
+    if done && let Some(book) = BOOK.lock().unwrap().as_mut() {
+        book.1 = text;
+    }
+}
+/// When Zoop starts: what agents opened before, as far as it is still the same.
+pub fn recall(path: PathBuf) {
+    let had = std::fs::read(&path).ok();
+    let had: V = had
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default();
+    *BOOK.lock().unwrap() = Some((path, "?".to_owned()));
+    read_back(&had, born);
+    save();
+}
+fn read_back(had: &V, born: impl Fn(u32) -> Option<u64>) {
+    let texts = |v: &V| -> Vec<String> {
+        let all = v.as_array().into_iter().flatten();
+        all.map(|t| string(t).to_owned()).collect()
+    };
+    let numbers = |v: &V| -> Vec<i64> {
+        let all = v.as_array().into_iter().flatten();
+        all.filter_map(V::as_i64).collect()
+    };
+    let same = |o: &V| {
+        let now = born(pid_of(o));
+        now.zip(o["born"].as_u64())
+            .is_some_and(|(a, b)| a.abs_diff(b) <= 3)
+    };
+    let mut pids = HashSet::new();
+    for (who, all) in had["opened"].as_object().into_iter().flatten() {
+        for o in all.as_array().into_iter().flatten().filter(|o| same(o)) {
+            pids.insert(pid_of(o));
+            let what = match o["window"].as_str() {
+                Some(id) => What::Window(id.to_owned()),
+                None => What::App(texts(&o["first"])),
+            };
+            journal(who, string(&o["app"]), pid_of(o), what);
+        }
+    }
+    for (pid, who) in had["started"].as_object().into_iter().flatten() {
+        if let Some(pid) = pid.parse().ok().filter(|p| pids.contains(p)) {
+            STARTED.lock().unwrap().insert(pid, string(who).to_owned());
+        }
+    }
+    give(texts(&had["given"]));
+    for (id, t) in had["tabs"].as_object().into_iter().flatten() {
+        if let Some(tabs) = TABS.lock().unwrap().get_mut(id) {
+            (tabs.seen, tabs.own) = (numbers(&t["seen"]), numbers(&t["own"]));
+            tabs.links = numbers(&t["links"]);
+            tabs.theirs = t["theirs"] == true;
+            tabs.used = t["used"] == true;
+            tabs.step = false;
+            // What came since then was not from a step.
+            (tabs.blind, tabs.lost) = (true, true);
+        }
+    }
+}
+#[test]
+fn what_agents_opened_is_known_after_a_new_start() {
+    let who = "book test";
+    journal(who, "TextEdit", 71, What::App(vec!["w-7001".into()]));
+    journal(who, "TextEdit", 71, What::Window("w-7001".into()));
+    journal(who, "Notes", 72, What::Window("w-7002".into()));
+    STARTED.lock().unwrap().insert(71, who.to_owned());
+    TABS.lock().unwrap().get_mut("w-7001").unwrap().own = vec![5];
+    let mut book = write_down();
+    for o in book["opened"][who].as_array_mut().unwrap() {
+        o["born"] = json!(1000);
+    }
+    JOURNAL.lock().unwrap().remove(who);
+    STARTED.lock().unwrap().remove(&71);
+    TABS.lock()
+        .unwrap()
+        .retain(|id, _| !id.starts_with("w-700"));
+    // Another app has the number of Notes now.
+    read_back(&book, |pid| Some(if pid == 71 { 1001 } else { 5000 }));
+    let mine = JOURNAL.lock().unwrap().remove(who).unwrap();
+    assert_eq!(mine.len(), 2);
+    assert!(mine.iter().all(|o| o.pid == 71));
+    assert_eq!(STARTED.lock().unwrap().remove(&71).as_deref(), Some(who));
+    let tabs = TABS.lock().unwrap().remove("w-7001").unwrap();
+    assert!(tabs.own == [5] && tabs.lost && !tabs.step);
+    // A tab that came up while Zoop was away is the person's.
+    let mut tabs = tabs;
+    assert!(tabs.look(Some(vec![5, 6]), false, true));
 }
 /// What a long text says around some words: the lines with them, and what comes after a heading.
 pub fn passages(text: &str, words: &str) -> Vec<String> {
@@ -661,10 +823,13 @@ impl Engine {
         };
         let alone = person().is_none_or(|p| p > since.elapsed());
         let tab = blocking(move || {
-            let mut all = pids
-                .into_iter()
-                .filter_map(|p| native::tab_opened(p).map(|(wid, n)| (p, wid, n)));
-            all.next().filter(|_| all.next().is_none())
+            let new = |p| native::tab_opened(p).map(|(wid, n)| (p, wid, n));
+            let all: Vec<_> = pids.into_iter().filter_map(new).collect();
+            if let [one] = all[..] {
+                return Some(one);
+            }
+            all.into_iter().for_each(|(.., n)| native::tab_forget(n));
+            None
         })
         .await?;
         if last || tab.is_some() || !alone {
@@ -1235,11 +1400,23 @@ impl Engine {
         };
         // One that could not be read for a moment is not new either.
         let (before, since) = (self.live_windows().await?, Instant::now());
-        let by_name = !validation::browser(app);
+        // In these it is always one more window or document, whatever it is called there.
+        const PLAIN: [&str; 9] = [
+            "Finder",
+            "TextEdit",
+            "Pages",
+            "Numbers",
+            "Keynote",
+            "Terminal",
+            "Microsoft Word",
+            "Microsoft Excel",
+            "Microsoft PowerPoint",
+        ];
+        let by_name = !validation::browser(app) && !PLAIN.contains(&app);
         if !blocking(move || native::new_window(pid, by_name)).await? {
             return Ok(None);
         }
-        while since.elapsed() < Duration::from_secs(if by_name { 5 } else { 2 }) {
+        while since.elapsed() < Duration::from_secs(if validation::browser(app) { 2 } else { 5 }) {
             tokio::time::sleep(Duration::from_millis(60)).await;
             let wins = of(self.live_windows().await?);
             let new = |w: &&V| before.iter().all(|b| b["windowId"] != w["windowId"]);

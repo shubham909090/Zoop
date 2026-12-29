@@ -1,3 +1,4 @@
+#import <libproc.h>
 #import <Cocoa/Cocoa.h>
 #import <ApplicationServices/ApplicationServices.h>
 #import <Carbon/Carbon.h>
@@ -496,7 +497,11 @@ int zoop_part(int pid, const double *at, const char *words, const char *with) {
         // In a rich text the end of a paragraph is also the start of the next one: typing over that
         // makes one of the two. Their last letter is then left for the arrow key.
         BOOL shorter = page && NSMaxRange(it) < all.length && [all characterAtIndex:NSMaxRange(it)] == '\n';
-        if (shorter) it.length = [all rangeOfComposedCharacterSequenceAtIndex:NSMaxRange(it) - 1].location - it.location;
+        if (shorter) {
+            NSUInteger last = [all rangeOfComposedCharacterSequenceAtIndex:NSMaxRange(it) - 1].location;
+            if (last < it.location) return -2;
+            it.length = last - it.location;
+        }
         NSString *mark = [all substringWithRange:it];
         BOOL there = NO;
         for (int i = 0; i < (breaks ? 2 : 1) && !there; i++) {
@@ -606,11 +611,12 @@ int zoop_selection(char *buffer, size_t capacity) {
 // The labels of the focused text input, never its value (possibly empty); NULL
 // when focus is not in a text input. A password field reports "password".
 static char zoop_labels[4096];
-const char *zoop_focused_input(void) {
+const char *zoop_focused_input(int of) {
     @autoreleasepool {
         zoop_labels[0] = 0;
         if (!AXIsProcessTrusted()) return NULL;
-        AXUIElementRef sys = AXUIElementCreateSystemWide();
+        // Of one app, which can be behind, or wherever the keyboard is.
+        AXUIElementRef sys = of ? AXUIElementCreateApplication((pid_t)of) : AXUIElementCreateSystemWide();
         AXUIElementSetMessagingTimeout(sys, 0.4);
         id focused = zoop_attr(sys,kAXFocusedUIElementAttribute);
         CFRelease(sys);
@@ -689,6 +695,10 @@ void zoop_let_go(double x, double y) {
 double zoop_app_age(int pid) {
     @autoreleasepool {
         NSDate *at = [NSRunningApplication runningApplicationWithProcessIdentifier:pid].launchDate;
+        // What the system starts itself, like Finder, has none.
+        struct proc_bsdinfo own;
+        if (!at && proc_pidinfo(pid,PROC_PIDTBSDINFO,0,&own,sizeof own) == (int)sizeof own)
+            at = [NSDate dateWithTimeIntervalSince1970:(double)own.pbi_start_tvsec];
         return at ? -at.timeIntervalSinceNow : -1;
     }
 }
