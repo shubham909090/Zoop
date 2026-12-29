@@ -29,6 +29,10 @@ test('parseEngineRequest keeps only known fields and rejects bad input', () => {
   assert.deepEqual(parseEngineRequest({ op: 'click', ref: '@e1', extra: 'x' }), { op: 'click', ref: '@e1' });
   assert.deepEqual(parseEngineRequest({ op: 'point', windowId: 'w-1', text: 'Save', part: true, x: 1, y: 2, extra: 'x' }), { op: 'point', windowId: 'w-1', text: 'Save', part: true, x: 1, y: 2 });
   assert.deepEqual(parseEngineRequest({ op: 'setValue', ref: 'r', text: '' }), { op: 'setValue', ref: 'r', text: '' });
+  // Some words of a text box give way to others, also when they go over several lines.
+  const change = { op: 'press', windowId: 'w-1', text: 'Room 5', into: 'r', part: 'Room 4\nTuesday' };
+  assert.deepEqual(parseEngineRequest(change), change);
+  for (const part of ['', ' \n', 'a\tb', 'a\rb']) assert.throws(() => parseEngineRequest({ ...change, part }), part);
   assert.throws(() => parseEngineRequest({ op: 'terminal', command: '' }));
   assert.throws(() => parseEngineRequest({ op: 'terminal', command: 'x'.repeat(9000) }));
   assert.throws(() => parseEngineRequest({ op: 'exec', command: 'ls' }));

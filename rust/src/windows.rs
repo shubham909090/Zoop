@@ -122,29 +122,27 @@ pub fn open_document(path: &str) -> Result<()> {
 }
 /// Whether an app here opens files with this ending. Without one Windows puts up its box "Pick an
 /// app". That box is in no list of windows, and while it is there no other window gets any keys.
-pub fn has_app(kind: &str) -> bool {
+fn has_app(kind: &str) -> bool {
+    // What a double click would start. For an app from the Store it names no program.
+    !opener(&format!(".{kind}"))
+        .to_lowercase()
+        .ends_with("openwith.exe")
+}
+/// The program that opens this kind of file or address here. Empty when it cannot be told.
+fn opener(kind: &str) -> String {
     use ::windows::{
-        Win32::UI::Shell::*,
+        Win32::UI::Shell::{ASSOCF_NONE, ASSOCSTR_EXECUTABLE, AssocQueryStringW},
         core::{HSTRING, PWSTR, w},
     };
-    const PICKS: [&str; 2] = ["openwith.exe", "{e44e9428-bdbc-4987-a099-40dc8fd255e7}"];
-    let kind = HSTRING::from(format!(".{kind}"));
-    // An app from the Store has no program to name, only one of the others.
-    [
-        ASSOCSTR_EXECUTABLE,
-        ASSOCSTR_DELEGATEEXECUTE,
-        ASSOCSTR_APPID,
-    ]
-    .into_iter()
-    .any(|what| {
-        let (mut found, mut n) = ([0u16; 1000], 1000u32);
-        let buf = Some(PWSTR(found.as_mut_ptr()));
-        let flags = ASSOCF_INIT_IGNOREUNKNOWN;
-        let asked = unsafe { AssocQueryStringW(flags, what, &kind, w!("open"), buf, &mut n) };
-        let end = found.iter().position(|c| *c == 0).unwrap_or(0);
-        let found = String::from_utf16_lossy(&found[..end]).to_lowercase();
-        asked.is_ok() && !found.is_empty() && !PICKS.iter().any(|p| found.ends_with(p))
-    })
+    let (mut path, mut n) = ([0u16; 1000], 1000u32);
+    let (kind, buf) = (HSTRING::from(kind), Some(PWSTR(path.as_mut_ptr())));
+    let (flags, what) = (ASSOCF_NONE, ASSOCSTR_EXECUTABLE);
+    let found = unsafe { AssocQueryStringW(flags, what, &kind, w!("open"), buf, &mut n) };
+    let end = path.iter().position(|c| *c == 0).unwrap_or(0);
+    match found.is_ok() {
+        true => String::from_utf16_lossy(&path[..end]),
+        false => String::new(),
+    }
 }
 /// Shows a folder, or a file selected in its folder. Nothing is run.
 pub fn show_path(path: &str) -> Result<()> {
@@ -1694,27 +1692,7 @@ pub mod beside {
     }
     /// The program that opens web pages here. Empty when it cannot be told.
     pub fn default_browser() -> String {
-        use ::windows::{
-            Win32::UI::Shell::{ASSOCF_NONE, ASSOCSTR_EXECUTABLE, AssocQueryStringW},
-            core::{PWSTR, w},
-        };
-        let (mut path, mut n) = ([0u16; 600], 600u32);
-        let buf = Some(PWSTR(path.as_mut_ptr()));
-        let found = unsafe {
-            AssocQueryStringW(
-                ASSOCF_NONE,
-                ASSOCSTR_EXECUTABLE,
-                w!("http"),
-                w!("open"),
-                buf,
-                &mut n,
-            )
-        };
-        if found.is_err() {
-            return String::new();
-        }
-        let end = path.iter().position(|c| *c == 0).unwrap_or(0);
-        let path = String::from_utf16_lossy(&path[..end]);
+        let path = super::opener("http");
         path.rsplit('\\').next().unwrap_or_default().to_owned()
     }
     /// The window of a browser that a page would open in: the one furthest in front.
@@ -1911,14 +1889,12 @@ pub mod beside {
             let page = matches!(page.as_str(), "Chrome" | "Gecko");
             at.set("search");
             let (mut all, mut lines) = (vec![], vec![]);
-            // Each app ends its lines in its own way.
-            let look = ["\n", "\r", "\r\n"].map(|end| words.replace('\n', end));
-            let look = look.iter().map(|w| ::windows::core::BSTR::from(w.as_str()));
-            let look = look
-                .into_iter()
-                .find(|w| rest.FindText(w, false, false).is_ok())
-                .unwrap_or_default();
-            while !look.is_empty()
+            let several = words.contains('\n') && !page;
+            if several {
+                all = over_lines(&rest, words);
+            }
+            let look = ::windows::core::BSTR::from(words);
+            while !several
                 && all.len() < 500
                 && let Ok(one) = rest.FindText(&look, false, false)
             {
@@ -1969,6 +1945,46 @@ pub mod beside {
                 })
         });
         found.unwrap_or(Part::Untaken(at.get()))
+    }
+    /// The places with these words, which go over several lines. Apps end their lines in different
+    /// ways and find only what is in one line: so from its first line to its last one.
+    fn over_lines(text: &IUIAutomationTextRange, words: &str) -> Vec<IUIAutomationTextRange> {
+        let (start, end) = (TextPatternRangeEndpoint_Start, TextPatternRangeEndpoint_End);
+        let line = |l: Option<&str>| ::windows::core::BSTR::from(l.unwrap_or_default());
+        let (first, last) = (line(words.lines().next()), line(words.lines().last()));
+        let words = same(words);
+        let most = words.encode_utf16().count() * 2 + 100;
+        let mut found = vec![];
+        let mut look = || -> ::windows::core::Result<()> {
+            unsafe {
+                let rest = text.Clone()?;
+                for _ in 0..500 {
+                    let one = rest.FindText(&first, false, false)?;
+                    let after = rest.Clone()?;
+                    after.MoveEndpointByRange(start, &one, end)?;
+                    for _ in 0..50 {
+                        let Ok(to) = after.FindText(&last, false, false) else {
+                            break;
+                        };
+                        let all = one.Clone()?;
+                        all.MoveEndpointByRange(end, &to, end)?;
+                        let is = same(&all.GetText(most as i32)?.to_string());
+                        if is == words {
+                            found.push(all);
+                        }
+                        if is.len() >= words.len() {
+                            break;
+                        }
+                        after.MoveEndpointByRange(start, &to, end)?;
+                    }
+                    rest.MoveEndpointByRange(start, &one, end)?;
+                }
+            }
+            Ok(())
+        };
+        // It ends when there is no such line any more.
+        let _ = look();
+        found
     }
     /// A browser finds words in a text of several paragraphs, but gives a place some letters too
     /// far: one for each paragraph before it. Back until it reads as the words, and no longer.

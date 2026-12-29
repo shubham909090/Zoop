@@ -139,8 +139,8 @@ export function navigation(r: Record<string, unknown>): Navigation {
       // The cursor goes to this text box first.
       const inBox:{into?:string;part?:string}=r.into===undefined ? {} : {into:field('into')};
       if(r.part!==undefined){
-        if(typeof r.part!=='string' || !r.part.trim() || r.part.length>2000 || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(r.part) || !inBox.into)
-          throw new Error('Give words of one line that are in the text box.');
+        if(typeof r.part!=='string' || !r.part.trim() || r.part.length>2000 || r.part.split('\n').some(l=>/[\p{Cc}\p{Zl}\p{Zp}]/u.test(l)) || !inBox.into)
+          throw new Error('Give words that are in the text box.');
         inBox.part=r.part;
       }
       // Text goes to the proven keyboard focus; Return and Tab stay explicit keys.
