@@ -1653,13 +1653,16 @@ pub mod beside {
     /// Selects the one place with these words in the text box in use. A line that is them comes
     /// before a longer one that has them.
     pub fn part(words: &str) -> Part {
+        let at = std::cell::Cell::new("focus");
         let found = with(|ui| unsafe {
             let e = ui.GetFocusedElement().ok()?;
             if e.CurrentIsPassword().ok()?.as_bool() {
                 return None;
             }
+            at.set("text");
             let text: IUIAutomationTextPattern = e.GetCurrentPatternAs(UIA_TextPatternId).ok()?;
             let rest = text.DocumentRange().ok()?;
+            at.set("search");
             let (mut all, mut lines) = (vec![], vec![]);
             let look = ::windows::core::BSTR::from(words);
             while all.len() < 500
@@ -1679,27 +1682,43 @@ pub mod beside {
                 (_, []) => return Some(Part::Missing),
                 _ => return Some(Part::Several),
             };
-            // The end of a paragraph can also be the start of the next one: typing over that makes
-            // one of the two. The last letter is then left for the arrow key.
-            let (start, end) = (TextPatternRangeEndpoint_Start, TextPatternRangeEndpoint_End);
-            let after = one.Clone().ok()?;
-            after.MoveEndpointByRange(start, one, end).ok()?;
-            after.MoveEndpointByUnit(end, TextUnit_Character, 1).ok()?;
-            let after = after.GetText(4).ok()?.to_string();
+            // On a web page the end of a paragraph can also be the start of the next one: typing
+            // over that makes one of the two. The last letter is then left for the arrow key.
+            at.set("end of the line");
             let mut mark = words;
-            if after.starts_with(['\r', '\n']) {
-                one.MoveEndpointByUnit(end, TextUnit_Character, -1).ok()?;
-                let last = words.char_indices().last()?.0;
-                mark = &words[..last];
+            let page = e.CurrentFrameworkId().ok()?.to_string();
+            if matches!(page.as_str(), "Chrome" | "Gecko") {
+                let (start, end) = (TextPatternRangeEndpoint_Start, TextPatternRangeEndpoint_End);
+                let after = one.Clone().ok()?;
+                after.MoveEndpointByRange(start, one, end).ok()?;
+                after.MoveEndpointByUnit(end, TextUnit_Character, 1).ok()?;
+                let after = after.GetText(4).ok()?.to_string();
+                if after.starts_with(['\r', '\n']) {
+                    one.MoveEndpointByUnit(end, TextUnit_Character, -1).ok()?;
+                    let last = words.char_indices().last()?.0;
+                    mark = &words[..last];
+                }
             }
+            at.set("selection");
             one.Select().ok()?;
-            let is = text.GetSelection().ok()?.GetElement(0).ok()?;
-            (is.GetText(4000).ok()? == *mark).then_some(match mark == words {
-                true => Part::Done,
-                false => Part::Shorter,
-            })
+            // A browser does it a moment later.
+            (0..20)
+                .any(|_| {
+                    std::thread::sleep(std::time::Duration::from_millis(30));
+                    chosen(&text).is_some_and(|is| is == mark)
+                })
+                .then_some(match mark == words {
+                    true => Part::Done,
+                    false => Part::Shorter,
+                })
         });
-        found.unwrap_or(Part::Untaken)
+        found.unwrap_or(Part::Untaken(at.get()))
+    }
+    fn chosen(text: &IUIAutomationTextPattern) -> Option<String> {
+        unsafe {
+            let is = text.GetSelection().ok()?.GetElement(0).ok()?;
+            Some(is.GetText(4000).ok()?.to_string())
+        }
     }
     /// These words are what is selected in the box in use.
     pub fn selected(words: &str) -> bool {
@@ -1709,8 +1728,7 @@ pub mod beside {
                 let e = ui.GetFocusedElement().ok()?;
                 let text: IUIAutomationTextPattern =
                     e.GetCurrentPatternAs(UIA_TextPatternId).ok()?;
-                let is = text.GetSelection().ok()?.GetElement(0).ok()?;
-                Some(is.GetText(4000).ok()? == *words)
+                chosen(&text).map(|is| is == words)
             })
             .unwrap_or(false)
         })

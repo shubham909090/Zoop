@@ -654,7 +654,7 @@ async fn local_rpc(l: &Local, m: V, sent: std::time::Instant) -> V {
     let params = &m["params"];
     let result = match string(&m["method"]) {
         "initialize" => {
-            json!({"protocolVersion":protocol_version(params),"capabilities":{"tools":{"listChanged":false}},"serverInfo":{"name":"zoop-local","title":"Zoop · This computer","version":VERSION},"instructions":simple::INSTRUCTIONS})
+            json!({"protocolVersion":protocol_version(params),"capabilities":{"tools":{"listChanged":false}},"serverInfo":{"name":"zoop-local","title":"Zoop · This computer","version":VERSION},"instructions":simple::instructions()})
         }
         "ping" => json!({}),
         "tools/list" => json!({"tools":simple::tools(l.vision)}),

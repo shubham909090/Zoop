@@ -302,8 +302,8 @@ pub enum Part {
     Shorter,
     Missing,
     Several,
-    /// The box does not take it this way.
-    Untaken,
+    /// The box does not take it this way, and where it stopped.
+    Untaken(&'static str),
 }
 /// Selects these words in the text box in use, which has them once, or has one line that is them.
 pub fn part((pid, front): (u32, usize), words: &str) -> Part {
@@ -313,7 +313,7 @@ pub fn part((pid, front): (u32, usize), words: &str) -> Part {
     let (is, found) = (windows::beside::selected, windows::beside::part(words));
     match found {
         Part::Shorter if next_key(pid, front, "shift+right") && is(words) => Part::Done,
-        Part::Shorter => Part::Untaken,
+        Part::Shorter => Part::Untaken("last letter"),
         found => found,
     }
 }
@@ -333,7 +333,7 @@ pub fn part_in(app: Option<(u64, [f64; 4])>, words: &str, with: Option<&str>) ->
         fn zoop_part(pid: i32, at: *const f64, words: *const c_char, with: *const c_char) -> i32;
     }
     let (Ok(words), Ok(with)) = (CString::new(words), with.map(CString::new).transpose()) else {
-        return Part::Untaken;
+        return Part::Untaken("words");
     };
     let pid = app.map_or(0, |(pid, _)| pid as i32);
     let at = app.as_ref().map_or(std::ptr::null(), |(_, at)| at.as_ptr());
@@ -343,7 +343,7 @@ pub fn part_in(app: Option<(u64, [f64; 4])>, words: &str, with: Option<&str>) ->
         2 => Part::Shorter,
         0 => Part::Missing,
         -1 => Part::Several,
-        _ => Part::Untaken,
+        _ => Part::Untaken("selection"),
     }
 }
 /// The cursor is in this box already, and not just in the page or window around it.

@@ -2775,7 +2775,8 @@ impl Engine {
                     system::Part::Several => Err(anyhow::anyhow!(
                         "The box has these words more than once. {PART}"
                     )),
-                    p => Ok(p == system::Part::Done),
+                    system::Part::Untaken(why) => Ok(Some(why)),
+                    _ => Ok(None),
                 };
                 // A Mac app takes that also while it is behind.
                 #[cfg(target_os = "macos")]
@@ -2792,11 +2793,11 @@ impl Engine {
                         let put = move || {
                             let names = system::input_of(app.0).unwrap_or_default();
                             match names.lines().any(private_search) {
-                                true => system::Part::Untaken,
+                                true => system::Part::Untaken(""),
                                 false => system::part_in(Some(app), &words, Some(&t)),
                             }
                         };
-                        if found(tokio::task::spawn_blocking(put).await?)? {
+                        if found(tokio::task::spawn_blocking(put).await?)?.is_none() {
                             w.refs.clear();
                             crate::tidy::native::event_end(owner.0 as u32);
                             return Ok(input_result(
@@ -2941,10 +2942,11 @@ impl Engine {
                     let words = part.clone();
                     let put =
                         tokio::task::spawn_blocking(move || system::part((pid, proven), &words));
-                    ensure!(
-                        found(put.await?)?,
-                        "This box does not let a part of its text be selected. {PART}"
-                    );
+                    if let Some(why) = found(put.await?)? {
+                        bail!(
+                            "This box does not let a part of its text be selected ({why}). {PART}"
+                        )
+                    }
                 }
                 if let Some(n) = r["tab"].as_i64() {
                     // Closes the tab that is shown, and that has to be this one.
