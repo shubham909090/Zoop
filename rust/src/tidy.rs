@@ -116,7 +116,7 @@ enum What {
     /// The app itself, with the windows it came up with.
     App(Vec<String>),
 }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 struct Opened {
     app: String,
     pid: u32,
@@ -326,6 +326,32 @@ pub fn being_opened(who: &str, w: &V) -> bool {
         };
         o.who != who && app && !o.before.contains(string(&w["windowId"]))
     })
+}
+/// Of what agents opened, only what is still there. Else an app seems to have an agent in it that
+/// closed its window long ago, and nobody closes that app.
+fn still_there(
+    all: &mut HashMap<String, Vec<Opened>>,
+    wins: &[V],
+    window: impl Fn(&str) -> bool,
+    app: impl Fn(u32) -> bool,
+) {
+    all.retain(|_, mine| {
+        mine.retain(|o| match &o.what {
+            What::Window(id) | What::Tab(id, _) => {
+                wins.iter().any(|w| w["windowId"] == id.as_str()) || window(id)
+            }
+            What::App(_) => wins.iter().any(|w| pid_of(w) == o.pid) || app(o.pid),
+        });
+        !mine.is_empty()
+    });
+}
+pub fn forget_gone(wins: &[V]) {
+    // The windows of a test were never there.
+    if !cfg!(test) {
+        let window = |id: &str| native::window_there(number(id));
+        let mut all = JOURNAL.lock().unwrap();
+        still_there(&mut all, wins, window, native::app_runs);
+    }
 }
 /// What agents on another computer opened here is nobody's any more when they are gone.
 pub fn forget_remote() {
@@ -1030,8 +1056,9 @@ impl Engine {
             .as_array()
             .map(|a| a.iter().map(string).collect())
             .unwrap_or_default();
-        let mine = JOURNAL.lock().unwrap().remove(&who).unwrap_or_default();
         let mut wins = self.live_windows().await?;
+        forget_gone(&wins);
+        let mine = JOURNAL.lock().unwrap().remove(&who).unwrap_or_default();
         let title = |wins: &[V], o: &Opened| match &o.what {
             What::Window(id) | What::Tab(id, _) => wins
                 .iter()
@@ -1229,7 +1256,10 @@ impl Engine {
                         has = left(&wins);
                     }
                     let old = |w: &V| first.iter().any(|id| w["windowId"] == id.as_str());
-                    let theirs = at_work();
+                    // Who did nothing since it came up cannot be in it.
+                    let theirs = person().is_some_and(|t| {
+                        t < AT_WORK && native::app_age(pid).is_none_or(|age| t < age)
+                    });
                     if !has
                         .iter()
                         .all(|w| old(w) && !(theirs && w["focused"] == true))
@@ -1418,7 +1448,7 @@ impl Engine {
         if !blocking(move || native::new_window(pid, by_name)).await? {
             return Ok(None);
         }
-        while since.elapsed() < Duration::from_secs(if validation::browser(app) { 2 } else { 5 }) {
+        while since.elapsed() < Duration::from_secs(5) {
             tokio::time::sleep(Duration::from_millis(60)).await;
             let wins = of(self.live_windows().await?);
             let new = |w: &&V| before.iter().all(|b| b["windowId"] != w["windowId"]);
@@ -1439,7 +1469,8 @@ impl Engine {
         };
         let id = number(string(&w["windowId"]));
         // Its address bar takes a moment to be there.
-        for _ in 0..8 {
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(4) {
             let address = string(&r["app"]).to_owned();
             if blocking(move || native::go_to(pid, id, &address)).await? {
                 return Ok(Some((w, true)));
@@ -1694,6 +1725,7 @@ pub mod native {
         fn zoop_app_runs(pid: i32) -> i32;
         fn zoop_window_close(pid: u32, wid: u32) -> i32;
         fn zoop_window_asks(pid: u32, wid: u32) -> i32;
+        fn zoop_window_there(wid: u32) -> i32;
         fn zoop_full_screen() -> i32;
         fn zoop_passing(pid: u32) -> i32;
         fn zoop_event_end(pid: u32);
@@ -1762,6 +1794,10 @@ pub mod native {
     }
     pub fn window_asks(pid: u32, wid: usize) -> bool {
         unsafe { zoop_window_asks(pid, wid as u32) == 1 }
+    }
+    /// Also when it is hidden, or cannot be read for a moment.
+    pub fn window_there(wid: usize) -> bool {
+        unsafe { zoop_window_there(wid as u32) == 1 }
     }
     pub fn passing(pid: u32) -> bool {
         unsafe { zoop_passing(pid) == 1 }
@@ -1929,6 +1965,28 @@ mod tests {
         assert_eq!(all.remove("test-a").unwrap().len(), 2);
         assert_eq!(all.remove("test-b").unwrap().len(), 1);
     }
+}
+#[test]
+fn what_is_gone_holds_no_app() {
+    let one = |what| Opened {
+        app: "Safari".into(),
+        pid: 5,
+        what,
+    };
+    let window = |id: &str| one(What::Window(id.into()));
+    let app = || one(What::App(vec!["w-1".into()]));
+    let mut all = HashMap::from([
+        ("old".to_owned(), vec![window("w-1"), window("w-3")]),
+        ("gone".to_owned(), vec![window("w-1")]),
+        ("starter".to_owned(), vec![app()]),
+    ]);
+    let wins = [json!({"windowId":"w-2","pid":5})];
+    // w-3 is hidden.
+    still_there(&mut all, &wins, |id| id == "w-3", |_| false);
+    assert_eq!(all["old"], [window("w-3")]);
+    assert!(!all.contains_key("gone") && all["starter"] == [app()]);
+    still_there(&mut all, &[], |_| false, |_| false);
+    assert!(all.is_empty());
 }
 #[test]
 fn an_app_goes_on_to_the_agent_that_is_still_in_it() {

@@ -305,6 +305,33 @@ pub enum Part {
     /// The box does not take it this way, and where it stopped.
     Untaken(&'static str),
 }
+/// Where in this text the one place with these words begins. A line that is them comes before a
+/// longer one that has them.
+#[cfg(any(windows, test))]
+pub fn only_place(all: &str, words: &str) -> std::result::Result<usize, Part> {
+    let places: Vec<usize> = all.match_indices(words).map(|(at, _)| at).collect();
+    let line = |at: &&usize| {
+        let (before, after) = (&all[..**at], &all[**at + words.len()..]);
+        let before = before.rsplit(['\r', '\n']).next().unwrap_or_default();
+        let after = after.split(['\r', '\n']).next().unwrap_or_default();
+        before.trim().is_empty() && after.trim().is_empty()
+    };
+    let lines: Vec<&usize> = places.iter().filter(line).collect();
+    match (lines.as_slice(), places.as_slice()) {
+        ([one], _) => Ok(**one),
+        (_, [one]) => Ok(*one),
+        (_, []) => Err(Part::Missing),
+        _ => Err(Part::Several),
+    }
+}
+#[test]
+fn a_whole_line_comes_before_a_longer_one() {
+    let all = "Day: Tuesday\r\nNext Day: Tuesday\r\nRoom 4\r\nRoom 4";
+    assert_eq!(only_place(all, "Day: Tuesday"), Ok(0));
+    assert_eq!(only_place(all, "Next"), Ok(14));
+    assert_eq!(only_place(all, "Room 4"), Err(Part::Several));
+    assert_eq!(only_place(all, "Friday"), Err(Part::Missing));
+}
 /// Selects these words in the text box in use, which has them once, or has one line that is them.
 pub fn part((pid, front): (u32, usize), words: &str) -> Part {
     #[cfg(target_os = "macos")]

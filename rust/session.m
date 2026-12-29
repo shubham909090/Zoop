@@ -736,6 +736,10 @@ int zoop_window_close(unsigned int pid, unsigned int wid) {
         return cancel.count == 1 && AXUIElementPerformAction((__bridge AXUIElementRef)cancel[0],kAXPressAction)==kAXErrorSuccess;
     }
 }
+int zoop_window_there(unsigned int wid) {
+    NSArray *all = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionIncludingWindow,wid));
+    return all.count > 0;
+}
 // A question hangs in this window, or in one of its own that holds the whole app.
 int zoop_window_asks(unsigned int pid, unsigned int wid) {
     @autoreleasepool {
@@ -1031,8 +1035,15 @@ int zoop_go_to(unsigned int pid, unsigned int wid, const char *address) {
         id w = zoop_window(app, wid);
         CFRelease(app);
         if (!w) return 0;
-        int left = 600; NSMutableArray *found = [NSMutableArray new];
-        zoop_controls((__bridge AXUIElementRef)w,@[@"AXTextField"],@"WEB_BROWSER_ADDRESS_AND_SEARCH_FIELD",nil,0,&left,found);
+        NSMutableArray *found = [NSMutableArray new];
+        // The start page of somebody can have more in it than is looked at. The bar is above it.
+        NSArray *parts = zoop_children((__bridge AXUIElementRef)w);
+        for (int bars = 1; bars >= 0 && !found.count; bars--)
+            for (id part in parts) {
+                if ([zoop_words((__bridge AXUIElementRef)part,kAXRoleAttribute) isEqual:@"AXToolbar"] != (bars == 1)) continue;
+                int left = 600;
+                zoop_controls((__bridge AXUIElementRef)part,@[@"AXTextField"],@"WEB_BROWSER_ADDRESS_AND_SEARCH_FIELD",nil,0,&left,found);
+            }
         if (found.count != 1) return 0;
         AXUIElementRef bar = (__bridge AXUIElementRef)found[0];
         AXUIElementSetAttributeValue(bar,kAXFocusedAttribute,kCFBooleanTrue);

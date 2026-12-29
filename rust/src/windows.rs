@@ -1221,6 +1221,9 @@ pub mod beside {
     pub fn unframed(wid: usize) -> bool {
         class_of(wid) == "Windows.UI.Core.CoreWindow"
     }
+    pub fn window_there(wid: usize) -> bool {
+        unsafe { IsWindow(Some(hwnd(wid))).as_bool() }
+    }
     /// A window with a question of its own open takes no input until that is answered.
     pub fn window_asks(_: u32, wid: usize) -> bool {
         let w = hwnd(wid);
@@ -1660,14 +1663,22 @@ pub mod beside {
                 return None;
             }
             at.set("text");
-            let text: IUIAutomationTextPattern = e.GetCurrentPatternAs(UIA_TextPatternId).ok()?;
+            let Ok(text) = e.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
+            else {
+                return part_by_place(&e, words);
+            };
             let rest = text.DocumentRange().ok()?;
+            let page = e.CurrentFrameworkId().ok()?.to_string();
+            let page = matches!(page.as_str(), "Chrome" | "Gecko");
             at.set("search");
             let (mut all, mut lines) = (vec![], vec![]);
             let look = ::windows::core::BSTR::from(words);
             while all.len() < 500
                 && let Ok(one) = rest.FindText(&look, false, false)
             {
+                if page {
+                    put_right(&one, words)?;
+                }
                 let line = one.Clone().ok()?;
                 let _ = line.ExpandToEnclosingUnit(TextUnit_Paragraph);
                 if line.GetText(4000).ok()?.to_string().trim() == words {
@@ -1686,8 +1697,7 @@ pub mod beside {
             // over that makes one of the two. The last letter is then left for the arrow key.
             at.set("end of the line");
             let mut mark = words;
-            let page = e.CurrentFrameworkId().ok()?.to_string();
-            if matches!(page.as_str(), "Chrome" | "Gecko") {
+            if page {
                 let (start, end) = (TextPatternRangeEndpoint_Start, TextPatternRangeEndpoint_End);
                 let after = one.Clone().ok()?;
                 after.MoveEndpointByRange(start, one, end).ok()?;
@@ -1705,7 +1715,7 @@ pub mod beside {
             (0..20)
                 .any(|_| {
                     std::thread::sleep(std::time::Duration::from_millis(30));
-                    chosen(&text).is_some_and(|is| is == mark)
+                    chosen(&text).is_some_and(|is| is == mark.replace('\u{a0}', " "))
                 })
                 .then_some(match mark == words {
                     true => Part::Done,
@@ -1714,10 +1724,72 @@ pub mod beside {
         });
         found.unwrap_or(Part::Untaken(at.get()))
     }
+    /// A browser finds words in a text of several paragraphs, but gives a place some letters too
+    /// far: one for each paragraph before it. Back until it reads as the words, and no longer.
+    fn put_right(one: &IUIAutomationTextRange, words: &str) -> Option<()> {
+        let (start, end) = (TextPatternRangeEndpoint_Start, TextPatternRangeEndpoint_End);
+        let words = words.replace('\u{a0}', " ");
+        let most = i32::try_from(words.encode_utf16().count()).ok()? + 1000;
+        for _ in 0..1000 {
+            let is = unsafe { one.GetText(most) }.ok()?.to_string();
+            let is = is.replace('\u{a0}', " ");
+            if is == words {
+                return Some(());
+            }
+            let which = if is.starts_with(&words) { end } else { start };
+            if unsafe { one.MoveEndpointByUnit(which, TextUnit_Character, -1) }.ok()? == 0 {
+                return None;
+            }
+        }
+        None
+    }
+    /// The plain text box of Windows itself, as in the older Notepad: it takes two places.
+    fn part_by_place(e: &IUIAutomationElement, words: &str) -> Option<Part> {
+        const EM_GETSEL: u32 = 0xB0;
+        const EM_SETSEL: u32 = 0xB1;
+        const EM_SCROLLCARET: u32 = 0xB7;
+        unsafe {
+            let class = e.CurrentClassName().ok()?.to_string().to_lowercase();
+            let wid = e.CurrentNativeWindowHandle().ok()?;
+            if wid.is_invalid() || !class.contains("edit") {
+                return None;
+            }
+            let ask = |what: u32, a: usize, b: isize| {
+                let mut said = 0;
+                let sent = SendMessageTimeoutW(
+                    wid,
+                    what,
+                    WPARAM(a),
+                    LPARAM(b),
+                    SMTO_ABORTIFHUNG,
+                    3000,
+                    Some(&mut said),
+                );
+                (sent.0 != 0).then_some(said)
+            };
+            let long = ask(WM_GETTEXTLENGTH, 0, 0)?.min(4_000_000);
+            let mut all = vec![0u16; long + 1];
+            let got = ask(WM_GETTEXT, all.len(), all.as_mut_ptr() as isize)?;
+            let all = String::from_utf16(&all[..got.min(long)]).ok()?;
+            let words = words.replace("\r\n", "\n").replace('\n', "\r\n");
+            let at = match crate::system::only_place(&all, &words) {
+                Ok(at) => at,
+                Err(why) => return Some(why),
+            };
+            let from = all[..at].encode_utf16().count();
+            let to = from + words.encode_utf16().count();
+            ask(EM_SETSEL, from, to as isize)?;
+            ask(EM_SCROLLCARET, 0, 0)?;
+            // The answer has room for the lower half of each only.
+            let is = ask(EM_GETSEL, 0, 0)?;
+            (is & 0xFFFF == from & 0xFFFF && (is >> 16) & 0xFFFF == to & 0xFFFF)
+                .then_some(Part::Done)
+        }
+    }
     fn chosen(text: &IUIAutomationTextPattern) -> Option<String> {
         unsafe {
             let is = text.GetSelection().ok()?.GetElement(0).ok()?;
-            Some(is.GetText(4000).ok()?.to_string())
+            Some(is.GetText(4000).ok()?.to_string().replace('\u{a0}', " "))
         }
     }
     /// These words are what is selected in the box in use.
@@ -1728,7 +1800,7 @@ pub mod beside {
                 let e = ui.GetFocusedElement().ok()?;
                 let text: IUIAutomationTextPattern =
                     e.GetCurrentPatternAs(UIA_TextPatternId).ok()?;
-                chosen(&text).map(|is| is == words)
+                chosen(&text).map(|is| is == words.replace('\u{a0}', " "))
             })
             .unwrap_or(false)
         })

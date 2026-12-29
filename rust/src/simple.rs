@@ -25,6 +25,7 @@ const CHARS: usize = 4500;
 const MAC: bool = cfg!(target_os = "macos");
 
 const NOWHERE: &str = "Nothing in this whole window";
+const NOW: &str = " The window now:\n";
 const CHANGED: &str = "The window changed, so nothing was done.";
 const SAME: &str = " Nothing in the window changed.";
 const NAMING: &str = " In Finder, return changes the name of the selected item: type_text the new name (without a control) and press return, or press escape. To open an item, click it with button double.";
@@ -124,7 +125,11 @@ fn losing(was: &str, text: &str) -> bool {
     match lines.len() {
         0 => false,
         1 => size > 200 && kept == 0 && text.trim().chars().count() * 2 < size,
-        n => kept * 2 < n,
+        // Or more lines would go than come, also when the most stay.
+        n => {
+            let own = text.lines().map(str::trim).filter(|l| !l.is_empty());
+            kept * 2 < n || n - kept > own.filter(|l| !was.contains(*l)).count()
+        }
     }
 }
 /// "Day: Friday" is meant for the line "Day: Tuesday", when there is one such line.
@@ -592,13 +597,17 @@ pub struct Simple {
     typing: Typing,
     saving: Option<Saving>,
     /// A text that would have replaced one of somebody: the box, and the text. Not done yet.
-    refused: Option<((String, String), String)>,
+    refused: Option<(String, String)>,
+    /// The cursor was sent to the end of a document since then, and maybe on to a new line.
+    ended: Option<bool>,
     /// How many parts the last list had.
     parts: usize,
     /// The last search: the window, the words, and what came out of it.
     found: Option<(String, String, String)>,
     /// A window with a private field in it.
     private: Option<String>,
+    /// The window that was in use when a step brought up another one.
+    back: Option<String>,
     /// The window that was shown from top to bottom, as it was then, and how often the model read
     /// on without doing anything else.
     whole: Option<(String, u64)>,
@@ -1123,6 +1132,37 @@ fn has(text: &str, words: &str) -> bool {
             .any(|w| MONEY.contains(&w))
             && amount(text)
 }
+/// The list of a window says that something in it is still on its way: "Loading...".
+fn loads(list: &str) -> bool {
+    const WAIT: [&str; 8] = [
+        "please wait",
+        "one moment",
+        "one moment please",
+        "just a moment",
+        "wird geladen",
+        "cargando",
+        "chargement",
+        "chargement en cours",
+    ];
+    const WHAT: [&str; 7] = [
+        "please", "data", "page", "results", "content", "messages", "your",
+    ];
+    let says = |part: &str| {
+        let part = plain(part);
+        let mut words = part.split([' ', ',']).filter(|w| !w.is_empty());
+        WAIT.contains(&&*part)
+            || words.next() == Some("loading") && words.next().is_none_or(|w| WHAT.contains(&w))
+    };
+    list.lines().skip(1).any(|l| {
+        let said = l
+            .strip_prefix("text: ")
+            .or_else(|| l.strip_prefix("heading: "));
+        match said {
+            Some(said) => said.split(" · ").any(says),
+            None => l.split('"').nth(1).is_some_and(says),
+        }
+    })
+}
 /// A sum of money: £23.21, 5 €, USD 40.
 fn amount(text: &str) -> bool {
     const CODES: [&str; 9] = ["usd", "eur", "gbp", "inr", "chf", "rs", "rs.", "kr", "kr."];
@@ -1431,9 +1471,11 @@ impl Simple {
             typing: Typing::default(),
             saving: None,
             refused: None,
+            ended: None,
             parts: 1,
             found: None,
             private: None,
+            back: None,
             whole: None,
             reads: 0,
             left: false,
@@ -1486,9 +1528,15 @@ impl Simple {
             );
         } else if let Some(round) = self.circle(call_name(name, args), &text) {
             text += &format!(
-                "\nYou did these same {} steps before, and it came out the same: {}. That part is done, so do not do them again. Do the next part of the task.",
+                "\nYou did these same {} steps before, and it came out the same: {}. {}",
                 round.len(),
-                round.join(", ")
+                round.join(", "),
+                match failed {
+                    true =>
+                        "It does not work this way: try another one, or tell the user where you are stuck.",
+                    false =>
+                        "That part is done, so do not do them again. Do the next part of the task.",
+                }
             );
         }
         (text, picture, failed)
@@ -1628,8 +1676,11 @@ impl Simple {
         }
         let wins = self.windows().await?;
         self.remember(&wins);
-        let id = if wanted.bytes().all(|b| b.is_ascii_digit()) {
-            format!("w-{wanted}")
+        // Also a whole line of a list: "w-12 Notes: Trip".
+        let start = wanted.split([' ', ':', ',']).next().unwrap_or_default();
+        let number = start.strip_prefix("w-").unwrap_or(wanted);
+        let id = if !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()) {
+            format!("w-{number}")
         } else {
             wanted.to_owned()
         };
@@ -1683,7 +1734,7 @@ impl Simple {
             // A part and a word at once, the first time: all that has the word is what helps.
             if part > 1 && (none || part > self.parts && self.found.as_ref().is_some_and(again)) {
                 let first = match none {
-                    true => format!("{NOWHERE} contains \"{find}\"."),
+                    true => out.split(NOW).next().unwrap_or_default().to_owned(),
                     false => format!("You have seen all that has \"{find}\" in it."),
                 };
                 self.parts = 1;
@@ -1907,8 +1958,14 @@ impl Simple {
             ));
         }
         let now = self.read_all(id).await?;
+        // A site or an app has more than it shows, and a box to look for it.
+        let look = self.search_box(id).map_or(String::new(), |name| {
+            format!(
+                " To look it up in there: type_text \"{find}\" with control {name} and enter true."
+            )
+        });
         Ok(format!(
-            "{NOWHERE} contains \"{find}\", on no page of it: do not search for it here again.{} The window now:\n{now}",
+            "{NOWHERE} contains \"{find}\", on no page of it: do not search for it here again.{look}{}{NOW}{now}",
             if find.contains(['/', '\\']) || matches!(string(&v["app"]), "Finder" | "explorer.exe")
             {
                 format!(" {}", GO.trim_end())
@@ -1916,6 +1973,26 @@ impl Simple {
                 String::new()
             }
         ))
+    }
+    /// Where a site or an app looks for more than it shows.
+    fn search_box(&mut self, id: &str) -> Option<String> {
+        const SEARCH: [&str; 9] = [
+            "search",
+            "suche",
+            "buscar",
+            "recherche",
+            "cerca",
+            "zoek",
+            "pesquisar",
+            "sök",
+            "look up",
+        ];
+        let c = self.controls.iter_mut().find(|c| {
+            let name = format!("{} {}", c.name, plain(&c.before));
+            c.window == id && !c.bar && is_field(&c.role) && SEARCH.iter().any(|s| name.contains(s))
+        })?;
+        c.shown = true;
+        Some(c.called())
     }
     /// The words in the picture of a window. The first time on a computer it has to get ready for
     /// that, and only who asked for something in the picture waits for it.
@@ -2777,7 +2854,8 @@ impl Simple {
             }
             let raw = string(&c["value"]).trim();
             if field && cell.is_empty() && !raw.is_empty() {
-                self.texts.push((reference.to_owned(), raw.to_owned()));
+                let whole = string(&c["value"]).to_owned();
+                self.texts.push((reference.to_owned(), whole));
             }
             let area = role.contains("area") || role == "document";
             let wide = area && raw.chars().count() > 300;
@@ -3159,6 +3237,9 @@ impl Simple {
                 _ => String::new(),
             };
             let back = open.then(|| id.clone());
+            if new.is_some() && back.is_some() {
+                self.back.clone_from(&back);
+            }
             // What a step brought up is closed again at the end, like what was opened by name.
             if let Some(w) = new.or(beside) {
                 let mut note = json!({"op":"tidy","action":"note","windowId":w["windowId"]});
@@ -3170,6 +3251,20 @@ impl Simple {
             let (note, mut next) = match new {
                 Some(w) => (" A new window opened.", string(&w["windowId"]).to_owned()),
                 None if open => (other.as_str(), id),
+                // A question that came up over a window is answered: that window goes on.
+                None if self.back.as_ref().is_some_and(|b| {
+                    let there = |w: &V| w["windowId"] == b.as_str() && w["app"] == app;
+                    wins.iter().any(there)
+                }) =>
+                {
+                    let id = self.back.take().unwrap_or_default();
+                    self.remember(&wins);
+                    self.on(&id);
+                    let now = self.read(&id, "", 1).await?;
+                    return Ok(format!(
+                        "{done} That window is closed now. This is the one before:\n{now}"
+                    ));
+                }
                 None => {
                     self.remember(&wins);
                     self.window = None;
@@ -3222,7 +3317,17 @@ impl Simple {
                 self.remember(&wins);
                 now = self.read(&next, "", 1).await;
             }
-            let now = now?;
+            let mut now = now?;
+            // A page that began to load is looked at again when it is done.
+            let mut slow = loads(&now) && !(full.0 == next && loads(&full.1));
+            for _ in 0..if slow { 10 } else { 0 } {
+                tokio::time::sleep(Duration::from_millis(800)).await;
+                now = self.read(&next, "", 1).await?;
+                slow = loads(&now);
+                if !slow {
+                    break;
+                }
+            }
             let news = self.news(&full, &next, &now);
             if news.is_some() {
                 self.tell(&next, &told);
@@ -3234,6 +3339,9 @@ impl Simple {
                 .and_then(|s| s.done(&self.title))
             {
                 note = saved;
+            }
+            if slow {
+                note += " It is still loading: call wait_for with a text that is not there yet.";
             }
             if before == self.seen && note.is_empty() {
                 note = self.picture_news(&next).await.unwrap_or(SAME.into());
@@ -3831,6 +3939,11 @@ impl Simple {
                     !(MAC && key == "cmd+x" && app == "finder") || typing,
                     "Finder cannot cut files, so nothing was pressed. To move the selected ones: press cmd+c, open the other folder, and press cmd+alt+v there."
                 );
+                self.ended = match key.as_str() {
+                    "cmd+down" | "ctrl+end" => Some(false),
+                    "return" if self.ended.is_some() => Some(true),
+                    _ => None,
+                };
                 // On a Mac these keys alone go to the ends of the document, and the line is meant.
                 let asked = key.clone();
                 let key = match key.as_str() {
@@ -5074,18 +5187,49 @@ impl Simple {
             let at = c.inner.as_ref().unwrap_or(&c.reference);
             let had = self.texts.iter().find(|(r, _)| r == at);
             let had = had.map_or(String::new(), |(_, all)| all.clone());
-            let again = self.refused.take() == Some((key.clone(), text.clone()));
-            if had.is_empty() || again {
+            if self.refused.take().as_ref() == Some(&key)
+                && let Some(new_line) = self.ended.take()
+            {
+                // They went to the end of it, and name the box all the same: it is to be added.
+                let window = json!(c.window);
+                let whole_line = had.trim().contains('\n') && !had.ends_with(['\n', '\r']);
+                if whole_line && !new_line && !validation::browser(&self.app) {
+                    let key = json!({"key":"return","window":window});
+                    Box::pin(self.run("press_key", &key)).await?;
+                }
+                self.cursor = Some(c.window.clone());
+                let mut own = args.clone();
+                for k in CONTROL {
+                    own[k] = V::Null;
+                }
+                own["window"] = window;
+                return Box::pin(self.type_text(&own)).await;
+            }
+            if had.is_empty() {
                 // What is in it now is the agent's own.
                 self.written.insert(key);
             } else if !self.written.contains(&key) && losing(&had, &text) {
                 if let Some(line) = same_label(&had, &text) {
                     return self.change_part(c, line, text.trim(), enter).await;
                 }
-                self.refused = Some((key, text.clone()));
-                let (end, more) = match MAC {
-                    true => ("cmd+down", "cmd+n"),
-                    false => ("ctrl+end", "ctrl+n"),
+                self.refused = Some(key);
+                let (end, more, all) = match MAC {
+                    true => ("cmd+down", "cmd+n", "cmd+a"),
+                    false => ("ctrl+end", "ctrl+n", "ctrl+a"),
+                };
+                let gone = had.lines().map(str::trim);
+                let gone: Vec<_> = gone
+                    .filter(|l| !l.is_empty() && !text.contains(*l))
+                    .collect();
+                let gone = match gone.as_slice() {
+                    some if some.len() < 4 && had.trim().contains('\n') => {
+                        let some: Vec<_> = some
+                            .iter()
+                            .map(|l| format!("\"{}\"", short(l, 60)))
+                            .collect();
+                        some.join(" and ")
+                    }
+                    _ => format!("the text that is in {}", c.called()),
                 };
                 let line = short(like(&had, &text), 60);
                 let fresh = match writes(&self.app) {
@@ -5093,7 +5237,7 @@ impl Simple {
                     false => String::new(),
                 };
                 bail!(
-                    "Not typed: it would delete the text that is in {} now. The text is still as it was.\nTo change some words of it: type_text control=\"{line}\" text=\"the new words\".\nTo add to its end: press_key {end}, then type_text without control.{fresh}\nTo delete all of it and have only this: send the same call again.",
+                    "Not typed: it would delete {gone}, and that was there before you. The text is still as it was.\nTo add to its end: press_key {end}, then type_text without control.\nTo change some words of it: type_text control=\"{line}\" text=\"the new words\".{fresh}\nOnly if the user wants all of it deleted: click {}, press_key {all}, press_key delete.",
                     c.called()
                 );
             }
@@ -7042,15 +7186,26 @@ mod tests {
         let call = |text: &str| json!({"control":"text","text":text});
         let (text, _, failed) = s.call("type_text", &call("Total 3")).await;
         assert!(
-            failed && text.contains("send the same call again"),
+            failed && text.contains("it would delete \"Ana\" and \"Ben\" and \"Carla\""),
             "{text}"
         );
         assert!(text.contains("For a new document"), "{text}");
         assert!(log.lock().unwrap().iter().all(|r| r["op"] != "setValue"));
-        // Another text is another question.
-        assert!(s.call("type_text", &call("Add David")).await.2);
+        // A small model says the same again, and that is no answer.
         assert!(s.call("type_text", &call("Total 3")).await.2);
-        // Asked for twice it is meant, and what the agent wrote itself is its own.
+        assert!(s.call("type_text", &call("Ana\nBen")).await.2);
+        assert!(log.lock().unwrap().iter().all(|r| r["op"] != "setValue"));
+        // It went to the end first: then it is a line more, also when it names the box.
+        let end = if MAC { "cmd+down" } else { "ctrl+end" };
+        s.call("press_key", &json!({"key":end})).await;
+        let (text, _, failed) = s.call("type_text", &call("David")).await;
+        assert!(!failed, "{text}");
+        let sent: Vec<V> = log.lock().unwrap().clone();
+        assert!(sent.iter().all(|r| r["op"] != "setValue"), "{sent:?}");
+        assert!(sent[sent.len() - 2]["key"] == "return" && sent[sent.len() - 1]["text"] == "David");
+        // What was deleted on purpose is gone, and what the agent wrote itself is its own.
+        view.lock().unwrap()[0]["value"] = json!("");
+        s.call("read_window", &json!({})).await;
         assert!(!s.call("type_text", &call("Total 3")).await.2);
         view.lock().unwrap()[0]["value"] = json!("a\nb\nc");
         s.call("read_window", &json!({})).await;
@@ -7058,6 +7213,7 @@ mod tests {
         // Most of it stays: a line more, or one changed.
         assert!(losing("a1\nb2\nc3", "d4") && !losing("a1\nb2\nc3", "a1\nb2\nc3\nd4"));
         assert!(!losing("one line", "x") && !losing("", "x"));
+        assert!(losing("a1\nb2\nc3\nd4", "a1\nb2\nc3") && !losing("a1\nb2\nc3", "a1\nx\nc3"));
         let long = "So it goes. ".repeat(40);
         assert!(losing(&long, "Summary") && !losing(&long, &long.replace("So", "Thus")));
         assert!(unsaved("TextEdit", "Untitled 2") && unsaved("WINWORD.EXE", "Document1 - Word"));
@@ -7911,6 +8067,81 @@ mod tests {
                 .to_string()
                 .contains("Installed apps")
         );
+    }
+    #[tokio::test]
+    async fn what_a_page_does_not_have_is_looked_up_in_its_search_box() {
+        let (mut s, _, wins, log) = scene(json!([
+            {"role":"textfield","name":"Address and search bar","value":"wiki.example","ref":"@a:1"},
+            {"role":"webarea","name":"Wiki","ref":"@a:2","inside":2},
+            {"role":"textfield","name":"Search Wiki","ref":"@a:3"},
+            {"role":"statictext","name":"Welcome"}]));
+        wins.lock().unwrap()[0]["app"] = json!("Google Chrome");
+        s.call("read_window", &json!({})).await;
+        for part in [1, 2] {
+            let args = json!({"find":"Burj Khalifa","part":part});
+            let (text, ..) = s.call("read_window", &args).await;
+            assert!(
+                text.contains("control \"Search Wiki\" and enter true"),
+                "{text}"
+            );
+        }
+        s.call(
+            "type_text",
+            &json!({"control":"Search Wiki","text":"Burj Khalifa"}),
+        )
+        .await;
+        assert_eq!(log.lock().unwrap()[0]["ref"], "@a:3");
+        // A window by the whole line of a list.
+        let (text, _, failed) = s
+            .call("read_window", &json!({"window":"w-1 Google Chrome: Wiki"}))
+            .await;
+        assert!(!failed, "{text}");
+    }
+    #[tokio::test]
+    async fn after_a_question_is_answered_its_window_goes_on() {
+        let (mut s, _, wins, _) = scene(json!([
+            {"role":"button","name":"Add","ref":"@a:1"},{"role":"button","name":"OK","ref":"@a:2"}]));
+        let shop = json!({"windowId":"w-1","app":"Notes","title":"T","focused":true});
+        let asks = json!({"windowId":"w-2","app":"Notes","title":"Added","focused":true});
+        s.call("read_window", &json!({})).await;
+        *wins.lock().unwrap() = json!([asks, shop]);
+        let (text, ..) = s.call("click", &json!({"control":"Add"})).await;
+        assert!(text.contains("A new window opened."), "{text}");
+        *wins.lock().unwrap() = json!([shop]);
+        let (text, ..) = s.call("click", &json!({"control":"OK"})).await;
+        assert!(
+            text.contains("This is the one before:\nWindow w-1"),
+            "{text}"
+        );
+        let (text, _, failed) = s.call("click", &json!({"control":"Add"})).await;
+        assert!(!failed, "{text}");
+    }
+    #[tokio::test]
+    async fn a_page_that_loads_is_shown_when_it_is_done() {
+        let (mut s, view, _, _) = scene(json!([
+            {"role":"button","name":"Start","ref":"@a:1"},
+            {"role":"statictext","name":"Welcome"}]));
+        s.call("read_window", &json!({})).await;
+        view.lock().unwrap()[1]["name"] = json!("Loading... · A picture");
+        let later = view.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            later.lock().unwrap()[1]["name"] = json!("Hello World!");
+        });
+        let (text, ..) = s.call("click", &json!({"control":"Start"})).await;
+        assert!(
+            text.contains("Hello World!") && !text.contains("oading"),
+            "{text}"
+        );
+        for (list, is) in [
+            ("Window\ntext: Loading", true),
+            ("Window\nbutton \"Loading…\" disabled", true),
+            ("Window\ntext: Loading dock 4", false),
+            ("Loading: T", false),
+            ("Window\nlink \"Loading more\"", false),
+        ] {
+            assert_eq!(loads(list), is, "{list}");
+        }
     }
     #[tokio::test]
     async fn reading_the_same_short_window_again_is_told() {

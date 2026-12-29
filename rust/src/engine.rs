@@ -1594,7 +1594,13 @@ impl Engine {
                     tokio::task::spawn_blocking(move || system::ax_ask(pid)).await?;
                 }
             }
-            if let Some(w) = self.page_opened(r, &before, &wins, &pids, since).await? {
+            // Asked for a window of its own, it is no tab in one that was there, which can be
+            // closing at this moment. Unless none comes.
+            let could = match own && started.elapsed() < Duration::from_millis(2000) {
+                true => &[],
+                false => pids.as_slice(),
+            };
+            if let Some(w) = self.page_opened(r, &before, &wins, could, since).await? {
                 if theirs {
                     // They go on where they were, also while the page still loads.
                     self.lend(&all, &w);
@@ -1609,7 +1615,11 @@ impl Engine {
             });
             // A browser can use the empty tab it had. Then only a title changes. One that was not
             // open shows the windows of the last time first.
-            let patience = if starts { 5000 } else { 1200 };
+            let patience = match (starts, own) {
+                (true, _) => 5000,
+                (_, true) => 2400,
+                _ => 1200,
+            };
             if !wins.is_empty() && started.elapsed() > Duration::from_millis(patience) {
                 break;
             }
@@ -1885,6 +1895,7 @@ impl Engine {
         if matches!(op, "windows" | "status" | "surface") {
             if op == "windows" {
                 let mut wins = self.read_list().await?;
+                crate::tidy::forget_gone(&wins);
                 wins.truncate(100);
                 for w in &mut wins {
                     let (pid, app) = (w["pid"].as_u64(), string(&w["app"]).to_owned());
@@ -3108,7 +3119,13 @@ impl Engine {
                         Box::pin(pointer(args.clone())).await
                     };
                     if web || refused(&done)["details"]["container_expanded"] == true {
-                        let open = Box::pin(pointer(vec!["expand", reference, ref_timeout])).await;
+                        let expand = || vec!["expand", reference, ref_timeout];
+                        let mut open = Box::pin(pointer(expand())).await;
+                        // A list that was closed just now does not open at once.
+                        if web && open.as_ref().is_err_and(not_begun) {
+                            tokio::time::sleep(Duration::from_millis(400)).await;
+                            open = Box::pin(pointer(expand())).await;
+                        }
                         if open.is_ok() {
                             done = choose(&id, string(&r["option"]), self.cancel.subscribe()).await;
                         } else if web {
