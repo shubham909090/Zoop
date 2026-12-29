@@ -760,6 +760,22 @@ await job('a long job: go through a list in a file, do each on a page, and tick 
   await call('clean_up');
 });
 
+await job('keep one page of several', async () => {
+  const old = windows().map((w) => w.windowId);
+  const now = () => windows().filter((w) => !old.includes(w.windowId));
+  for (const page of ['form', 'slow', 'table']) await call('open_website', { url: `${site}/${page}` });
+  let r = await call('clean_up', { keep: 'Report' });
+  await pause(1000);
+  const names = now().flatMap((w) => [w.title, ...pagesOf(new RegExp(`^${w.title.replace(/[^\\w ]/g, '.')}$`))]);
+  console.log(`   [kept] ${names.join(' | ')}`);
+  need(names.some((n) => /Report/.test(n)), 'the page to keep was closed');
+  need(!names.some((n) => /Sign up|Invoices/.test(n)), 'a page that nobody wanted to keep is open');
+  r = await call('read_window', { window: now().find((w) => /Report/.test(w.title)).windowId });
+  need(/Make report/.test(r.text), 'the kept page is not usable');
+  await call('press_key', { key: `${mod}+w` });
+  need(await until(() => !now().some((w) => /Report/.test(w.title))), 'it cannot be closed by hand');
+});
+
 await job('leave nothing behind', async () => {
   for (const page of ['form', 'slow', 'play']) await call('open_website', { url: `${site}/${page}` });
   await call('click', { control: 'More' }); // opens a tab of its own

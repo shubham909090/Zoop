@@ -269,7 +269,7 @@ impl Tabs {
     fn opened(&mut self, now: &[i64], tab: i64, mine: bool) {
         // Safari shows no tab for a single page. The one that it had has a tab only now.
         if self.seen.is_empty()
-            && !(self.theirs || self.blind || self.been)
+            && !(self.theirs || self.blind || self.been || self.bare)
             && let [first] = now.iter().filter(|t| **t != tab).collect::<Vec<_>>()[..]
         {
             self.own.push(*first);
@@ -1601,8 +1601,9 @@ impl Engine {
         }
         let (mut closed, mut asks, mut open, mut rest) = (vec![], vec![], vec![], vec![]);
         let mut stay = vec![];
-        // Apps in which something stays open.
+        // Apps in which something stays open, and tabs that do: their window stays with them.
         let mut stays = std::collections::HashSet::new();
+        let mut tabs_stay: Vec<(String, i64)> = vec![];
         // Windows in which links can have opened more.
         let mut pages: Vec<(String, u32, String)> = vec![];
         // Apps last: they can only quit when their windows are gone.
@@ -1645,6 +1646,10 @@ impl Engine {
             let Some(name) = title(&wins, &o) else {
                 continue; // Gone already.
             };
+            let tab = match &o.what {
+                What::Tab(id, n) => native::tab_id(*n).map(|tab| (id.clone(), tab)),
+                _ => None,
+            };
             let label = if name.is_empty() {
                 o.app.clone()
             } else {
@@ -1667,6 +1672,7 @@ impl Engine {
                 if let What::Window(id) | What::Tab(id, _) = &o.what {
                     stay.push(id.clone());
                 }
+                tabs_stay.extend(tab);
                 if !name.is_empty() {
                     open.push(label);
                 }
@@ -1683,15 +1689,24 @@ impl Engine {
                     let theirs = taken.iter().any(|t| *t == id.as_str() || *t == key);
                     if shown.is_none_or(protected) || theirs {
                         stays.insert(pid);
+                        tabs_stay.extend(tab);
                         open.push(label);
                         continue;
                     }
+                    if tab.is_none() && asks.iter().any(|a: &V| a["windowId"] == id.as_str()) {
+                        // One of its tabs waits for an answer, and goes first.
+                        rest.push(o);
+                        continue;
+                    }
                     let wid = number(id);
+                    let own_stay = tabs_stay.iter().filter(|(w, _)| w == id);
+                    let own_stay: Vec<i64> = own_stay.map(|(_, tab)| *tab).collect();
                     let gone = if let What::Tab(_, n) = &o.what {
                         let n = *n;
                         if used(id) && blocking(move || native::tab_on(pid, wid, n)).await? {
                             native::tab_forget(n);
                             stays.insert(pid);
+                            tabs_stay.extend(tab);
                             open.push(format!("{label}, as the user went to it"));
                             continue;
                         }
@@ -1700,14 +1715,16 @@ impl Engine {
                         tokio::time::sleep(Duration::from_millis(150)).await;
                         wins = self.live_windows().await?;
                         gone
-                    } else if self.look_at_tabs(id, false).await?
+                    } else if let more = self.look_at_tabs(id, false).await?
+                        && (more || !own_stay.is_empty())
                         && (!used(id) || validation::browser(&o.app))
                     {
-                        // The user opened more in it. Only the pages of the agent go, and not the
-                        // one that they look at.
+                        // The user opened more in it, or one of its pages stays. Only the other
+                        // pages of the agent go, and not the one that they look at.
                         let tabs = TABS.lock().unwrap().get(id).cloned();
                         let own = tabs.filter(|t| t.browser).map(Tabs::closing);
-                        for tab in own.into_iter().flatten() {
+                        let own = own.into_iter().flatten();
+                        for tab in own.filter(|tab| !own_stay.contains(tab)) {
                             let n = blocking(move || native::tab_by(pid, wid, tab)).await?;
                             let Some(n) = n else { continue };
                             if used(id) && blocking(move || native::tab_on(pid, wid, n)).await? {
@@ -1716,7 +1733,10 @@ impl Engine {
                                 closed.push(format!("a tab in {}", o.app));
                             }
                         }
-                        open.push(format!("{label}, as the user has more open in it"));
+                        open.push(match more {
+                            true => format!("{label}, as the user has more open in it"),
+                            false => label,
+                        });
                         stays.insert(pid);
                         continue;
                     } else if used(id) {
