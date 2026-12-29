@@ -163,9 +163,11 @@ struct Tabs {
     at: Instant,
     /// Those that came up in steps of an agent.
     own: Vec<i64>,
-    /// Several that were there at the first look: a browser that goes on where it left off brought
-    /// back what the user had open. Closed one by one, they would be gone for good.
+    /// What a browser that goes on where it left off brought back: the user had it open. Closed one
+    /// by one, these would be gone for good.
     restored: Vec<i64>,
+    /// The agent opened the browser and no page, so nothing that came up with it is the agent's.
+    bare: bool,
     /// Of these the ones that came later, while the user did nothing: a link opened them.
     links: Vec<i64>,
     /// A step of an agent since that look.
@@ -193,6 +195,7 @@ impl Tabs {
             at: Instant::now(),
             own: vec![],
             restored: vec![],
+            bare: false,
             links: vec![],
             step: true,
             blind: false,
@@ -244,9 +247,6 @@ impl Tabs {
                 || self.strip && !self.seen.is_empty()
                 || self.seen.iter().any(|t| !self.own.contains(t));
         };
-        if self.browser && self.seen.is_empty() && now.len() > 1 {
-            self.restored.clone_from(&now);
-        }
         let agents = if self.blind {
             alone && !self.lost
         } else {
@@ -266,6 +266,31 @@ impl Tabs {
         self.know(now);
         self.theirs || users
     }
+}
+/// The pages that a new window of a browser came up with, except the one that the agent opened: that
+/// is the one shown.
+async fn brought_back(t: &Tabs, wid: usize, now: Option<&[i64]>) -> Result<Vec<i64>> {
+    let mut all = now.unwrap_or_default().to_vec();
+    let first = t.browser && !t.theirs && !t.blind && t.seen.is_empty();
+    if !first || all.len() < 2 && !t.bare {
+        return Ok(vec![]);
+    }
+    if !t.bare {
+        let pid = t.pid;
+        all = blocking(move || {
+            all.retain(|tab| {
+                let Some(n) = native::tab_by(pid, wid, *tab) else {
+                    return true;
+                };
+                let shown = native::tab_on(pid, wid, n);
+                native::tab_forget(n);
+                !shown
+            });
+            all
+        })
+        .await?;
+    }
+    Ok(all)
 }
 fn used(id: &str) -> bool {
     TABS.lock().unwrap().get(id).is_some_and(|t| t.used)
@@ -1245,7 +1270,9 @@ impl Engine {
             blocking(move || native::front_app().0 == pid && native::main_window(pid) == wid)
                 .await?;
         let lent = self.loan.lock().unwrap().is_some();
+        let restored = brought_back(&t, wid, now.as_deref()).await?;
         if let Some(t) = TABS.lock().unwrap().get_mut(id) {
+            t.restored.extend(restored);
             let alone = person().is_none_or(|p| p > t.at.elapsed());
             // A browser comes forward by itself with a page that is opened in it. Only what the
             // person did since the last look can have brought it there.
@@ -1266,14 +1293,16 @@ impl Engine {
         let all: Vec<_> = {
             let tabs = TABS.lock().unwrap();
             let pages = tabs.iter().filter(|(_, t)| t.browser);
-            pages.map(|(id, t)| (id.clone(), t.pid)).collect()
+            pages.map(|(id, t)| (id.clone(), t.clone())).collect()
         };
-        for (id, pid) in all {
-            let wid = number(&id);
+        for (id, t) in all {
+            let (pid, wid) = (t.pid, number(&id));
             let Ok(now) = blocking(move || native::tab_ids(pid, wid)).await else {
                 continue;
             };
+            let restored = brought_back(&t, wid, now.as_deref()).await;
             if let Some(t) = TABS.lock().unwrap().get_mut(&id) {
+                t.restored.extend(restored.unwrap_or_default());
                 match now {
                     Some(now) if t.seen.is_empty() && !t.blind => {
                         t.look(Some(now), false, true);
@@ -1342,6 +1371,11 @@ impl Engine {
             && sure
         {
             journal(who, name, pid, What::Window(one.clone()));
+            let asked = string(&r["app"]);
+            let page = validation::web_address(asked) || validation::windows_path(asked);
+            if let Some(t) = TABS.lock().unwrap().get_mut(one) {
+                t.bare = !page;
+            }
         }
     }
     /// A step of an agent made this window come up.
@@ -2142,21 +2176,30 @@ fn a_store_app_is_the_same_one_before_and_after_it_started() {
     assert!(!same_program(&w("notepad.exe", 7), 3, "CalculatorApp.exe"));
 }
 
-#[test]
-fn restored_pages_of_the_user_are_not_closed_one_by_one() {
+#[tokio::test]
+async fn restored_pages_of_the_user_are_not_closed_one_by_one() -> Result<()> {
+    // The agent opened Chrome, and it came up with what the user had open the last time.
     let mut t = Tabs::new(1, "chrome.exe");
-    // Chrome was opened by the agent, and came up with what the user had open the last time.
+    t.bare = true;
+    t.restored = brought_back(&t, 1, Some(&[1, 2, 3])).await?;
     t.look(Some(vec![1, 2, 3]), true, true);
     // A link in it opened one more, and then the user opened one.
     t.look(Some(vec![1, 2, 3, 4]), false, true);
     t.late = None;
     assert!(t.look(Some(vec![1, 2, 3, 4, 5]), false, false));
+    assert!(
+        brought_back(&t, 1, Some(&[1, 2, 3, 4, 5]))
+            .await?
+            .is_empty()
+    );
     assert_eq!(t.closing(), [4]);
-    // Its own page alone, and a link of it.
+    // A page of its own alone, and a link of that.
     let mut t = Tabs::new(1, "chrome.exe");
+    t.restored = brought_back(&t, 1, Some(&[1])).await?;
     t.look(Some(vec![1]), true, true);
     t.look(Some(vec![1, 2]), false, true);
     assert_eq!(t.closing(), [1, 2]);
+    Ok(())
 }
 #[test]
 fn tabs_of_the_user_and_of_the_agent() {

@@ -46,6 +46,11 @@ function keep() {
 }
 // ---- the person at this computer ----
 const windows = () => JSON.parse(execFileSync(bin, ['--json', 'local', 'windows'], { encoding: 'utf8' })).windows;
+// The pages in the browser window of the person. Edge greets a new computer with one of its own.
+const pagesOf = (title) => {
+  const id = windows().find((w) => title.test(w.title))?.windowId;
+  return id ? JSON.parse(cli('snapshot', id, '--role', 'tab')).controls.map((c) => c.name) : [];
+};
 const front = () => windows().find((w) => w.focused)?.title ?? 'nothing';
 function show(file) { win ? spawn('cmd', ['/c', 'start', '/max', 'notepad', file], { detached: true, stdio: 'ignore' }).unref() : execFileSync('open', ['-a', 'TextEdit', file]); }
 // Works in the window with this title: it is in front, and a key was used just now.
@@ -658,7 +663,8 @@ await job('leave nothing behind', async () => {
   need(!win || left.some((w) => /Stranger/.test(w)), 'a window nobody opened here was closed');
   const own = left.filter((w) => /Sign up|My tasks|Invoices|Report|Play|Garden|Calculator|Settings|Explorer|Finder|zoop-list/.test(w) && !/mine|Of the person/.test(w));
   need(!own.length, `still open: ${own.join(', ')}`);
-  need(!win || !left.some((w) => /Of the person and \d+ more/.test(w)), 'pages of the agent are left next to the one of the person');
+  const beside = win ? pagesOf(/^Of the person/).filter((t) => /Sign up|My tasks|Invoices|Report|Play|Garden/.test(t)) : [];
+  need(!beside.length, `pages of the agent are left next to the one of the person: ${beside.join(', ')}`);
 });
 
 if (win) await job('a page and a link of it next to the window of the person', async () => {
@@ -674,7 +680,8 @@ if (win) await job('a page and a link of it next to the window of the person', a
   // Edge greets a new computer with a page of its own.
   const left = windows().filter((w) => /edge/i.test(w.app) && !/Year in Review|Welcome/.test(w.title)).map((w) => w.title);
   console.log(`   [left] ${left.join(' | ')}`);
-  need(left.length === 1 && /^Of the person(?! and)/.test(left[0]), `left open: ${left.join(', ')}`);
+  const beside = pagesOf(/^Of the person/).filter((t) => /Report|Play|Cart/.test(t));
+  need(left.length === 1 && /^Of the person/.test(left[0]) && !beside.length, `left open: ${left.join(', ')} ${beside.join(', ')}`);
 });
 
 p.kill();
