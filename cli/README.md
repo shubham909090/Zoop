@@ -2,7 +2,7 @@
 
 **Computer use for small local models.** The AI on your laptop gets hands: it opens, reads, clicks and types in the real apps on your Mac or Windows PC. It needs no vision and no special training. Claude Code, Codex and other big agents can use it too.
 
-An 8B open model did 18 of 18 jobs in our simulated test ([the test, and how to run it](https://github.com/shubham909090/Zoop/blob/main/docs/small-models.md)).
+An 8B open model did 42 of 48 everyday jobs in real apps and websites on a 16 GB MacBook ([the test, and how to run it](https://github.com/shubham909090/Zoop/blob/main/docs/small-models.md)).
 
 Instead of a screenshot, the model gets a short list:
 
@@ -42,12 +42,12 @@ zoop skill install claude     # or: codex
 
 ## Why it suits small models
 
-- **Twelve plain tools**, about 1,100 tokens in total, so they fit in a short context.
+- **Fourteen plain tools**, about 1,300 tokens in total, so they fit in a short context.
 - **Controls go by name.** Nothing to count, no coordinates. Several buttons called "Delete" say which row they belong to, and Zoop never guesses between them.
 - **Every action shows the result**, and says so when nothing changed.
 - **Mistakes explain themselves**: "There is nothing named New here. Did you mean "New Note"?"
 - **Pictures as words**: what an app only draws is read on your computer, and can be clicked by name too.
-- **Tidy**: at the end it closes what it opened, and nothing of yours.
+- **Tidy**: it closes what it opened, also when the model forgets to, and nothing of yours.
 
 ## What to use it for
 
