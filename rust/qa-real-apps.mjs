@@ -108,6 +108,11 @@ const pages = {
 <ul><li><input type=checkbox onchange="did('ticked '+this.checked)"><label onclick="did('words of milk')">Buy milk</label> <button onclick="did('deleted')">x</button></li><li onclick="did('chose Ana')">Call Ana</li><li><a href="#r" onclick="did('link report')">Read report</a></li></ul>
 <table><tr onclick="did('row Lima')"><td>Peru</td><td>Lima</td></tr><tr><td onclick="did('cell Graz')">Graz</td><td><button onclick="did('deleted')">Remove</button></td></tr></table>
 <div role=grid><div role=row><div role=gridcell tabindex=-1 onclick="did('day 14')">14 March</div></div></div><div style="height:2600px"></div><ul><li onclick="did('chose Zoe')">Call Zoe</li></ul>`,
+  // An office: a list, a page for each order that asks before it books, and a form at the end.
+  '/orders': `<title>Orders</title><h1>Orders</h1><ul>${[101, 102, 103].map((o) => `<li><a href="/order-${o}">Order ${o}</a></li>`).join('')}</ul><p><a href="/month">Close the month</a>`,
+  ...Object.fromEntries([[101, 'Ana Lopes', 120], [102, 'Ben Okafor', 75], [103, 'Chen Wei', 310]].map(([o, who, sum]) => [`/order-${o}`, `<title>Order ${o}</title><h1>Order ${o}</h1><p>Customer: ${who}</p><p>To pay: ${sum} euros</p><p id=s>Open</p>
+<button onclick="did('deleted ${o}')">Delete order</button> <button onclick="if(confirm('Book ${sum} euros as paid?')){did('paid ${o}');document.querySelector('#s').textContent='Paid, thank you'}">Mark as paid</button><p><a href="/orders">All orders</a>`])),
+  '/month': `<title>Close the month</title><h1>Close the month</h1><form onsubmit="event.preventDefault();did('month '+[...new FormData(this)].map(x=>x.join('=')).join('&').replace(/\\s*\\n/g,' / '));document.querySelector('#s').textContent='The month is closed'"><p><label>Month <select name=month>${['January', 'February', 'March', 'April'].map((m) => `<option>${m}`).join('')}</select></label><p><label>Total <input name=total inputmode=numeric></label><p><label>Remarks <textarea name=remarks rows=5></textarea></label><p><label><input type=checkbox name=checked> I have checked it</label><p><button type=button onclick="did('threw away')">Throw away</button> <button>Close month</button></form><p id=s></p>`,
   '/theirs': `<title>Of the person</title><h1>Of the person</h1>`,
   '/slow': `<title>Report</title><h1>Report</h1><button onclick="setTimeout(()=>{document.querySelector('p').textContent='Report ready: 42 pages'},2500)">Make report</button><p>Nothing yet</p>`,
 };
@@ -632,6 +637,75 @@ await job('drag a file into a folder', async () => {
   need(await until(() => existsSync(join(box, 'letter.txt'))), 'the file is not in the folder');
   need(existsSync(join(place, 'list.txt')), 'another file was moved too');
   await call('press_key', { window: 'Zoop files', key: win ? 'ctrl+w' : 'cmd+w' });
+});
+
+// ---- long jobs, over several apps ----
+const text = (file) => readFileSync(file, 'utf8').replace(/\r\n?/g, '\n').trim();
+// What a step leads to. A page may need a moment.
+async function leads(r, what, why) {
+  for (let i = 0; i < 4 && !what.test(r.text); i++) { await pause(700); r = await call('read_window'); }
+  need(what.test(r.text), why);
+  return r;
+}
+await job('a long job: orders of a website into a file, a form, and the file put away', async () => {
+  done.length = 0;
+  const place = join(folder, 'Office'), file = join(place, 'paid.txt'), lines = ['Paid orders'];
+  mkdirSync(join(place, 'Archive'), { recursive: true });
+  writeFileSync(file, lines[0]);
+  let r = await leads(await call('open_website', { url: `${site}/orders` }), /Order 103/, 'the orders are not shown'), total = 0;
+  for (const o of [101, 102, 103]) {
+    r = await leads(await call('click', { control: `Order ${o}` }), /To pay: \d+/, `order ${o} is not shown`);
+    const sum = Number(r.text.match(/To pay: (\d+)/)[1]), who = r.text.match(/Customer: ([^"\n]+)/)[1].trim();
+    r = await leads(await call('click', { control: 'Mark as paid' }), /Book \d+ euros/, 'its question is not shown');
+    r = await leads(await call('click', { control: 'OK' }), /Paid, thank you/, `order ${o} is not booked`);
+    r = await call('open_app', { name: file });
+    need(!r.failed && /Paid orders/.test(r.text), 'the file is not shown');
+    lines.push(`${o} ${who} ${sum}`);
+    r = await call('change_text', { new: lines.at(-1) });
+    need(!r.failed, `the line of ${o} was not added`);
+    total += sum;
+    r = await leads(await call('read_window', { window: `Order ${o}` }), /All orders/, 'the page is not shown again');
+    r = await leads(await call('click', { control: 'All orders' }), /Close the month/, 'the list is not shown again');
+  }
+  r = await leads(await call('click', { control: 'Close the month' }), /Remarks/, 'the form is not shown');
+  await call('select_option', { control: 'Month', option: 'March' });
+  await call('type_text', { control: 'Total', text: String(total) });
+  await call('type_text', { control: 'Remarks', text: lines.slice(1).join('\n') });
+  await call('click', { control: 'I have checked it' });
+  r = await leads(await call('click', { control: 'Close month' }), /The month is closed/, 'the form was not sent');
+  r = await call('open_app', { name: file });
+  await call('press_key', { key: `${mod}+s` });
+  need(await until(() => text(file) === lines.join('\n')), `the file says: ${text(file)}`);
+  need(!(await call('files', { action: 'copy', path: file, to: 'March.txt' })).failed, 'the file was not copied');
+  need(!(await call('files', { action: 'move', path: join(place, 'March.txt'), to: join(place, 'Archive') })).failed, 'the copy was not put away');
+  r = await call('open_app', { name: join(place, 'Archive', 'March.txt') });
+  need(/103 Chen Wei 310/.test(r.text), 'the file that was put away says something else');
+  need(done.join(' ; ') === `paid 101 ; paid 102 ; paid 103 ; month month=March&total=${total}&remarks=${lines.slice(1).join(' / ')}&checked=on`, `the website got: ${done.join(' ; ')}`);
+  need(!/asks something first/.test((await call('clean_up')).text), 'it could not tidy up');
+});
+await job('a long job: go through a list in a file, do each on a page, and tick it off', async () => {
+  done.length = 0;
+  const file = join(folder, 'Papers', 'to check.txt'), wanted = [1007, 1064, 1131, 1188, 1219];
+  writeFileSync(file, wanted.map((n) => `Invoice ${n}`).join(win ? '\r\n' : '\n'));
+  await leads(await call('open_app', { name: file }), /1219/, 'the list is not shown');
+  await leads(await call('open_website', { url: `${site}/table` }), /Invoice 1000/, 'the invoices are not shown');
+  const sums = [];
+  for (const n of wanted) {
+    let r = await call('read_window', { window: 'Invoices', find: `Invoice ${n}` });
+    need(new RegExp(`${n}`).test(r.text), `invoice ${n} was not found`);
+    const row = r.text.split('\n').find((l) => /^\W*button "Open"/.test(l) && l.includes(`${n}`));
+    r = await call('click', { control: row?.trim() ?? `Open in row "Invoice ${n}"` });
+    need(await has(`open ${n}`), `invoice ${n} was not opened`);
+    sums.push((n - 1000) * 7 + 3);
+    await leads(await call('read_window', { window: 'to check' }), /Invoice 1219/, 'the list is not shown again');
+    r = await call('change_text', { old: `Invoice ${n}`, new: `Invoice ${n} ok, ${sums.at(-1)}.00` });
+    need(!r.failed, `invoice ${n} was not ticked off`);
+  }
+  await call('press_key', { key: `${mod}+s` });
+  const right = wanted.map((n, i) => `Invoice ${n} ok, ${sums[i]}.00`).join('\n');
+  need(await until(() => text(file) === right), `the file says: ${text(file)}`);
+  need(done.join() === wanted.map((n) => `open ${n}`).join(), `the page got: ${done.join()}`);
+  await call('clean_up');
 });
 
 await job('leave nothing behind', async () => {
