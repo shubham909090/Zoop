@@ -1631,9 +1631,7 @@ impl Engine {
                         !asked
                             && blocking(move || native::window_close(pid, wid)).await?
                             && (self.gone(&mut wins, pid, id).await?
-                                || !alone_now
-                                    && blocking(move || native::leave_page(pid, wid)).await?
-                                    && self.gone(&mut wins, pid, id).await?)
+                                || !alone_now && self.leave_pages(&mut wins, pid, id).await?)
                     };
                     if gone {
                         closed.push(label);
@@ -1903,6 +1901,27 @@ impl Engine {
             }
             if blocking(move || native::window_asks(pid, wid)).await? {
                 break;
+            }
+        }
+        Ok(false)
+    }
+    /// Safari asks for each tab with typed text, one after the other. After an answer the window
+    /// can still be there, and is told to close again.
+    async fn leave_pages(&self, wins: &mut Vec<V>, pid: u32, id: &str) -> Result<bool> {
+        let wid = number(id);
+        for _ in 0..8 {
+            if !blocking(move || native::leave_page(pid, wid)).await? {
+                return Ok(false);
+            }
+            if self.gone(wins, pid, id).await? {
+                return Ok(true);
+            }
+            self.check()?;
+            if !blocking(move || native::window_asks(pid, wid)).await?
+                && (!blocking(move || native::window_close(pid, wid)).await?
+                    || self.gone(wins, pid, id).await?)
+            {
+                return Ok(wins.iter().all(|w| w["windowId"] != id));
             }
         }
         Ok(false)

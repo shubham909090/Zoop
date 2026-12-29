@@ -145,6 +145,34 @@ async fn titled(mut list: Vec<V>) -> Result<Vec<V>> {
     }
     Ok(list)
 }
+/// A cell was clicked, and it does not say whether it is chosen now. Called a failure, the same
+/// click would be sent again.
+fn chosen_unseen(e: anyhow::Error) -> Result<V> {
+    let e = e.downcast::<InputRefusal>()?;
+    if e.0["disposition"]["delivery"] == "delivered_unverified"
+        && string(&e.0["message"]).starts_with("Selection was delivered")
+    {
+        return Ok(json!({
+            "steps": [{"mechanism":"semantic_api","outcome":"succeeded","label":"Selection"}],
+            "disposition": e.0["disposition"],
+        }));
+    }
+    Err(e.into())
+}
+#[test]
+fn a_click_that_went_out_is_no_failure() {
+    let refusal = |message: &str, delivery: &str| {
+        let e =
+            json!({"code":"ACTION_FAILED","message":message,"disposition":{"delivery":delivery}});
+        chosen_unseen(InputRefusal(e).into())
+    };
+    let sent = "Selection was delivered but its effect could not be verified";
+    assert!(refusal(sent, "delivered_unverified").is_ok());
+    assert!(refusal(sent, "not_delivered").is_err());
+    // Only the scrolling before the click was done.
+    assert!(refusal("AXScrollToVisible completed", "delivered_unverified").is_err());
+    assert!(chosen_unseen(anyhow::anyhow!("Session revoked")).is_err());
+}
 /// The whole of a Chrome window was read, and there is no page in it.
 #[cfg(target_os = "macos")]
 fn no_page(r: &V, v: &V) -> bool {
@@ -1330,7 +1358,10 @@ impl Engine {
         // It can click or press keys for any of them, also where nothing was said of that.
         let reads = matches!(args[0], "snapshot" | "get" | "find") || args[0].starts_with("list-");
         let own = (!reads).then(crate::tidy::Own::new);
-        let done = Box::pin(self.process(cmd, input, false)).await;
+        let done = match Box::pin(self.process(cmd, input, false)).await {
+            Err(e) if args[0] == "click" => chosen_unseen(e),
+            done => done,
+        };
         // Most steps ask the app, and use no key or pointer.
         let asked = |s: &V| s["mechanism"] == "semantic_api" || s["outcome"] == "skipped";
         let steps = done.as_ref().ok().and_then(|d| d["steps"].as_array());
