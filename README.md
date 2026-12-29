@@ -92,4 +92,4 @@ Something not working? [Tell us](https://github.com/shubham909090/Zoop/issues): 
 
 ## License
 
-Zoop is available under the [MIT License](LICENSE). It bundles [Vercel Labs agent-desktop](https://github.com/vercel-labs/agent-desktop) 1.4.1 (Apache-2.0), [PeerJS](https://github.com/peers/peerjs) and [Electron](https://www.electronjs.org/). See [third-party notices](THIRD_PARTY_NOTICES.md).
+Zoop is available under the [MIT License](LICENSE). It bundles [Vercel Labs agent-desktop](https://github.com/vercel-labs/agent-desktop) 1.4.1 (Apache-2.0) and [PeerJS](https://github.com/peers/peerjs) (MIT), and is built with [Tauri](https://tauri.app). See [third-party notices](THIRD_PARTY_NOTICES.md).
