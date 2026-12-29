@@ -45,6 +45,7 @@ rpassword="7"
 arboard={version="3",default-features=false}
 mp4 = "0.14.0"
 cpal = "=0.18.2"
+icu_normalizer="2"
 
 [profile.release]
 strip=true

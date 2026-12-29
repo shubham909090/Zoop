@@ -106,6 +106,9 @@ pub fn at_work() -> bool {
     person().is_some_and(|t| t < AT_WORK) || native::full_screen()
 }
 
+/// The window that the person had in front last, before a step took its place.
+#[cfg(target_os = "macos")]
+static FRONT: Mutex<String> = Mutex::new(String::new());
 /// The window the person had in front when a step had to take its place.
 pub struct Loan {
     window: String,
@@ -278,6 +281,58 @@ static QUIET: LazyLock<Mutex<HashMap<String, Quiet>>> = LazyLock::new(Default::d
 static VISITED: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
 fn key_of(id: &str, tab: Option<i64>) -> String {
     tab.map_or(id.to_owned(), |n| format!("{id}#{n}"))
+}
+/// Which of these is in front now.
+fn shown(has: &[Opened]) -> Option<String> {
+    let (pid, _) = native::front_app();
+    if has.iter().all(|o| o.pid != pid) {
+        return None;
+    }
+    let wid = native::main_window(pid);
+    let id = format!("w-{wid}");
+    has.iter().find_map(|o| match &o.what {
+        What::Window(w) => (*w == id).then(|| key_of(&id, None)),
+        What::Tab(w, n) => {
+            (*w == id && native::tab_on(pid, wid, *n)).then(|| key_of(&id, Some(*n)))
+        }
+        What::App(first) => (o.pid == pid || first.contains(&id)).then(|| key_of(&id, None)),
+    })
+}
+fn visited(key: String) {
+    if VISITED.lock().unwrap().insert(key) {
+        save();
+    }
+}
+/// Who looks into a window still needs it, and so does the agent that opened it. A look does not
+/// say whose it is.
+pub fn needed(r: &V) {
+    let steps = r["steps"].as_array().into_iter().flatten();
+    let ids: Vec<&str> = std::iter::once(r)
+        .chain(steps)
+        .filter_map(|s| s["windowId"].as_str())
+        .collect();
+    let all = JOURNAL.lock().unwrap();
+    let its = |o: &Opened| match &o.what {
+        What::Window(w) | What::Tab(w, _) => ids.contains(&w.as_str()),
+        What::App(first) => first.iter().any(|w| ids.contains(&w.as_str())),
+    };
+    let who: Vec<String> = all
+        .iter()
+        .filter(|(_, o)| o.iter().any(its))
+        .map(|(who, _)| who.clone())
+        .collect();
+    drop(all);
+    who.iter().for_each(|w| stepped(w));
+}
+/// An agent opened this app, or something in it.
+#[cfg(target_os = "macos")]
+fn opened_in(pid: u32) -> bool {
+    let all = JOURNAL.lock().unwrap();
+    all.values().flatten().any(|o| o.pid == pid)
+}
+/// Agents have something open here.
+pub fn left_open() -> bool {
+    !JOURNAL.lock().unwrap().is_empty()
 }
 pub fn stepped(who: &str) {
     let quiet = Quiet {
@@ -496,7 +551,11 @@ fn write_down() -> V {
             (id.clone(), t)
         })
         .collect();
-    json!({"opened":opened,"started":started,"given":given,"tabs":tabs})
+    // The number of a tab is only good for this run.
+    let visited = VISITED.lock().unwrap();
+    let mut visited: Vec<_> = visited.iter().filter(|k| !k.contains('#')).collect();
+    visited.sort_unstable();
+    json!({"opened":opened,"started":started,"given":given,"tabs":tabs,"visited":visited})
 }
 /// After a step. Nothing is written when nothing changed.
 pub fn save() {
@@ -563,6 +622,7 @@ fn read_back(had: &V, born: impl Fn(u32) -> Option<u64>) {
         }
     }
     give(texts(&had["given"]));
+    VISITED.lock().unwrap().extend(texts(&had["visited"]));
     for (id, t) in had["tabs"].as_object().into_iter().flatten() {
         if let Some(tabs) = TABS.lock().unwrap().get_mut(id) {
             (tabs.seen, tabs.own) = (numbers(&t["seen"]), numbers(&t["own"]));
@@ -804,6 +864,35 @@ impl Engine {
         }
     }
     /// After it: the window they had in front is there again, and the pointer where it was.
+    /// While an app is in front, a question of its own floats above all windows, and there nobody
+    /// finds it: it is in no list. Behind another app it is a window like any. So when an agent is
+    /// at work in that app, the front goes back to what was there before. True when it did.
+    #[cfg(target_os = "macos")]
+    pub async fn question_down(&self, wins: &[V]) -> bool {
+        let (pid, _) = native::front_app();
+        if !opened_in(pid) {
+            return false;
+        }
+        let Ok(Some(wid)) = blocking(move || native::question(pid)).await else {
+            return false;
+        };
+        let listed = |w: &V| number(string(&w["windowId"])) == wid;
+        if wins.iter().any(listed) || person().is_some_and(|p| p < PAUSE) {
+            return false;
+        }
+        let lent = self.loan.lock().unwrap().as_ref().map(|l| l.window.clone());
+        let can = |w: &&V| {
+            pid_of(w) != pid && w["accessible"] != false && w["minimized"] != true && !protected(w)
+        };
+        let lent = lent.unwrap_or_else(|| FRONT.lock().unwrap().clone());
+        let first = |w: &&V| w["windowId"] == lent.as_str();
+        let mut others = wins.iter().filter(can);
+        let Some(to) = others.clone().find(first).or_else(|| others.next()) else {
+            return false;
+        };
+        let selector = format!("--window-id={}", string(&to["windowId"]));
+        self.raise(&selector).await.is_ok()
+    }
     pub async fn give_back(&self) {
         let Some(loan) = self.loan.lock().unwrap().take() else {
             return;
@@ -823,6 +912,8 @@ impl Engine {
         {
             return;
         }
+        #[cfg(target_os = "macos")]
+        loan.window.clone_into(&mut FRONT.lock().unwrap());
         let selector = format!("--window-id={}", loan.window);
         let _ = self.raise(&selector).await;
         let (x, y) = loan.pointer;
@@ -1277,7 +1368,7 @@ impl Engine {
                             open.push(format!("{label}, as the user went to it"));
                             continue;
                         }
-                        let gone = self.close_tab(pid, id, n).await;
+                        let gone = self.close_tab(pid, id, n, alone_now).await;
                         // The tab behind it gives the window its name now.
                         tokio::time::sleep(Duration::from_millis(150)).await;
                         wins = self.live_windows().await?;
@@ -1294,7 +1385,7 @@ impl Engine {
                             let Some(n) = n else { continue };
                             if used(id) && blocking(move || native::tab_on(pid, wid, n)).await? {
                                 native::tab_forget(n);
-                            } else if self.close_tab(pid, id, n).await {
+                            } else if self.close_tab(pid, id, n, alone_now).await {
                                 closed.push(format!("a tab in {}", o.app));
                             }
                         }
@@ -1312,7 +1403,8 @@ impl Engine {
                         !asked
                             && blocking(move || native::window_close(pid, wid)).await?
                             && (self.gone(&mut wins, pid, id).await?
-                                || blocking(move || native::leave_page(pid, wid)).await?
+                                || !alone_now
+                                    && blocking(move || native::leave_page(pid, wid)).await?
                                     && self.gone(&mut wins, pid, id).await?)
                     };
                     if gone {
@@ -1421,7 +1513,7 @@ impl Engine {
                 let Some(n) = n else { continue };
                 if used(&id) && blocking(move || native::tab_on(pid, wid, n)).await? {
                     native::tab_forget(n);
-                } else if self.close_tab(pid, &id, n).await {
+                } else if self.close_tab(pid, &id, n, alone_now).await {
                     closed.push(format!("a tab in {app}"));
                 }
             }
@@ -1500,6 +1592,30 @@ impl Engine {
             let _ = self.left_behind(&who, tick).await;
         }
     }
+    /// Every second while agents have something open: what the person goes to is theirs from then
+    /// on, also when they are there for a moment only.
+    pub async fn glance(&self) {
+        // Never next to a step: both would ask the same app at the same moment.
+        if self.last.lock().unwrap().elapsed() < Duration::from_secs(2) {
+            return;
+        }
+        let at = person().filter(|p| *p < Duration::from_secs(3));
+        // A window that Zoop has in front for a step was not chosen by them.
+        let lent = self.loan.lock().unwrap().is_some();
+        let Some(at) = at.filter(|_| !lent) else {
+            return;
+        };
+        let quiet = QUIET.lock().unwrap().clone();
+        let done = |who: &String| quiet.get(who).is_none_or(|q| at < q.since.elapsed());
+        let mine: Vec<Opened> = {
+            let all = JOURNAL.lock().unwrap();
+            let all = all.iter().filter(|(who, _)| done(who));
+            all.flat_map(|(_, o)| o.clone()).collect()
+        };
+        if let Ok(Some(key)) = blocking(move || shown(&mine)).await {
+            visited(key);
+        }
+    }
     async fn left_behind(&self, who: &str, tick: Duration) -> Result<()> {
         let mine = JOURNAL.lock().unwrap().get(who).cloned();
         let mine = mine.unwrap_or_default();
@@ -1510,30 +1626,13 @@ impl Engine {
             return Ok(());
         };
         let has = mine.clone();
-        let front = blocking(move || {
-            let (pid, _) = native::front_app();
-            let wid = native::main_window(pid);
-            let id = format!("w-{wid}");
-            let at = has.iter().find_map(|o| match &o.what {
-                What::Window(w) => (*w == id).then(|| key_of(&id, None)),
-                What::Tab(w, n) => {
-                    (*w == id && native::tab_on(pid, wid, *n)).then(|| key_of(&id, Some(*n)))
-                }
-                What::App(first) => {
-                    (o.pid == pid || first.contains(&id)).then(|| key_of(&id, None))
-                }
-            });
-            let plays = has.iter().any(|o| native::plays(o.pid));
-            (at, plays)
-        });
+        let front = blocking(move || (shown(&has), has.iter().any(|o| native::plays(o.pid))));
         let (at, plays) = front.await?;
         let idle = quiet.since.elapsed();
         // They did something since the last look, and after the last step of the agent.
         if person().is_some_and(|p| p < tick && p < idle) {
             match &at {
-                Some(key) => {
-                    VISITED.lock().unwrap().insert(key.clone());
-                }
+                Some(key) => visited(key.clone()),
                 None => {
                     if let Some(q) = QUIET.lock().unwrap().get_mut(who) {
                         q.elsewhere += tick;
@@ -1573,7 +1672,8 @@ impl Engine {
         }
         Ok(false)
     }
-    async fn close_tab(&self, pid: u32, id: &str, n: i64) -> bool {
+    /// `alone`: no agent asked for it, so a question of the page is not answered.
+    async fn close_tab(&self, pid: u32, id: &str, n: i64, alone: bool) -> bool {
         let wid = number(id);
         let asks = move || native::window_asks(pid, wid);
         let asked = blocking(asks).await.unwrap_or(true);
@@ -1603,7 +1703,7 @@ impl Engine {
         }
         let leave = move || native::window_asks(pid, wid) && native::leave_page(pid, wid);
         // What the user wrote in there is theirs to give up, and so is any other question.
-        if done == -2 && !asked && !used(id) && blocking(leave).await.unwrap_or(false) {
+        if done == -2 && !alone && !asked && !used(id) && blocking(leave).await.unwrap_or(false) {
             tokio::time::sleep(Duration::from_millis(500)).await;
             let there = blocking(move || native::tab_there(pid, wid, n)).await;
             if !there.unwrap_or(true) {
@@ -1941,6 +2041,8 @@ pub mod native {
         fn zoop_let_go(x: f64, y: f64);
         fn zoop_text_at(pid: u32, x: f64, y: f64, buffer: *mut c_char, capacity: usize) -> i32;
         fn zoop_page(pid: u32, wid: u32, buf: *mut c_char, n: usize) -> i32;
+        fn zoop_question(pid: u32) -> u32;
+        fn zoop_picked(pid: u32, wid: u32, buf: *mut c_char, n: usize) -> i32;
         fn zoop_default_browser(buf: *mut c_char, n: usize) -> i32;
         fn zoop_main_window(pid: u32) -> u32;
         fn zoop_lead(pid: u32, wid: u32, always: i32) -> u32;
@@ -2122,6 +2224,16 @@ pub mod native {
         let mut buf = [0 as c_char; 1024];
         let (x, y) = (x as f64, y as f64);
         (unsafe { zoop_text_at(pid, x, y, buf.as_mut_ptr(), buf.len()) } == 1).then(|| text(&buf))
+    }
+    /// The full paths of what is selected in a window of Finder's.
+    pub fn picked(pid: u32, wid: usize) -> Vec<String> {
+        let mut buf = [0 as c_char; 16384];
+        unsafe { zoop_picked(pid, wid as u32, buf.as_mut_ptr(), buf.len()) };
+        text(&buf).lines().map(str::to_owned).collect()
+    }
+    /// The window with the question that holds this whole app now.
+    pub fn question(pid: u32) -> Option<usize> {
+        Some(unsafe { zoop_question(pid) } as usize).filter(|w| *w > 0)
     }
     pub fn page(pid: u32, wid: usize) -> Option<(String, bool)> {
         let mut buf = [0 as c_char; 4096];

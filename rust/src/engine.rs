@@ -1345,7 +1345,13 @@ impl Engine {
         if self.list_home.get().is_none() {
             let _ = self.list_home.set(private_home()?);
         }
-        self.list(self.list_home.get().unwrap().path()).await
+        let home = self.list_home.get().unwrap().path();
+        let wins = self.list(home).await?;
+        #[cfg(target_os = "macos")]
+        if self.question_down(&wins).await {
+            return self.list(home).await;
+        }
+        Ok(wins)
     }
 
     // Share only an enumeration that was in flight when this read began.
@@ -2803,6 +2809,12 @@ impl Engine {
                 if w.crowd.is_some() {
                     read["filesLeftOut"] = json!(true);
                 }
+                #[cfg(target_os = "macos")]
+                if owner.1 == "Finder" {
+                    let (pid, wid) = (owner.0 as u32, crate::tidy::number(&id));
+                    let picked = move || crate::tidy::native::picked(pid, wid);
+                    read["picked"] = json!(tokio::task::spawn_blocking(picked).await?);
+                }
                 if let Some((shown, of)) = cut {
                     read["rowsOnScreen"] = json!({"shown": shown, "of": of});
                 }
@@ -3746,10 +3758,14 @@ impl Engine {
         let now = || *self.last.lock().unwrap() = Instant::now();
         now();
         let who = string(&r["for"]).to_owned();
-        crate::tidy::stepped(&who);
+        let step = || match who.as_str() {
+            "" => crate::tidy::needed(r),
+            who => crate::tidy::stepped(who),
+        };
+        step();
         let done = self.run(r).await;
         now();
-        crate::tidy::stepped(&who);
+        step();
         if !matches!(string(&r["op"]), "status" | "windows" | "snapshot" | "look") {
             crate::tidy::save();
         }

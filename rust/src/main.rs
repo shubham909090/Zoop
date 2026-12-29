@@ -2240,10 +2240,16 @@ fn start() -> Result<()> {
             }
             tauri::async_runtime::spawn(async move {
                 let mut looked = std::time::Instant::now();
+                let mut glanced = looked;
                 loop {
                     let state = a.state::<State>();
                     let idle = state.lock().unwrap().s.role == Role::Idle;
                     tokio::time::sleep(Duration::from_millis(if idle { 400 } else { 75 })).await;
+                    if glanced.elapsed() > Duration::from_secs(1) && tidy::left_open() {
+                        glanced = std::time::Instant::now();
+                        let engine = state.lock().unwrap().engine.clone();
+                        tokio::spawn(async move { engine.glance().await });
+                    }
                     if looked.elapsed() > Duration::from_secs(20) {
                         looked = std::time::Instant::now();
                         rest(&a);

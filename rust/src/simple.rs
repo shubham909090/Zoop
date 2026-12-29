@@ -819,7 +819,13 @@ pub struct Simple {
     taken: Option<(String, bool)>,
     /// The folder that a chore was done in, and its window.
     #[cfg(target_os = "macos")]
-    folder: Option<(String, String)>,
+    folder: Option<chores::Folder>,
+    /// The folder that was in it before that.
+    #[cfg(target_os = "macos")]
+    before: Option<String>,
+    /// The full paths of what is selected in the window read last, as Finder tells them.
+    #[cfg(target_os = "macos")]
+    picked: Vec<String>,
 }
 struct Boxed {
     window: String,
@@ -934,7 +940,9 @@ fn seen(s: &str) -> String {
     s.replace(unseen, "")
 }
 fn plain(s: &str) -> String {
-    let s = seen(s).to_lowercase().replace("...", "").replace('…', "");
+    // A Mac can write the é of a file name as an e and an accent of its own.
+    let s = icu_normalizer::ComposingNormalizerBorrowed::new_nfc().normalize(s);
+    let s = seen(&s).to_lowercase().replace("...", "").replace('…', "");
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 /// What a call can point at: typing can only mean a text box, choosing not a plain button.
@@ -2000,6 +2008,10 @@ impl Simple {
             taken: None,
             #[cfg(target_os = "macos")]
             folder: None,
+            #[cfg(target_os = "macos")]
+            before: None,
+            #[cfg(target_os = "macos")]
+            picked: vec![],
             warned: Default::default(),
         }
     }
@@ -2873,6 +2885,11 @@ impl Simple {
         self.known.insert(id.to_owned(), self.app.clone());
         let title = string(&v["title"]);
         self.title = title.to_owned();
+        #[cfg(target_os = "macos")]
+        {
+            let all = v["picked"].as_array().into_iter().flatten();
+            self.picked = all.map(|p| string(p).to_owned()).collect();
+        }
         let head = format!("Window {id}: {} ({})", short(title, 80), string(&v["app"]));
         let mut out = String::new();
         self.private.take_if(|p| p == id);
@@ -2949,10 +2966,16 @@ impl Simple {
             said.iter()
                 .any(|s| s.contains("already exists") && s.contains("replace"))
         };
-        let held = self.taken.take().filter(|(window, _)| window == id);
-        if all.len() < 30 && all.iter().any(taken) {
+        let asked = all.len() < 30 && all.iter().any(taken);
+        let same = self.taken.as_ref().is_some_and(|(window, _)| window == id);
+        if asked {
             out += TAKEN;
-            self.taken = Some(held.unwrap_or((id.to_owned(), false)));
+        }
+        // Neither another window nor a part of this one says that the question is gone.
+        if asked && !same {
+            self.taken = Some((id.to_owned(), false));
+        } else if !asked && same && find.is_empty() && page <= 1 {
+            self.taken = None;
         }
         if v["filesLeftOut"] == true {
             out += "This folder has too many files to list them here.\n";
@@ -4674,9 +4697,19 @@ impl Simple {
                         return Ok((self.click_menu(&window, &name).await?, None));
                     }
                 }
-                let c = self.control(args, Kind::Any).await?;
+                let mut c = self.control(args, Kind::Any).await?;
                 // This is how small models lose a file of the user that they only had to change.
                 let yes = ["yes", "replace", "overwrite", "ok"].contains(&c.name.as_str());
+                // Who only searched for the button has not seen what it says yes to.
+                if yes && c.spot.is_none() && self.full.0 != c.window && self.taken.is_none() {
+                    self.read(&c.window, "", 1).await?;
+                    let now = self.control(args, Kind::Any).await?;
+                    ensure!(
+                        now.window == c.window && now.name == c.name,
+                        "Nothing was clicked, because the window is another one now. Look at it with read_window first."
+                    );
+                    c = now;
+                }
                 if let Some((window, held)) = &mut self.taken
                     && yes
                     && *window == c.window
@@ -6574,7 +6607,13 @@ impl Simple {
     async fn change_text(&mut self, args: &V) -> Result<String> {
         let new = match &args["new"] {
             V::String(s) => s.replace("\r\n", "\n"),
-            V::Null => arg(args, &["text", "to", "with"]),
+            V::Null => {
+                ensure!(
+                    ["text", "to", "with"].iter().any(|k| !args[*k].is_null()),
+                    "Nothing was changed: give new, the words that are to be there. To delete the words, give new as \"\"."
+                );
+                arg(args, &["text", "to", "with"])
+            }
             other => other.to_string(),
         };
         let window = self.target(&window_of(args)).await?;
@@ -6595,11 +6634,8 @@ impl Simple {
             "Nothing was changed: give new, and old if it takes the place of some words."
         );
         let on = |c: &&Control| c.window == window && is_field(&c.role) && c.cell.is_empty();
-        let has = |c: &&Control| {
-            let at = c.inner.as_ref().unwrap_or(&c.reference);
-            self.texts.iter().any(|(r, _)| r == at)
-        };
-        let here: Vec<_> = self.controls.iter().filter(on).filter(has).collect();
+        let here: Vec<_> = self.controls.iter().filter(on).collect();
+        // The one in use, or the only one. A box that is empty is one too.
         let one = match here.as_slice() {
             [one] => Some(*one),
             all => all.iter().copied().find(|c| c.state.contains(" focused")),
@@ -8643,6 +8679,31 @@ mod tests {
         assert!(!s.call("click", &json!({"control":"No"})).await.2);
         assert!(!s.call("click", &json!({"control":"Yes"})).await.2);
         assert_eq!(clicks(), 2);
+        // Who waits for the button, or looks at another window first, is told as well.
+        let (mut s, view, _, _) = scene(json!([
+            {"role":"statictext","name":"plan.txt already exists.\nDo you want to replace it?"},
+            {"role":"button","name":"Yes","ref":"@a:1"}]));
+        s.call("read_window", &json!({})).await;
+        view.lock().unwrap().remove(0);
+        s.call("wait_for", &json!({"text":"Yes"})).await;
+        let (text, _, failed) = s.call("click", &json!({"control":"Yes"})).await;
+        assert!(failed && text.contains("Only if the user asked"), "{text}");
+    }
+    #[tokio::test]
+    async fn a_line_goes_into_the_box_in_use_also_when_it_is_empty() {
+        let (mut s, _, _, log) = scene(json!([
+            {"role":"textfield","name":"Name","ref":"@a:1","value":"Ana"},
+            {"role":"textfield","name":"Note","ref":"@a:2","states":["focused"]}]));
+        s.call("read_window", &json!({"window":"w-1"})).await;
+        let ask = json!({"new":"Call tomorrow"});
+        let (text, _, failed) = s.call("change_text", &ask).await;
+        assert!(!failed, "{text}");
+        let sent = log.lock().unwrap().clone();
+        assert!(sent.iter().any(|r| r["into"] == "@a:2"), "{sent:?}");
+        assert!(sent.iter().all(|r| r["into"] != "@a:1"), "{sent:?}");
+        // Without any new words nothing is deleted.
+        let (text, _, failed) = s.call("change_text", &json!({"old":"Ana"})).await;
+        assert!(failed && text.contains("give new"), "{text}");
     }
     #[tokio::test]
     async fn a_number_on_the_page_is_no_number_of_a_control() {

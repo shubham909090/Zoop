@@ -495,6 +495,16 @@ await job('file chores, each in one step', async () => {
   await right(await files('copy', 'friends.txt', at('Archive')), () => existsSync(at('Archive', 'friends.txt')) && existsSync(at('friends.txt')), 'no copy in the other folder');
   await right(await files('zip', 'party.txt'), () => readdirSync(place).some((n) => /party.*\.zip$/.test(n)), 'no zip file');
   await right(await files('delete', 'party.txt'), () => !existsSync(at('party.txt')), 'not deleted');
+  // Letters with an accent are one name, however the computer writes them.
+  await right(await files('rename', 'friends.txt', 'Übung é.txt'), () => readdirSync(place).some((n) => n.normalize('NFC') === 'Übung é.txt'), 'no accents');
+  await right(await files('rename', 'Übung é.txt', 'friends.md'), () => existsSync(at('friends.md')) && !existsSync(at('friends.txt')), 'no other ending');
+  await right(await files('rename', 'friends.md', 'friends.txt'), () => existsSync(at('friends.txt')), 'the ending is not back');
+  // Another file with almost that name is not meant, nor what lies next to a file.
+  mkdirSync(at('Report'));
+  for (const n of ['plan.pdf.bak', 'box.zip']) writeFileSync(at(n), n);
+  for (const n of ['Report.pdf', 'plan.pdf', 'plan', join('box.zip', 'keep.txt')]) need((await files('delete', n)).failed, `delete ${n} was not refused`);
+  need(['Report', 'plan.pdf.bak', 'box.zip', 'keep.txt'].every((n) => existsSync(at(n))), 'the wrong file was deleted');
+  need((await files('move', 'keep.txt', at('Nowhere'))).failed, 'moved to a folder that is not there');
   // Nothing is ever replaced, and what is not there is said.
   for (const [action, name, to] of [['rename', 'friends.txt', 'keep.txt'], ['copy', 'friends.txt', 'keep.txt'], ['move', 'friends.txt', at('Archive')], ['new_folder', 'Archive'], ['rename', 'nobody.txt', 'x.txt']]) {
     const r = await files(action, name, to);

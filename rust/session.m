@@ -1367,6 +1367,70 @@ int zoop_page(unsigned int pid, unsigned int wid, char *buffer, size_t capacity)
         return [done isKindOfClass:NSNumber.class] && ![done boolValue] ? 2 : 1;
     }
 }
+// The question that holds this whole app now, in a window of its own. 0: there is none.
+unsigned int zoop_question(unsigned int pid) {
+    @autoreleasepool {
+        if (!AXIsProcessTrusted()) return 0;
+        AXUIElementRef app = AXUIElementCreateApplication((pid_t)pid);
+        AXUIElementSetMessagingTimeout(app, 1);
+        id all = zoop_attr(app,kAXWindowsAttribute);
+        CFRelease(app);
+        if ([all isKindOfClass:NSArray.class])
+            for (id w in all) {
+                CGWindowID wid = 0;
+                if ([zoop_attr((__bridge AXUIElementRef)w,kAXModalAttribute) isEqual:@YES]
+                    && _AXUIElementGetWindow((__bridge AXUIElementRef)w,&wid)==kAXErrorSuccess) return wid;
+            }
+        return 0;
+    }
+}
+static NSString *zoop_file_of(AXUIElementRef e, int depth, int *left) {
+    if (depth > 5 || --*left < 0) return nil;
+    id at = zoop_attr(e,kAXURLAttribute);
+    if ([at isKindOfClass:NSString.class]) at = [NSURL URLWithString:at];
+    if ([at isKindOfClass:NSURL.class] && [at isFileURL]) return [at path];
+    for (id kid in zoop_children(e)) {
+        NSString *found = zoop_file_of((__bridge AXUIElementRef)kid,depth+1,left);
+        if (found) return found;
+    }
+    return nil;
+}
+static BOOL zoop_picked_in(AXUIElementRef e, int depth, int *left, NSMutableArray *found) {
+    if (depth > 9 || --*left < 0) return NO;
+    NSString *role = zoop_words(e,kAXRoleAttribute);
+    if ([zoop_words(e,kAXDescriptionAttribute) isEqual:@"sidebar"]) return NO;
+    BOOL rows = [role isEqual:@"AXOutline"] || [role isEqual:@"AXTable"];
+    if (rows || [role isEqual:@"AXList"]) {
+        id on = zoop_attr(e,rows ? kAXSelectedRowsAttribute : kAXSelectedChildrenAttribute);
+        if ([on isKindOfClass:NSArray.class] && [on count]) {
+            for (id one in on) {
+                int some = 60;
+                NSString *path = zoop_file_of((__bridge AXUIElementRef)one,0,&some);
+                if (path) [found addObject:path];
+            }
+            if (found.count) return YES;
+        }
+        if (rows) return NO;
+    }
+    for (id kid in zoop_children(e)) if (zoop_picked_in((__bridge AXUIElementRef)kid,depth+1,left,found)) return YES;
+    return NO;
+}
+// The full paths of what is selected in a window of Finder, one in a line, as Finder itself tells
+// them. Nothing is read from the disk.
+int zoop_picked(unsigned int pid, unsigned int wid, char *buffer, size_t capacity) {
+    @autoreleasepool {
+        buffer[0] = 0;
+        if (!AXIsProcessTrusted()) return 0;
+        AXUIElementRef app = AXUIElementCreateApplication((pid_t)pid);
+        AXUIElementSetMessagingTimeout(app, 1);
+        id w = zoop_window(app, wid);
+        CFRelease(app);
+        int left = 400;
+        NSMutableArray *found = [NSMutableArray array];
+        if (!w || !zoop_picked_in((__bridge AXUIElementRef)w,0,&left,found)) return 0;
+        return [[found componentsJoinedByString:@"\n"] getCString:buffer maxLength:capacity encoding:NSUTF8StringEncoding];
+    }
+}
 // Main-thread only. No WebView, input handling or activation.
 void zoop_overlay(int active, int refresh) {
     static NSMutableArray<NSPanel *> *panels;
