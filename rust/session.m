@@ -445,6 +445,96 @@ int zoop_cursor_end(void) {
         return is && AXValueGetValue((__bridge AXValueRef)is,kAXValueTypeCFRange,&now) && now.location == end.location;
     }
 }
+// The one place with these words in the text box in use is selected. In a text of names "Ana" is the
+// line Ana before it is a part of Anabel. With `with` that takes their place: in the box of this app
+// that is where `at` says, also behind other windows. 1 done, 0 not there, -1 there are several,
+// -2 this box does not take it.
+static BOOL zoop_of_page(AXUIElementRef box) {
+    CFArrayRef names = NULL;
+    if (AXUIElementCopyAttributeNames(box,&names) != kAXErrorSuccess || !names) return NO;
+    NSArray *all = CFBridgingRelease(names);
+    return [all containsObject:@"AXDOMIdentifier"] || [all containsObject:@"AXDOMClassList"] || [all containsObject:@"ChromeAXNodeId"];
+}
+int zoop_part(int pid, const double *at, const char *words, const char *with) {
+    @autoreleasepool {
+        if (!AXIsProcessTrusted()) return -2;
+        AXUIElementRef from = pid ? AXUIElementCreateApplication((pid_t)pid) : AXUIElementCreateSystemWide();
+        AXUIElementSetMessagingTimeout(from, 0.6);
+        id focused = zoop_attr(from,kAXFocusedUIElementAttribute);
+        CFRelease(from);
+        if (!focused || CFGetTypeID((__bridge CFTypeRef)focused)!=AXUIElementGetTypeID()) return -2;
+        AXUIElementRef box = (__bridge AXUIElementRef)focused;
+        if ([zoop_attr(box,kAXSubroleAttribute) isEqual:(__bridge id)kAXSecureTextFieldSubrole]) return -2;
+        // The editor of a page follows only what is typed.
+        BOOL page = zoop_of_page(box);
+        if (page && with) return -2;
+        if (at) {
+            CGPoint p; CGSize s;
+            id where = zoop_attr(box,kAXPositionAttribute), size = zoop_attr(box,kAXSizeAttribute);
+            if (!where || !size || !AXValueGetValue((__bridge AXValueRef)where,kAXValueTypeCGPoint,&p) ||
+                !AXValueGetValue((__bridge AXValueRef)size,kAXValueTypeCGSize,&s) ||
+                fabs(p.x-at[0])>4 || fabs(p.y-at[1])>4 || fabs(s.width-at[2])>4 || fabs(s.height-at[3])>4) return -2;
+        }
+        NSString *all = zoop_attr(box,kAXValueAttribute), *part = @(words ?: "");
+        if (![all isKindOfClass:NSString.class] || !part.length) return -2;
+        NSUInteger found = 0, lines = 0;
+        NSRange first = {0,0}, line = {0,0};
+        for (NSRange r = [all rangeOfString:part options:NSLiteralSearch]; r.length;) {
+            if (!found++) first = r;
+            NSRange whole = [all lineRangeForRange:r];
+            NSString *own = [[all substringWithRange:whole] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+            if ([own isEqual:part] && !lines++) line = r;
+            NSUInteger next = NSMaxRange(r);
+            r = [all rangeOfString:part options:NSLiteralSearch range:NSMakeRange(next,all.length-next)];
+        }
+        if (!found) return 0;
+        if (lines != 1 && found != 1) return -1;
+        NSRange it = lines == 1 ? line : first;
+        // Chrome counts the letters of a rich text without the breaks between its paragraphs. What is
+        // selected says whether the place was right.
+        NSUInteger breaks = [[all substringToIndex:it.location] componentsSeparatedByString:@"\n"].count - 1;
+        // In a rich text the end of a paragraph is also the start of the next one: typing over that
+        // makes one of the two. Their last letter is then left for the arrow key.
+        BOOL shorter = page && NSMaxRange(it) < all.length && [all characterAtIndex:NSMaxRange(it)] == '\n';
+        if (shorter) it.length = [all rangeOfComposedCharacterSequenceAtIndex:NSMaxRange(it) - 1].location - it.location;
+        NSString *mark = [all substringWithRange:it];
+        BOOL there = NO;
+        for (int i = 0; i < (breaks ? 2 : 1) && !there; i++) {
+            CFRange want = CFRangeMake((CFIndex)(it.location - (i ? breaks : 0)),(CFIndex)it.length);
+            AXValueRef range = AXValueCreate(kAXValueTypeCFRange,&want);
+            AXError set = AXUIElementSetAttributeValue(box,kAXSelectedTextRangeAttribute,range);
+            CFRelease(range);
+            if (set != kAXErrorSuccess) return -2;
+            for (int wait = 0; wait < 5 && !there; wait++) {
+                usleep(30000);
+                there = [zoop_attr(box,kAXSelectedTextAttribute) ?: @"" isEqual:mark];
+            }
+        }
+        if (!there) return -2;
+        if (!with) return shorter ? 2 : 1;
+        if (AXUIElementSetAttributeValue(box,kAXSelectedTextAttribute,(__bridge CFStringRef)@(with)) != kAXErrorSuccess) return -2;
+        usleep(30000);
+        // Some say yes and do nothing.
+        NSString *want_all = [all stringByReplacingCharactersInRange:it withString:@(with)];
+        return [zoop_attr(box,kAXValueAttribute) isEqual:want_all] ? 1 : [zoop_attr(box,kAXValueAttribute) isEqual:all] ? -2 : 1;
+    }
+}
+// These words are what is selected in the box in use.
+int zoop_part_is(const char *words) {
+    @autoreleasepool {
+        NSString *part = @(words ?: "");
+        for (int wait = 0; wait < 8; wait++) {
+            usleep(30000);
+            AXUIElementRef sys = AXUIElementCreateSystemWide();
+            AXUIElementSetMessagingTimeout(sys, 0.4);
+            id focused = zoop_attr(sys,kAXFocusedUIElementAttribute);
+            CFRelease(sys);
+            if (focused && CFGetTypeID((__bridge CFTypeRef)focused)==AXUIElementGetTypeID() &&
+                [zoop_attr((__bridge AXUIElementRef)focused,kAXSelectedTextAttribute) isEqual:part]) return 1;
+        }
+        return 0;
+    }
+}
 // The focused element, retained (NULL if none), so typing can stop the moment
 // focus moves elsewhere. Release with zoop_focus_release.
 const void *zoop_focus_mark(void) {

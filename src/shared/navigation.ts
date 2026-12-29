@@ -29,11 +29,12 @@ export type Navigation =
   | { op: 'drag'; ref: string; to: string; place?: 'before' | 'after' }
   | { op: 'scroll'; ref: string; direction: string; amount: number }
   | { op: 'scroll'; ref: string; to: string }
-  | { op: 'press'; windowId: string; key: string; into?: string }
-  | { op: 'press'; windowId: string; text: string; into?: string }
+  // part: words in that text box, which are selected first. What is typed takes their place.
+  | { op: 'press'; windowId: string; key: string; into?: string; part?: string }
+  | { op: 'press'; windowId: string; text: string; into?: string; part?: string }
   // A table cell by cell, or several lines, where nothing takes them in one go.
   // over: what is in the box goes first.
-  | { op: 'press'; windowId: string; block: string; as: 'cells' | 'lines'; into?: string; over?: true };
+  | { op: 'press'; windowId: string; block: string; as: 'cells' | 'lines'; into?: string; part?: string; over?: true };
 
 // Only group navigation that doesn't type, submit, close a tab or open another window.
 export function isTabNavigation(key: string): boolean {
@@ -136,7 +137,12 @@ export function navigation(r: Record<string, unknown>): Navigation {
     case 'press': {
       if(r.force!==undefined)throw Error('Force is not supported.');
       // The cursor goes to this text box first.
-      const inBox=r.into===undefined ? {} : {into:field('into')};
+      const inBox:{into?:string;part?:string}=r.into===undefined ? {} : {into:field('into')};
+      if(r.part!==undefined){
+        if(typeof r.part!=='string' || !r.part.trim() || r.part.length>2000 || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(r.part) || !inBox.into)
+          throw new Error('Give words of one line that are in the text box.');
+        inBox.part=r.part;
+      }
       // Text goes to the proven keyboard focus; Return and Tab stay explicit keys.
       if(r.text!==undefined){
         const text=r.text;

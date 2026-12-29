@@ -2750,6 +2750,48 @@ impl Engine {
                 // only its own unreadable surface): focusing the document would close it.
                 // The native check below still requires the focus to sit in this exact
                 // window or the app's dialog, with the app in front.
+                // Only these words of the box are changed.
+                let part = string(&r["part"]).to_owned();
+                ensure!(
+                    part.is_empty() || !into.is_empty() && crate::validation::valid_text(&part),
+                    "Name the text box with these words"
+                );
+                let found = |p: system::Part| match p {
+                    system::Part::Missing => Err(anyhow::anyhow!(
+                        "The box does not have these words now. {PART}"
+                    )),
+                    system::Part::Several => Err(anyhow::anyhow!(
+                        "The box has these words more than once. {PART}"
+                    )),
+                    p => Ok(p == system::Part::Done),
+                };
+                // A Mac app takes that also while it is behind.
+                #[cfg(target_os = "macos")]
+                if !cfg!(test)
+                    && !part.is_empty()
+                    && let Some(t) = text
+                {
+                    self.check()?;
+                    let quiet = ["focus", into, "--timeout-ms=2000"];
+                    if self.desktop(&home, &quiet, "").await.is_ok()
+                        && let Ok(at) = self.frame(&home, into).await
+                    {
+                        let (words, t, app) = (part.clone(), t.to_owned(), (owner.0, at));
+                        let put = move || {
+                            let _own = crate::tidy::Own::new();
+                            system::part_in(Some(app), &words, Some(&t))
+                        };
+                        if found(tokio::task::spawn_blocking(put).await?)? {
+                            w.refs.clear();
+                            crate::tidy::native::event_end(owner.0 as u32);
+                            return Ok(input_result(
+                                &json!({"disposition":{"delivery":"delivered"}}),
+                                &id,
+                                "",
+                            ));
+                        }
+                    }
+                }
                 let front: Vec<_> = wins.iter().filter(|w| w["focused"] == true).collect();
                 // Typing follows the same rule: an inline editor (Finder rename) also
                 // leaves no focused window, and refocusing would close it.
@@ -2878,6 +2920,15 @@ impl Engine {
                     ensure!(
                         !labels.unwrap_or_default().lines().any(private_search),
                         "A private field (password or code) has keyboard focus. Nothing sent. Hand control to the owner. (OWNER_INPUT_REQUIRED)"
+                    );
+                }
+                if !part.is_empty() {
+                    let words = part.clone();
+                    let put =
+                        tokio::task::spawn_blocking(move || system::part((pid, proven), &words));
+                    ensure!(
+                        found(put.await?)?,
+                        "This box does not let a part of its text be selected. {PART}"
                     );
                 }
                 if let Some(n) = r["tab"].as_i64() {
@@ -3878,6 +3929,7 @@ fn cell_text(name: &str) -> &str {
     }
     s.trim_start_matches(", ")
 }
+const PART: &str = "Nothing was typed.";
 /// Stands for what was too deep in a window to read.
 const DEEPER: &str = "deeper";
 fn flatten_filtered(
@@ -3913,9 +3965,10 @@ fn flatten_filtered(
         let mut c = json!({"depth":depth,"role":role});
         // What a document, a letter or a page says is there to be read, in pages where it is long.
         let words = ["text", "heading", "document"];
-        let most = match filter.nested && words.iter().any(|w| role.contains(w)) {
-            true => 40_000,
-            false => 300,
+        let most = match (words.iter().any(|w| role.contains(w)), filter.nested) {
+            (true, true) => 40_000,
+            (true, false) => 2_000,
+            _ => 300,
         };
         for k in ["name", "value", "description"] {
             if !string(&n[k]).is_empty() {

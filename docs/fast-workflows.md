@@ -38,7 +38,7 @@ zoop local snapshot w-11 --changes
 zoop local wait-for w-11 "Deployed" 300
 ```
 
-Reads print one line per control, such as `@s1:e5 textfield "Address" = "trello.com" focused`. A leading `zoop --json` or `ZOOP_JSON=1` returns the raw objects. `--limit N` returns only the first N controls and counts the rest. Texts over 300 characters end in `…`. `--query` shows the part around the match.
+Reads print one line per control, such as `@s1:e5 textfield "Address" = "trello.com" focused`. A leading `zoop --json` or `ZOOP_JSON=1` returns the raw objects. `--limit N` returns only the first N controls and counts the rest. Texts over 2,000 characters (300 for names of controls) end in `…`. `--query` shows the part around the match.
 
 `--changes` (MCP `changes: true`) is a look. It lists only controls that are new, changed or moved since your last read of that window with the same filters. A look issues no references and leaves your existing references usable. Take an ordinary read to act on a new control. After a batch, the next look lists everything.
 

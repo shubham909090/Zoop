@@ -294,6 +294,58 @@ pub fn cursor_to_end() -> bool {
     #[cfg(windows)]
     windows::beside::cursor_to_end()
 }
+/// What `part` found.
+#[derive(Debug, PartialEq)]
+pub enum Part {
+    Done,
+    /// All but their last letter is selected.
+    Shorter,
+    Missing,
+    Several,
+    /// The box does not take it this way.
+    Untaken,
+}
+/// Selects these words in the text box in use, which has them once, or has one line that is them.
+pub fn part((pid, front): (u32, usize), words: &str) -> Part {
+    #[cfg(target_os = "macos")]
+    let (is, found) = (selected, part_in(None, words, None));
+    #[cfg(windows)]
+    let (is, found) = (windows::beside::selected, windows::beside::part(words));
+    match found {
+        Part::Shorter if next_key(pid, front, "shift+right") && is(words) => Part::Done,
+        Part::Shorter => Part::Untaken,
+        found => found,
+    }
+}
+#[cfg(target_os = "macos")]
+fn selected(words: &str) -> bool {
+    unsafe extern "C" {
+        fn zoop_part_is(words: *const std::ffi::c_char) -> i32;
+    }
+    std::ffi::CString::new(words).is_ok_and(|w| unsafe { zoop_part_is(w.as_ptr()) } == 1)
+}
+/// The same in the box of this app that is in use there and has this place on the screen, also
+/// behind other windows. Other words can take their place at once.
+#[cfg(target_os = "macos")]
+pub fn part_in(app: Option<(u64, [f64; 4])>, words: &str, with: Option<&str>) -> Part {
+    use std::ffi::{CString, c_char};
+    unsafe extern "C" {
+        fn zoop_part(pid: i32, at: *const f64, words: *const c_char, with: *const c_char) -> i32;
+    }
+    let (Ok(words), Ok(with)) = (CString::new(words), with.map(CString::new).transpose()) else {
+        return Part::Untaken;
+    };
+    let pid = app.map_or(0, |(pid, _)| pid as i32);
+    let at = app.as_ref().map_or(std::ptr::null(), |(_, at)| at.as_ptr());
+    let with = with.as_ref().map_or(std::ptr::null(), |w| w.as_ptr());
+    match unsafe { zoop_part(pid, at, words.as_ptr(), with) } {
+        1 => Part::Done,
+        2 => Part::Shorter,
+        0 => Part::Missing,
+        -1 => Part::Several,
+        _ => Part::Untaken,
+    }
+}
 /// The cursor is in this box already, and not just in the page or window around it.
 pub fn cursor_on(own: [f64; 4], cursor: [f64; 4]) -> bool {
     cursor[2] <= own[2] + 4. && cursor[3] <= own[3] + 4. && cursor_in(own, cursor)
