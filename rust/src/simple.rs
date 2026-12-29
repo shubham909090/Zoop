@@ -616,6 +616,10 @@ pub struct Simple {
     bare: Option<String>,
     /// When a step failed last.
     failed: Option<std::time::Instant>,
+    /// When the last step brought up a window, a panel or a question.
+    came: Option<std::time::Instant>,
+    /// The question of the page that is in front of it.
+    question: bool,
     /// The app of the window used last.
     app: String,
     /// And its title.
@@ -644,8 +648,8 @@ pub struct Simple {
     found: Option<(String, String, String)>,
     /// A window with a private field in it.
     private: Option<String>,
-    /// The window that was in use when a step brought up another one.
-    back: Option<String>,
+    /// The window that a step brought up, and the one that was in use before it.
+    back: Option<(String, String)>,
     /// The window that was shown from top to bottom, as it was then, and how often the model read
     /// on without doing anything else.
     whole: Option<(String, u64)>,
@@ -1483,7 +1487,14 @@ fn names_it(done: &str, title: &str) -> bool {
         return false;
     };
     let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
-    stem.chars().count() > 3 && title.to_lowercase().contains(&stem.to_lowercase())
+    let from = |t: &str| {
+        let t = t.trim_start_matches(|c: char| !c.is_alphanumeric());
+        t.to_lowercase()
+    };
+    let (stem, title) = (from(stem), from(title));
+    // Plan.pdf is not the "Floor plan" or the "Planet" that somebody opens at that moment.
+    let rest = title.strip_prefix(&stem).filter(|_| !stem.is_empty());
+    rest.is_some_and(|rest| !rest.starts_with(char::is_alphanumeric))
 }
 #[test]
 fn a_file_and_its_window() {
@@ -1494,6 +1505,9 @@ fn a_file_and_its_window() {
     assert!(!names_it("Pressed return.", "Teams call"));
     assert!(!names_it("Typed into \"Search\".", "Search results"));
     assert!(!names_it("Clicked \"OK\".", "Book list"));
+    let done = "Double-clicked \"Q1.pdf\".";
+    assert!(names_it(done, "Q1.pdf") && names_it(done, "*Q1 - Notepad"));
+    assert!(!names_it(done, "FAQ1.pdf") && !names_it(done, "Q12.pdf"));
 }
 fn stale(e: &anyhow::Error) -> bool {
     let t = e.to_string();
@@ -1558,6 +1572,8 @@ impl Simple {
             long: None,
             bare: None,
             failed: None,
+            came: None,
+            question: false,
             app: String::new(),
             title: String::new(),
             written: Default::default(),
@@ -1606,7 +1622,18 @@ impl Simple {
             let text = "Not done: the step before this one failed, and this one was sent together with it. See why, then go on one step at a time.";
             return (text.to_owned(), None, true);
         }
+        // Return says yes to whatever is in front.
+        let key = arg(args, &["key", "keys"]).to_lowercase();
+        let yes = name == "press_key" && ["return", "enter", "space"].contains(&key.trim());
+        if yes && self.came.is_some_and(|at| sent < at + soon) {
+            let text = "Not done: the step before this one brought up something new, and this key was sent before you saw it. Read it first (read_window), then press the key if it is right.";
+            return (text.to_owned(), None, true);
+        }
+        let asks = |s: &Self| s.question || s.typing.panel;
+        let before = (self.window.clone(), asks(self));
         let done = self.call(name, args).await;
+        let new = self.window.is_some() && self.window != before.0 || asks(self) && !before.1;
+        self.came = (new && !looks && name != "open_app").then(std::time::Instant::now);
         if done.2 {
             self.failed = Some(std::time::Instant::now());
         }
@@ -1699,7 +1726,7 @@ impl Simple {
         self.remember(&wins);
         self.on(&id);
         if id != page {
-            self.back = Some(page);
+            self.back = Some((id.clone(), page));
         }
         let now = self.read(&id, "", 1).await?;
         Ok(format!(
@@ -2399,6 +2426,7 @@ impl Simple {
         }
         self.window = Some(id.to_owned());
         self.unasked = v["unasked"] == true;
+        self.question = v["question"].is_string();
         self.looked = (id.to_owned(), find.to_owned(), page);
         // The engine drops this window's old refs on every read.
         self.controls.retain(|c| c.window != id);
@@ -3435,15 +3463,17 @@ impl Simple {
             // One in an app that another agent works in is of that one.
             let beside = wins.iter().find(|w| fresh(w) && w["ofAgent"] != true);
             // A file that was opened from its folder is what the next step is about.
-            let new = new.or(beside.filter(|w| own(w) && names_it(done, string(&w["title"]))));
+            let named =
+                |w: &&V| fresh(w) && w["ofAgent"] != true && names_it(done, string(&w["title"]));
+            let new = new.or_else(|| wins.iter().find(named));
             let app = new.map_or(app, |w| string(&w["app"]));
             let other = match beside {
                 Some(w) if new.is_none() => format!(" Another window opened: {}.", window_line(w)),
                 _ => String::new(),
             };
             let back = open.then(|| id.clone());
-            if new.is_some() && back.is_some() {
-                self.back.clone_from(&back);
+            if let (Some(new), Some(back)) = (new, &back) {
+                self.back = Some((string(&new["windowId"]).to_owned(), back.clone()));
             }
             // What a step brought up is closed again at the end, like what was opened by name.
             if let Some(w) = new.or(beside) {
@@ -3457,12 +3487,12 @@ impl Simple {
                 Some(w) => (" A new window opened.", string(&w["windowId"]).to_owned()),
                 None if open => (other.as_str(), id),
                 // A question that came up over a window is answered: that window goes on.
-                None if self.back.as_ref().is_some_and(|b| {
-                    let there = |w: &V| w["windowId"] == b.as_str();
-                    wins.iter().any(there)
+                None if self.back.as_ref().is_some_and(|(up, before)| {
+                    let there = |w: &V| w["windowId"] == before.as_str();
+                    *up == id && wins.iter().any(there)
                 }) =>
                 {
-                    let id = self.back.take().unwrap_or_default();
+                    let (_, id) = self.back.take().unwrap_or_default();
                     self.remember(&wins);
                     self.on(&id);
                     let now = self.read(&id, "", 1).await?;
@@ -4778,7 +4808,7 @@ impl Simple {
     /// Goes to a folder, or to a file in its folder, in a window or panel of Finder's.
     /// Small models put the folder of the task before the name of an app too.
     async fn app_named(&mut self, path: &str, name: &str, none: String) -> Result<String> {
-        ensure!(installed(name).is_ok(), none);
+        ensure!(installed(name).is_ok() && place(name).is_none(), none);
         let shown = Box::pin(self.open_app(name)).await?;
         Ok(format!(
             "There is no file {path}, but an app has that name. {shown}"
@@ -5436,7 +5466,7 @@ impl Simple {
         if self.typing.save
             && self.app == "TextEdit"
             && place.to_lowercase().ends_with(".txt")
-            && self.controls.iter().any(|c| c.label == "File Format:")
+            && self.rich(&self.typing.window)
         {
             self.make_plain(args).await?;
             let shown = Box::pin(self.type_text(args)).await?;
@@ -5459,8 +5489,10 @@ impl Simple {
                 let item = json!({"control":wanted(args),"window":window});
                 // A new folder can be waiting for its name already.
                 self.read(&window, "", 1).await?;
-                if !self.controls.iter().any(|c| c.label == RENAMED) {
-                    let all = self.named(&window, &wanted(args), Kind::Field);
+                let all = self.named(&window, &wanted(args), Kind::Field);
+                let named = |c: &Control| c.window == window && c.label == RENAMED;
+                // The one that is being renamed has no name in the list.
+                if !(all.is_empty() && self.controls.iter().any(named)) {
                     if !matches!(&all[..], [one] if one.state.contains(" selected")) {
                         Box::pin(self.run("click", &item)).await?;
                     }
@@ -5843,6 +5875,11 @@ impl Simple {
         }
         self.after(&done, if enter { 1200 } else { 300 }).await
     }
+    /// The Save panel of TextEdit asks for a format only when the document has text styles.
+    fn rich(&self, window: &str) -> bool {
+        let mut here = self.controls.iter().filter(|c| c.window == window);
+        here.any(|c| c.label == "File Format:")
+    }
     /// A document of TextEdit with an open Save panel becomes plain text, and the panel is there again.
     async fn make_plain(&mut self, args: &V) -> Result<()> {
         let window = self.target(&window_of(args)).await?;
@@ -5862,7 +5899,7 @@ impl Simple {
             }
         }
         ensure!(
-            self.typing.save && self.controls.iter().all(|c| c.label != "File Format:"),
+            self.typing.save && !self.rich(&window),
             "This document has text styles, so it cannot be saved with the ending .txt. Give the name without it."
         );
         Ok(())
@@ -8550,6 +8587,33 @@ mod tests {
             )
             .await;
         assert!(!later.2, "{}", later.0);
+    }
+    #[tokio::test]
+    async fn return_is_not_a_yes_to_something_unseen() {
+        let (mut s, view, _, log) = scene(json!([{"role":"button","name":"Delete","ref":"@a:1"}]));
+        s.call("read_window", &json!({"window":"w-1"})).await;
+        let sent = std::time::Instant::now();
+        view.lock().unwrap().extend([
+            json!({"role":"sheet","name":"alert","inside":2}),
+            json!({"role":"statictext","name":"","value":"Delete all of it?"}),
+            json!({"role":"button","name":"Yes","ref":"@a:3"}),
+        ]);
+        let args = json!({"control":"Delete"});
+        let (text, ..) = s.call_sent(sent, "click", &args).await;
+        assert!(text.contains("Delete all of it?"), "{text}");
+        let steps = log.lock().unwrap().len();
+        let enter = json!({"key":"Return"});
+        let next = s.call_sent(sent, "press_key", &enter).await;
+        assert!(
+            next.2 && next.0.contains("brought up something new"),
+            "{}",
+            next.0
+        );
+        assert_eq!(log.lock().unwrap().len(), steps);
+        // After it was read.
+        let later = sent + Duration::from_secs(9);
+        let next = s.call_sent(later, "press_key", &enter).await;
+        assert!(!next.2, "{}", next.0);
     }
     #[tokio::test]
     async fn repeating_a_useless_step_is_called_out() {

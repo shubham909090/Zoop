@@ -2697,6 +2697,11 @@ impl Engine {
                 if w.unasked {
                     read["unasked"] = json!(true);
                 }
+                // Whatever part of the window is asked for, its question is told in full.
+                #[cfg(windows)]
+                if let Some(said) = &message {
+                    read["question"] = json!(said);
+                }
                 if w.crowd.is_some() {
                     read["filesLeftOut"] = json!(true);
                 }

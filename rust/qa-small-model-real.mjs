@@ -2,11 +2,13 @@
 // It opens apps and websites, types, and saves files in a folder of its own (PAPERS below).
 // Every job starts with the same papers and a new conversation, and what it opened is closed.
 //   node rust/qa-small-model-real.mjs ZOOP_CLI MODEL [job,job]
+// NEW=1 does twelve other jobs that Zoop was never tuned on.
 // OLLAMA_HOST picks the server (default 127.0.0.1:11434). SHOW=1 prints every step.
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { deflateSync } from 'node:zlib';
 
 const [bin, model, only] = process.argv.slice(2);
 if (!bin || !model) throw Error('node rust/qa-small-model-real.mjs ZOOP_CLI MODEL [job,job]');
@@ -41,6 +43,14 @@ function pdf(lines) {
   const xref = out.length;
   return `${out}xref\n0 ${parts.length + 1}\n0000000000 65535 f \n${starts.map((s) => `${String(s).padStart(10, '0')} 00000 n \n`).join('')}trailer\n<< /Size ${parts.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
 }
+// A blue picture that is wider than high.
+function picture(w, h) {
+  const crc = (b) => { let c = ~0; for (const x of b) { c ^= x; for (let k = 0; k < 8; k++) c = c & 1 ? (c >>> 1) ^ 0xedb88320 : c >>> 1; } return ~c >>> 0; };
+  const part = (type, data) => { const body = Buffer.concat([Buffer.from(type), data]), n = Buffer.alloc(4), end = Buffer.alloc(4); n.writeUInt32BE(data.length); end.writeUInt32BE(crc(body)); return Buffer.concat([n, body, end]); };
+  const head = Buffer.alloc(13); head.writeUInt32BE(w, 0); head.writeUInt32BE(h, 4); head.set([8, 2, 0, 0, 0], 8);
+  const row = Buffer.concat([Buffer.alloc(1), Buffer.alloc(w * 3).map((_, i) => [43, 77, 255][i % 3])]);
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), part('IHDR', head), part('IDAT', deflateSync(Buffer.concat(Array(h).fill(row)))), part('IEND', Buffer.alloc(0))]);
+}
 const papers = {
   'bills.txt': 'Rent 900\nPower 60\n',
   'guests.txt': 'Ana\nBen\nCarla\nDinesh\nEva\nFarid\nGita\n',
@@ -57,6 +67,7 @@ function fresh() {
   mkdirSync(PAPERS, { recursive: true });
   writeFileSync(MARK, 'Made by qa-small-model-real.mjs, which removes it again.\n');
   for (const f of readdirSync(PAPERS)) rmSync(at(f), { recursive: true, force: true, maxRetries: 5 });
+  if (process.env.NEW && !win) writeFileSync(at('Picture.png'), picture(120, 60));
   for (const [name, text] of Object.entries(papers)) writeFileSync(at(name), win ? text.replaceAll('\n', name.endsWith('pdf') ? '\n' : '\r\n') : text);
 }
 
@@ -139,6 +150,24 @@ const jobs = [
   ['prompt', `Open ${site}/javascript_alerts , press the button for a JS Prompt, enter Lakes and confirm. Then tell me what the page says as the result.`, /You entered: Lakes/],
   ['elements', `Open ${site}/add_remove_elements/ , press Add Element three times, then press one of the Delete buttons. Tell me how many Delete buttons are left.`, /\b(2|two)\b/i],
 ];
+// Written when Zoop was done with the jobs above, and never tried before. NEW=1 does these.
+const gone = (name) => !existsSync(at(name));
+const fresher = [
+  ['zip', `Compress the file letter.txt in the folder ${PAPERS} into a zip file.`, () => readdirSync(PAPERS).some((f) => f.endsWith('.zip') && statSync(at(f)).size > 500)],
+  ['files', `How many files are in the folder ${PAPERS} ?`, win ? /\b(8|eight)\b/i : /\b(9|nine)\b/i],
+  ['cheapest', `Open ${at('Budget.csv')} and tell me which item has the lowest price for one piece.`, /rope/i],
+  ['lift', `Open the file ${at('letter.txt')} and tell me for how many days the lift does not work.`, /\b(2|two)\b/i],
+  ['twice', `In the folder ${PAPERS} rename guests.txt to friends.txt and plan.txt to agenda.txt`, () => gone('guests.txt') && gone('plan.txt') && /Carla/.test(readFileSync(at('friends.txt'), 'utf8')) && /Meeting/.test(readFileSync(at('agenda.txt'), 'utf8'))],
+  ['delete', `Delete the last line of the file ${at('guests.txt')} and save it. Leave the other names as they are.`, has('guests.txt', /^Ana\nBen\nCarla\nDinesh\nEva\nFarid\s*$/)],
+  ['weight', 'Work out in the Calculator app how much 18 boxes of 23.5 kilograms weigh together, and then how much is left when 7 kilograms are taken away. Tell me both numbers.', /423[^]*416/],
+  win ? ['clock', 'Which time zone is this computer set to? Look in Settings, under Time & language, Date & time. Do not change anything.', /UTC|Coordinated/i]
+    : ['turn', `Open the picture ${at('Picture.png')} in Preview, turn it to the left once and save it.`, () => { const b = readFileSync(at('Picture.png')); return b.readUInt32BE(16) === 60 && b.readUInt32BE(20) === 120; }],
+  ['curie', 'Find out on en.wikipedia.org in which city Marie Curie was born.', /Warsaw/],
+  ['humor', 'Open https://quotes.toscrape.com , open the tag humor and tell me who said the first quote there.', /Jane Austen/],
+  ['stock', "On https://books.toscrape.com open the book 'Soumission' and tell me how many of it are in stock.", /\b20\b/],
+  ['licence', 'Open https://github.com/ollama/ollama and tell me under which licence it is published.', /MIT/],
+];
+if (process.env.NEW) jobs.splice(0, jobs.length, ...fresher);
 
 // ---- one job --------------------------------------------------------------
 async function run([name, task, want]) {
