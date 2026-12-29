@@ -169,7 +169,7 @@ The executable supports a stdio MCP server with `--mcp` and a JSON CLI with `--c
 | `remote_snapshot` | `snapshot <windowId>` | Accessible controls and current references |
 | `remote_click` | `click <ref>` | Activation attempt |
 | `remote_set_value` | `set-value <ref> <text>` | Field update attempt |
-| `remote_launch` | `launch "Gaurav POS Hub"` | Open an installed application by name. It opens behind the window somebody works in. `launch --show` puts it in front. |
+| `remote_launch` | `launch "Notes"` | Open an installed application by name. It opens behind the window somebody works in. `launch --show` puts it in front. |
 | `remote_surface` | `surface start-menu` | Open a supported system panel. Use the returned window ID directly with snapshot, even when the panel is absent from the window list. |
 | `remote_scroll` | `scroll <ref> down 4` | Scroll an element |
 | `remote_press` | `press <windowId> ctrl+f` | App shortcut |

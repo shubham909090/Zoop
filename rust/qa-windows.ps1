@@ -84,7 +84,8 @@ try {
     } until ($state.uiReady -and $state.barReady)
     $bundled = & $exe "--user-data-dir=$($root.FullName)" --cli session | ConvertFrom-Json
     if ($LASTEXITCODE -ne 0 -or !$bundled.uiReady) { throw "Bundled legacy client failed" }
-    if ((& $cli --version) -ne "0.8.0") { throw "Standalone client version mismatch" }
+    $version = [regex]::Match((Get-Content -Raw "$PSScriptRoot/Cargo.toml"), '(?m)^version="([^"]+)"').Groups[1].Value
+    if ((& $cli --version) -ne $version) { throw "Standalone client version mismatch" }
     Invoke-ZoopCheck "local windows" $false
     Invoke-ZoopCheck "history" $false
     Invoke-ZoopCheck "snapshot w-1 --visual-fallback" $false

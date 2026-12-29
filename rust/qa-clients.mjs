@@ -6,13 +6,14 @@ import { join, resolve } from 'node:path';
 import { createRequire } from 'node:module';
 import { build } from 'esbuild';
 const [home,native]=process.argv.slice(2);
+const [,version]=readFileSync(new URL('Cargo.toml',import.meta.url),'utf8').match(/^version="([^"]+)"/m);
 const lab=join(home,'Library/Application Support/Zoop Lab');
 const legacy=join(home,'Library/Application Support/WindowHarbor');
 const mode=m=>writeFileSync(join(home,'mode'),m);
 const profile=dir=>({...process.env,PAIRKITE_PROFILE:dir});
 const released=join(process.env.ZOOP_BASELINE,'pairkite-cli-0.6.3.tgz');
 const clients=[native];
-for (const [name,pkg] of [['legacy',released],['current',process.env.ZOOP_CURRENT_CLI||resolve('../release/zoop-lab/zoophq-cli-0.8.0.tgz')]]){
+for (const [name,pkg] of [['legacy',released],['current',process.env.ZOOP_CURRENT_CLI||resolve(`../release/zoop-lab/zoophq-cli-${version}.tgz`)]]){
   const dest=join(home,name);
   mkdirSync(dest);
   execFileSync('npm',['install','--offline','--ignore-scripts','--no-fund','--no-audit','--cache',join(home,'cache'),pkg],{cwd:dest});
