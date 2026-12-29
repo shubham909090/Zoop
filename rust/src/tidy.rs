@@ -964,10 +964,13 @@ impl Engine {
                     {
                         // It can still go when its last window is gone.
                         let asked = asks.iter().any(|a| a["app"] == o.app.as_str());
+                        let in_it = has.iter().all(old);
                         match hand_on(&who, o) {
                             Some(o) => {
                                 rest.push(o);
-                                if !asked {
+                                if !asked && in_it {
+                                    open.push(format!("{label}, as the user is in it"));
+                                } else if !asked {
                                     open.push(label);
                                 }
                             }
@@ -1125,7 +1128,8 @@ impl Engine {
             wins.retain(|w| pid_of(w) == pid && w["accessible"] != false);
             wins
         };
-        let (before, since) = (of(self.live_windows().await?), Instant::now());
+        // One that could not be read for a moment is not new either.
+        let (before, since) = (self.live_windows().await?, Instant::now());
         let by_name = !validation::browser(app);
         if !blocking(move || native::new_window(pid, by_name)).await? {
             return Ok(None);

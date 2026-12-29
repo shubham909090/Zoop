@@ -103,6 +103,24 @@ pub fn launch(name: &str) -> Result<String> {
     open(&format!(r"shell:AppsFolder\{id}"), "")?;
     Ok(found)
 }
+/// Shows a folder, or a file selected in its folder. Nothing is run.
+pub fn show_path(path: &str) -> Result<()> {
+    anyhow::ensure!(crate::validation::windows_path(path), "Not a full path");
+    let place = std::path::Path::new(path);
+    anyhow::ensure!(
+        place.exists(),
+        "There is no folder or file {path} on this computer, so nothing was opened."
+    );
+    // A last backslash would take the quote after it for a part of the name.
+    let plain = path.trim_end_matches('\\');
+    let plain = if plain.len() < 3 { path } else { plain };
+    let ask = match (place.is_dir(), plain.ends_with('\\')) {
+        (true, true) => plain.to_owned(),
+        (true, false) => format!("\"{plain}\""),
+        (false, _) => format!("/select,\"{plain}\""),
+    };
+    open("explorer.exe", &ask)
+}
 /// Opens an app, a folder or a web address the way a double click does. What it starts lives on
 /// its own: never in a job that ends with ours. An argument goes to the program that is opened.
 pub fn open(target: &str, argument: &str) -> Result<()> {

@@ -34,10 +34,52 @@ const FOLDER: &str =
     "For another folder or file: press cmd+shift+g, type its full path, press return.\n";
 /// The same in a window of the file manager.
 const GO: &str = if MAC {
-    "To go to any folder: press cmd+shift+g, type_text its full path (without a control), press return.\n"
+    "To go to any folder, or open any file: open_app with its full path as the name, e.g. ~/Downloads.\n"
 } else {
-    "To go to any folder: type_text its full path with control \"Address Bar\" and enter true.\n"
+    "To go to any folder, or open any file: open_app with its full path as the name, e.g. C:\\Users.\n"
 };
+/// What one click on a file is good for.
+const ITEM: &str = if MAC {
+    " If that only selected it: to open it, click it with button double. To rename it, press_key return, then type_text the new name (without a control) with enter true."
+} else {
+    " If that only selected it: to open it, click it with button double. To rename it, press_key f2, then type_text the new name (without a control) with enter true."
+};
+/// Files that are only looked at when they are opened. Anything else can be a program.
+const DOCUMENTS: [&str; 40] = [
+    "txt", "md", "rtf", "pdf", "csv", "tsv", "json", "xml", "log", "yaml", "yml", "ini", "html",
+    "htm", "doc", "docx", "odt", "pages", "xls", "xlsx", "ods", "numbers", "ppt", "pptx", "odp",
+    "key", "png", "jpg", "jpeg", "gif", "heic", "webp", "bmp", "tiff", "mp3", "m4a", "wav", "mp4",
+    "mov", "epub",
+];
+/// The full path of a folder or file, also of one of the user's own folders by its name.
+fn place(name: &str) -> Option<String> {
+    let home = || dirs::home_dir().map(|h| h.to_string_lossy().into_owned());
+    let name = name.trim().trim_matches(['"', '\'']);
+    let name = name.strip_prefix("file://").unwrap_or(name);
+    let lower = name.to_lowercase();
+    let own = lower.trim_end_matches(" folder");
+    if let Some(own) = ["Downloads", "Documents", "Desktop"]
+        .into_iter()
+        .find(|f| f.to_lowercase() == own)
+    {
+        let moved = match own {
+            "Documents" if !MAC => dirs::document_dir(),
+            "Desktop" if !MAC => dirs::desktop_dir(),
+            _ => None,
+        };
+        let path = moved.or_else(|| Some(dirs::home_dir()?.join(own)))?;
+        return Some(path.to_string_lossy().into_owned());
+    }
+    if name == "~" || name.starts_with("~/") || name.starts_with("~\\") {
+        let path = format!("{}{}", home()?, &name[1..]);
+        return Some(if MAC { path } else { path.replace('/', "\\") });
+    }
+    if MAC {
+        return name.starts_with('/').then(|| name.to_owned());
+    }
+    let name = name.replace('/', "\\");
+    validation::windows_path(&name).then_some(name)
+}
 /// The window in which Numbers, Pages and Keynote ask what a new document starts from.
 const TEMPLATES: &str = "For a blank document press return. For another template click its name, or the item of its group to see more of them.\n";
 const TEMPLATE: &str = "template";
@@ -86,8 +128,11 @@ pub fn tools(vision: bool) -> Vec<V> {
     let mut list = vec![
         (
             "open_app",
-            "Open an app and show its window.",
-            schema(json!({"name":text("App name, e.g. Notes")}), &["name"]),
+            "Open an app, a folder or a file and show its window.",
+            schema(
+                json!({"name":text("App name, e.g. Notes, or the full path of a folder or file")}),
+                &["name"],
+            ),
         ),
         (
             "open_website",
@@ -209,6 +254,8 @@ struct Control {
     inner: Option<String>,
     /// What it shows besides its name: the 7 on the button "Seven".
     also: String,
+    /// The text right before a box that has another name, like the example in it.
+    before: String,
     role: String,
     window: String,
     /// As shown, and as compared.
@@ -277,8 +324,10 @@ impl Control {
                 }
             }
         }
-        if !self.also.is_empty() && !number_name(&loose(&self.also)) {
-            ways.push(loose(&self.also));
+        for other in [&self.also, &self.before].map(|t| loose(t)) {
+            if !other.is_empty() && !number_name(&other) {
+                ways.push(other);
+            }
         }
         if !self.cell.is_empty() && !name.is_empty() {
             ways.push(format!("{kind} {} {name}", loose(&self.cell)));
@@ -402,11 +451,11 @@ struct Boxed {
 }
 
 /// The control a call means, as the model wrote it.
+const CONTROL: [&str; 9] = [
+    "control", "id", "name", "label", "field", "element", "ref", "number", "into",
+];
 fn wanted(args: &V) -> String {
-    let names = [
-        "control", "id", "name", "label", "field", "element", "ref", "number", "into",
-    ];
-    arg(args, &names)
+    arg(args, &CONTROL)
 }
 /// The first of these arguments that says something, as text.
 fn arg(args: &V, names: &[&str]) -> String {
@@ -983,7 +1032,7 @@ impl Simple {
             (last, n) if stuck && *last == call => (call, n + 1),
             _ => (call, u32::from(stuck)),
         };
-        if stuck && self.tries.1 > 2 {
+        if stuck && self.tries.1 > if failed { 1 } else { 2 } {
             text += &format!(
                 "\nYou have done exactly this {} times and it does not help. Do something else, or tell the user where you are stuck.",
                 self.tries.1
@@ -2111,6 +2160,21 @@ impl Simple {
                 }
                 continue;
             }
+            let mut before = String::new();
+            if field
+                && let Some(Line {
+                    control: None,
+                    heading: false,
+                    text,
+                    ..
+                }) = lines.last()
+            {
+                // "Email", and in the box "name@example.com".
+                let label = text.rsplit(" · ").next().unwrap_or_default().trim();
+                if (2..40).contains(&label.chars().count()) && !label.ends_with(['.', '!', '…']) {
+                    before = label.to_owned();
+                }
+            }
             if field {
                 // Its label, just before it, says the same.
                 if let Some(Line {
@@ -2166,6 +2230,7 @@ impl Simple {
                     reference: reference.to_owned(),
                     inner: None,
                     also: String::new(),
+                    before: std::mem::take(&mut before),
                     role: role.to_owned(),
                     window: id.to_owned(),
                     name: plain(&name),
@@ -2587,18 +2652,21 @@ impl Simple {
             bail!("{NO_TEXT_BOX} {}\n{now}", self.openers(&window));
         }
         // Best those that have every word of it, with their row; else a similar name.
-        let low = loose(&name);
+        // Without the number: that is of a list from before.
+        let low = loose(&name.replace(" in row ", " "));
+        let low = low.split(' ').filter(|w| !w.starts_with('#'));
+        let low = low.collect::<Vec<_>>().join(" ");
         let near = |all: bool| -> Vec<String> {
             self.controls
                 .iter()
-                .filter(|c| c.window == window && !c.name.is_empty())
+                .filter(|c| c.window == window && !(c.name.is_empty() && c.row.is_empty()))
                 .filter(|c| {
                     let own = loose(&c.name);
                     let full = format!("{} {own} {}", kind_of(&c.role), loose(&c.row));
                     if all {
                         low.split(' ').all(|w| full.contains(w))
                     } else {
-                        own.contains(&low) || low.contains(&own)
+                        !own.is_empty() && (own.contains(&low) || low.contains(&own))
                     }
                 })
                 .take(5)
@@ -2848,6 +2916,17 @@ impl Simple {
                     .await?
             }
             "click" => {
+                // Small models give the name of a button as "button".
+                let (button, mut named) = (arg(args, &["button"]), args.clone());
+                let side = matches!(
+                    button.to_lowercase().as_str(),
+                    "" | "left" | "right" | "double" | "middle" | "primary" | "secondary"
+                );
+                if !side && (wanted(args).is_empty() || wanted(args) == button) {
+                    named["control"] = json!(button);
+                    named["button"] = V::Null;
+                }
+                let args = &named;
                 // File > Save is the menu bar, unless something here has that very name.
                 let name = wanted(args);
                 if MAC && name.contains(['>', '→']) {
@@ -2886,6 +2965,11 @@ impl Simple {
                 let mut done = format!("{done} {}.", c.called());
                 if kind_of(&c.role) == "dropdown" && c.role != TYPED && !right {
                     done += " To choose from it, call select_option with one of its options.";
+                }
+                let file = kind_of(&c.role) == "item"
+                    && matches!(self.app.as_str(), "Finder" | "explorer.exe");
+                if file && !double && !right {
+                    done += ITEM;
                 }
                 self.after(&done, wait).await?
             }
@@ -3226,6 +3310,14 @@ impl Simple {
         if validation::web_address(name) {
             return self.open_website(name, "").await;
         }
+        if let Some(path) = place(name) {
+            // An app by its path is just that app.
+            let last = path.trim_end_matches('/').rsplit('/').next();
+            return match last.and_then(|n| n.strip_suffix(".app")).filter(|_| MAC) {
+                Some(app) => Box::pin(self.open_app(app)).await,
+                None => self.open_place(&path).await,
+            };
+        }
         let wins = self.windows().await?;
         self.remember(&wins);
         let lower = name.trim().to_lowercase();
@@ -3346,6 +3438,118 @@ impl Simple {
         let app = v["app"].as_str().unwrap_or(&app).to_owned();
         let behind = if v["behind"] == true { BEHIND } else { "" };
         self.opened(&format!("{app}{behind}"), &app, &v).await
+    }
+    /// Shows a folder, or a file in its folder, and opens it from there when it is a document. On a
+    /// Mac Finder goes there: if Zoop looked into the folder itself, macOS would ask the user.
+    async fn open_place(&mut self, path: &str) -> Result<String> {
+        let none = format!(
+            "There is no folder or file {path} on this computer, so nothing was opened. Check the path."
+        );
+        let mut shown = if MAC {
+            let wins = self.windows().await?;
+            self.remember(&wins);
+            let own = |w: &&V| w["app"] == "Finder" && w["own"] == true && w["accessible"] != false;
+            let mut there = wins.iter().find(own).cloned();
+            for ask in [
+                json!({"op":"launch","app":"Finder","own":true}),
+                json!({"op":"launch","app":"Finder"}),
+            ] {
+                if there.is_none() {
+                    let v = self.engine(ask).await?;
+                    there = v["windows"].get(0).cloned();
+                }
+            }
+            let there = there.context("Finder has no window now. Try again in a moment.")?;
+            let id = string(&there["windowId"]).to_owned();
+            let wins = self.windows().await?;
+            self.remember(&wins);
+            self.leave();
+            self.on(&id);
+            let press = |what: V| {
+                let mut ask = json!({"op":"press","windowId":id});
+                ask.as_object_mut()
+                    .unwrap()
+                    .extend(what.as_object().cloned().unwrap_or_default());
+                ask
+            };
+            self.engine(press(json!({"key":"cmd+shift+g"}))).await?;
+            // Its box takes a moment to be there, and nothing is typed before that.
+            let mut round = 0;
+            loop {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                match self.engine(press(json!({"text":path}))).await {
+                    Ok(_) => break,
+                    Err(e) if round > 5 => return Err(e),
+                    Err(_) => round += 1,
+                }
+            }
+            self.engine(press(json!({"key":"return"}))).await?;
+            let shown = self.after(&format!("Opened {path}."), 900).await?;
+            if self.typing.panel {
+                let _ = self.engine(press(json!({"key":"escape"}))).await;
+                bail!(none);
+            }
+            shown
+        } else {
+            let wins = self.windows().await?;
+            self.remember(&wins);
+            self.leave();
+            let ask = json!({"op":"launch","app":path,"own":true});
+            let v = self.engine(ask).await?;
+            self.opened(path, "explorer", &v).await?
+        };
+        if let Some(at) = shown.find("Window w-") {
+            shown = format!("Opened {path}.\n{}", &shown[at..]);
+        }
+        // A file is selected in its folder now. Its ending can be hidden there.
+        let file = path.rsplit(['/', '\\']).next().unwrap_or_default();
+        let Some((stem, kind)) = file.rsplit_once('.') else {
+            return Ok(shown);
+        };
+        let it = |c: &Control| {
+            c.state.contains(" selected") && [file, stem].iter().any(|n| c.name == plain(n))
+        };
+        if !self.controls.iter().any(it) {
+            return Ok(shown);
+        }
+        if !DOCUMENTS.contains(&kind.to_lowercase().as_str()) {
+            return Ok(shown.replacen(
+                &format!("Opened {path}."),
+                &format!("This is the folder of \"{file}\", and it is selected.{ITEM}"),
+                1,
+            ));
+        }
+        let folder = self.target("").await?;
+        let known = self.known.clone();
+        let key = if MAC { "cmd+o" } else { "return" };
+        self.engine(json!({"op":"press","windowId":folder,"key":key}))
+            .await?;
+        let done = format!("Opened \"{file}\".");
+        let shown = self.after(&done, 1200).await?;
+        for round in 0..12 {
+            let wins = self.windows().await?;
+            let of_it = |w: &&V| {
+                w["windowId"] != folder.as_str()
+                    && w["accessible"] != false
+                    && string(&w["title"]).contains(stem)
+            };
+            let new = |w: &&V| !known.contains_key(string(&w["windowId"]));
+            // It can be open already: then its app only shows that window.
+            let there = wins.iter().filter(of_it).find(new);
+            let there = there.or_else(|| wins.iter().find(of_it).filter(|_| round > 2));
+            if let Some(w) = there {
+                let id = string(&w["windowId"]).to_owned();
+                if new(&w) {
+                    let note = json!({"op":"tidy","action":"note","windowId":id});
+                    let _ = self.engine(note).await;
+                }
+                self.remember(&wins);
+                self.on(&id);
+                return Ok(format!("{done}\n{}", self.read(&id, "", 1).await?));
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        Ok(shown)
     }
     async fn open_website(&mut self, url: &str, browser: &str) -> Result<String> {
         let url = url.trim();
@@ -3891,6 +4095,15 @@ impl Simple {
                     c.called(),
                     kind_of(&c.role)
                 ),
+                // Small models put the text there. It names nothing here, so it can only be that.
+                None if !name.is_empty() && !number_name(&name) => {
+                    let mut own = args.clone();
+                    own["text"] = json!(wanted(args));
+                    for k in CONTROL {
+                        own[k] = V::Null;
+                    }
+                    return Box::pin(self.type_text(&own)).await;
+                }
                 _ => bail!("Give the text to type."),
             }
         }
@@ -3939,6 +4152,23 @@ impl Simple {
                 }
                 let done = format!("Pressed the buttons for \"{}\".", short(&text, 60));
                 return self.after(&done, 400).await;
+            }
+        }
+        // To write into the name of a file is to rename it.
+        let files = matches!(self.app.as_str(), "Finder" | "explorer.exe");
+        if files && !wanted(args).is_empty() && !text.contains(['\n', '\t']) {
+            let window = self.target(&window_of(args)).await?;
+            let all = self.named(&window, &wanted(args), Kind::Field);
+            if let [one] = all.as_slice()
+                && kind_of(&one.role) == "item"
+                && one.spot.is_none()
+            {
+                let item = json!({"control":wanted(args),"window":window});
+                Box::pin(self.run("click", &item)).await?;
+                let key = json!({"key":if MAC { "return" } else { "f2" },"window":window});
+                Box::pin(self.run("press_key", &key)).await?;
+                let name = json!({"text":text,"window":window,"enter":true});
+                return Box::pin(self.type_text(&name)).await;
             }
         }
         const ONE_BOX: &str = "Nothing was typed: a tab goes on to the next box here. Fill one box at a time, with control set to its name.";
@@ -5731,6 +5961,55 @@ mod tests {
             s.expect(&win("w-8")).await.unwrap();
             assert_eq!(s.window.as_deref(), Some("w-8"));
         }
+    }
+    #[test]
+    fn a_folder_or_file_by_its_path() {
+        let home = dirs::home_dir().unwrap().to_string_lossy().into_owned();
+        assert!(place("Downloads folder").unwrap().starts_with(&home));
+        for app in ["Notes", "Desktop Goose", "Music", "Visual Studio Code"] {
+            assert_eq!(place(app), None, "{app}");
+        }
+        let (given, path) = if MAC {
+            ("file:///Users/a b/list.txt", "/Users/a b/list.txt")
+        } else {
+            ("C:/Users/a b/list.txt", r"C:\Users\a b\list.txt")
+        };
+        assert_eq!(place(given).as_deref(), Some(path));
+        assert!(place("~/x y").unwrap().ends_with("x y"));
+    }
+    #[tokio::test]
+    async fn a_box_goes_by_its_label_and_the_text_can_be_in_the_wrong_place() {
+        let (mut s, view, _, log) = scene(json!([
+            {"role":"statictext","value":"Email"},
+            {"role":"textfield","name":"name@example.com","ref":"@a:1"},
+            {"role":"statictext","value":"Read this first."},
+            {"role":"textfield","name":"Search","ref":"@a:2"}]));
+        s.call("read_window", &json!({})).await;
+        let (text, _, failed) = s
+            .call("type_text", &json!({"control":"Email","text":"ana@x.org"}))
+            .await;
+        assert!(!failed, "{text}");
+        assert_eq!(log.lock().unwrap().last().unwrap()["ref"], "@a:1");
+        let (_, _, failed) = s
+            .call(
+                "type_text",
+                &json!({"control":"Read this first","text":"x"}),
+            )
+            .await;
+        assert!(failed);
+        // The name of a button, given as the mouse button.
+        *view.lock().unwrap() = vec![json!({"role":"button","name":"Send","ref":"@a:9"})];
+        s.call("read_window", &json!({})).await;
+        let (text, _, failed) = s.call("click", &json!({"button":"Send"})).await;
+        assert!(!failed, "{text}");
+        assert_eq!(log.lock().unwrap().last().unwrap()["ref"], "@a:9");
+        // Only a control was given, and nothing has that name: it is the text.
+        *view.lock().unwrap() =
+            vec![json!({"role":"textfield","name":"Path","ref":"@a:3","states":["focused"]})];
+        s.call("press_key", &json!({"key":"cmd+shift+g"})).await;
+        let (text, _, failed) = s.call("type_text", &json!({"control":"/tmp/Papers"})).await;
+        assert!(!failed, "{text}");
+        assert_eq!(log.lock().unwrap().last().unwrap()["text"], "/tmp/Papers");
     }
     #[tokio::test]
     async fn text_on_a_window_of_buttons_presses_them() {

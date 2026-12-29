@@ -18,6 +18,29 @@ pub fn web_address(s: &str) -> bool {
     });
     s.len() <= 2000 && WEB.is_match(s)
 }
+/// The full path of a folder or file on a Windows computer. Same rule as src/shared/navigation.ts.
+pub fn windows_path(s: &str) -> bool {
+    let b = s.as_bytes();
+    let drive = b.len() > 2 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\';
+    let odd = |c: char| c.is_control() || "<>:\"/|?*".contains(c);
+    drive && s.len() <= 1000 && !s[3..].contains(odd)
+}
+#[test]
+fn only_plain_windows_paths() {
+    for ok in [r"C:\", r"C:\Users\Ana B\list.txt", r"d:\Ü (1)"] {
+        assert!(windows_path(ok), "{ok}");
+    }
+    for bad in [
+        "C:",
+        "C:a",
+        r"\\server\share",
+        r#"C:\a" /x"#,
+        r"C:\a.txt:x",
+        "/etc",
+    ] {
+        assert!(!windows_path(bad), "{bad}");
+    }
+}
 #[test]
 fn only_plain_web_addresses() {
     for ok in ["https://example.com", "http://localhost:3000/a?b=c&d=%20#x"] {

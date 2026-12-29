@@ -176,9 +176,9 @@ fn foreground_needed(e: &V, action: &str) -> bool {
     if action == "scroll" {
         return e["code"] == "ACTION_NOT_SUPPORTED" && d["kind"] == "scroll_advertised_but_inert";
     }
-    // The text of an editor is no button: only the pointer puts the cursor in it.
-    if cfg!(target_os = "macos")
-        && action == "click"
+    // The text of an editor is no button: only the pointer puts the cursor in it. So it is with a
+    // day of a calendar on a web page, which is only words to anyone but its own script.
+    if action == "click"
         && e["code"] == "POLICY_DENIED"
         && string(&e["message"]).contains("physical fallback is denied")
     {
@@ -1639,8 +1639,10 @@ impl Engine {
             }
             return done;
         }
+        let path = cfg!(windows) && crate::validation::windows_path(app);
         ensure!(
-            Regex::new(r"^[\pL\pN][\pL\pN ._+&()'-]{0,95}$")?.is_match(app) && !app.contains("..")
+            path || Regex::new(r"^[\pL\pN][\pL\pN ._+&()'-]{0,95}$")?.is_match(app)
+                && !app.contains("..")
         );
         if let Some(slot) = app
             .to_ascii_lowercase()
@@ -1708,7 +1710,14 @@ impl Engine {
             let wanted = name.to_owned();
             self.check()?;
             let behind = r["show"] != true && crate::tidy::at_work();
-            let app = tokio::task::spawn_blocking(move || windows::launch(&wanted)).await??;
+            let app = tokio::task::spawn_blocking(move || {
+                if path {
+                    windows::show_path(&wanted)?;
+                    return Ok("File Explorer".to_owned());
+                }
+                windows::launch(&wanted)
+            })
+            .await??;
             // Its new window, or the one it already had, brought to the front.
             let started = Instant::now();
             loop {

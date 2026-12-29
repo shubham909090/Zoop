@@ -59,6 +59,8 @@ $h = (Get-Process notepad | ? { $_.MainWindowTitle -match '${title}' } | select 
   console.log(`   [in front] ${title}: ${there}`);
   need(there === 'True', 'the test could not put a window in front');
 }
+// Any key of theirs (F24 does nothing).
+const touches = () => execFileSync('powershell', ['-NoProfile', '-Command', `Add-Type -Name K -Namespace Z -MemberDefinition '[DllImport("user32.dll")] public static extern void keybd_event(byte k, byte s, uint f, IntPtr e);'; [Z.K]::keybd_event(0x87,0,0,0); [Z.K]::keybd_event(0x87,0,2,0)`]);
 const results = [];
 async function job(name, run) {
   console.log(`\n================ ${name}`);
@@ -316,19 +318,22 @@ await job('go to a folder and rename a file', async () => {
   const place = join(folder, 'Papers');
   mkdirSync(place, { recursive: true });
   writeFileSync(join(place, 'bills.txt'), 'Rent');
-  await call('open_app', { name: win ? 'File Explorer' : 'Finder' });
-  if (win) await call('type_text', { control: 'Address Bar', text: place, enter: true });
-  else {
-    await call('press_key', { key: 'cmd+shift+g' });
-    await call('type_text', { text: place });
-    await call('press_key', { key: 'enter' });
-  }
-  const r = await call('read_window', { find: 'bills' });
+  const r = await call('open_app', { name: place });
+  need(!r.failed && /bills/.test(r.text), 'the folder is not shown');
   const file = /bills\.txt/.test(r.text) ? 'bills.txt' : 'bills';
   await call('click', { control: file });
   await call('press_key', { key: win ? 'f2' : 'enter' });
   await call('type_text', { text: file.replace('bills', 'January bills'), enter: true });
   need(await until(() => existsSync(join(place, 'January bills.txt'))), 'the file has not got its new name');
+});
+
+await job('open a file by its path, and one that is not there', async () => {
+  const file = join(folder, 'Papers', 'Dear Ana.txt');
+  writeFileSync(file, 'See you on Friday');
+  let r = await call('open_app', { name: file });
+  need(!r.failed && /See you on Friday/.test(r.text), 'the file is not shown');
+  r = await call('open_app', { name: join(folder, 'Papers', 'Nothing.txt') });
+  need(r.failed && /no folder or file/.test(r.text), 'it does not say that it is not there');
 });
 
 await job('drag a file into a folder', async () => {
@@ -355,7 +360,12 @@ await job('leave nothing behind', async () => {
   const mine = join(folder, 'mine.txt');
   writeFileSync(mine, 'Of the person');
   show(mine);
-  if (win) spawn('cmd', ['/c', 'start', 'msedge', `${site}/theirs`], { stdio: 'ignore' });
+  if (win) {
+    // The person clicks a link in another app: there is a key or a click of theirs just before it.
+    await until(() => windows().some((w) => /mine/.test(w.title)));
+    touches();
+    spawn('cmd', ['/c', 'start', 'msedge', `${site}/theirs`], { stdio: 'ignore' });
+  }
   await pause(4000);
   console.log(windows().map((w) => `   [open] ${w.app}: ${w.title}`).join('\n'));
   let r = await call('clean_up');

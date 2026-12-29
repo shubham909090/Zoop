@@ -65,6 +65,9 @@ export function navigation(r: Record<string, unknown>): Navigation {
       const show = r.show === true ? { show: true as const } : {};
       if (typeof r.app === 'string' && r.app.length <= 2000 && WEB_ADDRESS.test(r.app))
         return { op: 'launch', app: r.app, ...(r.browser === undefined ? {} : { browser: field('browser') }), ...show, ...own };
+      // A folder of a Windows computer, or the folder of a file: it is shown, never run.
+      if (typeof r.app === 'string' && r.app.length <= 1000 && /^[A-Za-z]:\\[^\p{Cc}\p{Cf}<>:"/|?*]*$/u.test(r.app))
+        return { op: 'launch', app: r.app, ...(r.own === true ? { own: true as const } : {}), ...own };
       const app = field('app').trim();
       if (!/^[\p{L}\p{N}][\p{L}\p{N} ._+&()'-]{0,95}$/u.test(app) || /\.\.|\.(exe|com|lnk|bat|cmd|ps1|app)$|^(pairkite|windowharbor)$/i.test(app))
         throw new Error('Use an installed application name without a path or arguments, or a full web address starting with https://.');

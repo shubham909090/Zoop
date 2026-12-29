@@ -20,6 +20,10 @@ test('parseEngineRequest keeps only known fields and rejects bad input', () => {
   // What an agent opened is written down under its name, also on another computer.
   assert.deepEqual(parseEngineRequest({ op: 'launch', app: 'Notes', for: 'web' }), { op: 'launch', app: 'Notes', for: 'web' });
   assert.deepEqual(parseEngineRequest({ op: 'launch', app: 'Notes', own: true }), { op: 'launch', app: 'Notes', own: true });
+  const folder = { op: 'launch', app: 'C:\\Users\\Ana B\\My papers\\list.txt', own: true };
+  assert.deepEqual(parseEngineRequest(folder), folder);
+  for (const app of ['\\\\server\\share', 'C:\\a" /x', 'C:\\a.exe:stream', 'C:/a', '/etc', 'C:\\a|b'])
+    assert.throws(() => parseEngineRequest({ op: 'launch', app }), app);
   assert.deepEqual(parseEngineRequest({ op: 'tidy', action: 'close', for: 'web', skip: ['w-2', 'screen', 7], shared: ['w-3', 'screen'] }), { op: 'tidy', action: 'close', skip: ['w-2'], shared: ['w-3'], for: 'web' });
   assert.deepEqual(parseEngineRequest({ op: 'tidy', action: 'note', windowId: 'w-1', show: true }), { op: 'tidy', action: 'note', windowId: 'w-1', show: true });
   assert.deepEqual(parseEngineRequest({ op: 'click', ref: '@e1', extra: 'x' }), { op: 'click', ref: '@e1' });
