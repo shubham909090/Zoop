@@ -19,6 +19,10 @@ on:
       only:
         description: Only these jobs (names with commas)
         required: false
+      fresh:
+        description: The twelve jobs Zoop was never tuned on, instead of the others
+        type: boolean
+        default: false
 permissions:
   contents: write # only to see a draft release: a build that is still being tested
 jobs:
@@ -88,6 +92,7 @@ jobs:
         env:
           MODEL: ${{ inputs.model }}
           ONLY: ${{ inputs.only }}
+          NEW: ${{ inputs.fresh && '1' || '' }}
           PART: ${{ matrix.part }}/3
           SHOW: 1
         run: |
