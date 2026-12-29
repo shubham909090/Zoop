@@ -1559,6 +1559,56 @@ int zoop_picked(unsigned int pid, unsigned int wid, char *buffer, size_t capacit
         return [[lines componentsJoinedByString:@"\n"] getCString:buffer maxLength:capacity encoding:NSUTF8StringEncoding];
     }
 }
+// The window of an app that is in front already, over those of other apps.
+int zoop_raise(unsigned int pid, unsigned int wid) {
+    @autoreleasepool {
+        if (!AXIsProcessTrusted()) return 0;
+        AXUIElementRef app = AXUIElementCreateApplication((pid_t)pid);
+        AXUIElementSetMessagingTimeout(app, 1);
+        id w = zoop_window(app, wid);
+        CFRelease(app);
+        return w && AXUIElementPerformAction((__bridge AXUIElementRef)w,kAXRaiseAction)==kAXErrorSuccess;
+    }
+}
+// Of all files that are chosen in this window, only the one at this place stays chosen. Finder does
+// nothing at a click on one of them. 1: it is the only one now.
+int zoop_only(unsigned int pid, unsigned int wid, double x, double y) {
+    @autoreleasepool {
+        if (!AXIsProcessTrusted()) return 0;
+        AXUIElementRef app = AXUIElementCreateApplication((pid_t)pid);
+        AXUIElementSetMessagingTimeout(app, 1);
+        id w = zoop_window(app, wid);
+        AXUIElementRef at = NULL;
+        AXError found = AXUIElementCopyElementAtPosition(app,(float)x,(float)y,&at);
+        CFRelease(app);
+        id e = found==kAXErrorSuccess ? CFBridgingRelease(at) : nil, one = nil, list = nil;
+        CFStringRef what = kAXSelectedChildrenAttribute;
+        // From the picture or the name up to the file in its list, and to the window.
+        BOOL own = NO;
+        for (int i = 0; i < 14 && w && e && CFGetTypeID((__bridge CFTypeRef)e)==AXUIElementGetTypeID(); i++) {
+            if (CFEqual((__bridge CFTypeRef)e,(__bridge CFTypeRef)w)) { own = YES; break; }
+            id up = zoop_attr((__bridge AXUIElementRef)e,kAXParentAttribute);
+            NSString *role = zoop_words((__bridge AXUIElementRef)e,kAXRoleAttribute);
+            NSString *of = up ? zoop_words((__bridge AXUIElementRef)up,kAXRoleAttribute) : nil;
+            if (!one && ([role isEqual:@"AXRow"] || [of isEqual:@"AXList"])) {
+                one = e;
+                if ([role isEqual:@"AXRow"]) what = kAXSelectedRowsAttribute;
+            }
+            // The list in a list is only a group of its icons.
+            if (one && [@[@"AXList",@"AXOutline",@"AXTable"] containsObject:of ?: @""]) list = up;
+            e = up;
+        }
+        if (!own || !one || !list) return 0;
+        AXUIElementRef all = (__bridge AXUIElementRef)list;
+        if (AXUIElementSetAttributeValue(all,what,(__bridge CFArrayRef)@[one])!=kAXErrorSuccess) return 0;
+        for (int i = 0; i < 10; i++) {
+            usleep(60000);
+            NSArray *now = zoop_attr(all,what);
+            if ([now isKindOfClass:NSArray.class] && now.count==1 && CFEqual((__bridge CFTypeRef)now[0],(__bridge CFTypeRef)one)) return 1;
+        }
+        return 0;
+    }
+}
 // Main-thread only. No WebView, input handling or activation.
 void zoop_overlay(int active, int refresh) {
     static NSMutableArray<NSPanel *> *panels;

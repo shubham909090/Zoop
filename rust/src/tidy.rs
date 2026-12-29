@@ -2356,6 +2356,8 @@ pub mod native {
         fn zoop_page_frame(pid: u32, wid: u32, frame: *mut f64) -> i32;
         fn zoop_let_go(x: f64, y: f64);
         fn zoop_peek(pid: u32, wid: u32) -> i32;
+        fn zoop_raise(pid: u32, wid: u32) -> i32;
+        fn zoop_only(pid: u32, wid: u32, x: f64, y: f64) -> i32;
         fn zoop_bring_text(pid: u32, wid: u32, words: *const c_char) -> i32;
         fn zoop_text_at(pid: u32, x: f64, y: f64, buffer: *mut c_char, capacity: usize) -> i32;
         fn zoop_page(pid: u32, wid: u32, buf: *mut c_char, n: usize) -> i32;
@@ -2541,6 +2543,14 @@ pub mod native {
     /// the window cannot be asked now.
     pub fn peek(pid: u32, wid: usize) -> bool {
         unsafe { zoop_peek(pid, wid as u32) >= 0 }
+    }
+    /// Puts the window of the app in front over those of other apps.
+    pub fn raise(pid: u32, wid: usize) -> bool {
+        unsafe { zoop_raise(pid, wid as u32) == 1 }
+    }
+    /// Of all that is chosen in a list of files, only the one at this place stays chosen.
+    pub fn only(pid: u32, wid: usize, (x, y): (i64, i64)) -> bool {
+        unsafe { zoop_only(pid, wid as u32, x as f64, y as f64) == 1 }
     }
     /// Asks the window to show these words, which are further down or up in it.
     pub fn bring_text(pid: u32, wid: usize, words: &str) -> bool {

@@ -212,6 +212,21 @@ fn elsewhere(e: &anyhow::Error) -> bool {
             why.contains("occluded by") || why.contains("offscreen state")
         })
 }
+/// Of the files that are chosen in this window, only the one at this place stays chosen.
+#[cfg_attr(windows, allow(clippy::unused_async))]
+async fn only_this(pid: u64, id: &str, at: (i64, i64)) -> Result<bool> {
+    #[cfg(target_os = "macos")]
+    {
+        let (pid, wid) = (u32::try_from(pid)?, crate::tidy::number(id));
+        let only = move || crate::tidy::native::only(pid, wid, at);
+        Ok(!cfg!(test) && tokio::task::spawn_blocking(only).await?)
+    }
+    #[cfg(windows)]
+    {
+        let _ = (pid, id, at);
+        Ok(false)
+    }
+}
 /// A page of the browser itself about its new version.
 fn news(url: &str) -> bool {
     let own = url.split_once("://");
@@ -3531,7 +3546,25 @@ impl Engine {
         } else {
             "--timeout-ms=5000"
         };
+        // Finder does nothing at a click on one of several that are chosen.
+        let alone = op == "click"
+            && r["double"] != true
+            && w.files.get(reference).is_some_and(|f| !f.hidden)
+            && w.together.contains(reference)
+            && {
+                let [x, y, wide, high] = self.frame(&home, reference).await?;
+                let at = (x + (wide / 2.).min(high * 0.8), y + high / 2.);
+                self.check()?;
+                only_this(owner.0, &id, (at.0 as i64, at.1 as i64)).await?
+            };
         let d = match op {
+            "click" if alone => {
+                w.refs.clear();
+                json!({
+                    "steps": [{"mechanism":"semantic_api","outcome":"succeeded","label":"selection"}],
+                    "disposition": {"delivery":"delivered_verified"},
+                })
+            }
             "window" => {
                 w.refs.clear();
                 let act = string(&r["action"]);
@@ -3778,6 +3811,9 @@ impl Engine {
                         let up = self.to_front(&home, &selector, &id, &owner, &wins);
                         let _ = Box::pin(up).await;
                     }
+                    #[cfg(target_os = "macos")]
+                    tokio::task::spawn_blocking(move || crate::tidy::native::raise(pid, wid))
+                        .await?;
                     tokio::time::sleep(Duration::from_millis(wait)).await;
                     self.check()?;
                     on = ready().await?;
@@ -4251,7 +4287,8 @@ impl Engine {
                 // Every one that is chosen goes along. So it is this one alone, first. When it was
                 // one of several, they stay chosen until a second click cannot come any more.
                 let several = w.together.contains(reference);
-                if file.is_some() || several {
+                let alone = several && file.is_some() && only_this(owner.0, &id, from).await?;
+                if !alone && (file.is_some() || several) {
                     done = self.hand(&id, owner.0, from, None, "").await?;
                     let wait = if several || file.is_some_and(|f| f.chosen) {
                         700
