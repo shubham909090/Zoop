@@ -282,8 +282,9 @@ static VISITED: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::defaul
 fn key_of(id: &str, tab: Option<i64>) -> String {
     tab.map_or(id.to_owned(), |n| format!("{id}#{n}"))
 }
-/// Which of these is in front now.
-fn shown(has: &[Opened]) -> Option<String> {
+/// Which of these is in front now. `busy`: an agent is at work, and nobody else asks a browser for
+/// its tabs then.
+fn shown(has: &[Opened], busy: bool) -> Option<String> {
     let (pid, _) = native::front_app();
     if has.iter().all(|o| o.pid != pid) {
         return None;
@@ -293,10 +294,73 @@ fn shown(has: &[Opened]) -> Option<String> {
     has.iter().find_map(|o| match &o.what {
         What::Window(w) => (*w == id).then(|| key_of(&id, None)),
         What::Tab(w, n) => {
-            (*w == id && native::tab_on(pid, wid, *n)).then(|| key_of(&id, Some(*n)))
+            (*w == id && !busy && native::tab_on(pid, wid, *n)).then(|| key_of(&id, Some(*n)))
         }
         What::App(first) => (o.pid == pid || first.contains(&id)).then(|| key_of(&id, None)),
     })
+}
+/// What a step did with what is filled in on a page.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Did {
+    Wrote,
+    Sent,
+    /// Another page is there now. What was filled in stays behind as it is.
+    Left,
+}
+impl Did {
+    /// `sends`: it is a step with a button or a link.
+    pub fn of(r: &V, sends: bool) -> Option<Self> {
+        let key = string(&r["key"]);
+        let last = key.rsplit('+').next().unwrap_or_default();
+        match string(&r["op"]) {
+            "setValue" => Some(Self::Wrote),
+            "press" if key.is_empty() => Some(Self::Wrote),
+            "press" if last == "return" => Some(Self::Sent),
+            "press" if key == last => None,
+            "press" if matches!(last, "t" | "tab" | "[" | "]") => Some(Self::Left),
+            "press" if last.parse::<u8>().is_ok() => Some(Self::Left),
+            "click" if sends => Some(Self::Sent),
+            _ => None,
+        }
+    }
+}
+/// Browser windows with something an agent filled in and did not send. The user can have asked for
+/// just that, and no browser asks before it is gone. True: another page is in front of it.
+static DRAFTS: LazyLock<Mutex<HashMap<String, bool>>> = LazyLock::new(Default::default);
+pub fn on_page(id: &str, did: Did) {
+    let mut all = DRAFTS.lock().unwrap();
+    let left = all.get(id).copied();
+    match (did, left) {
+        (Did::Wrote, None) => drop(all.insert(id.to_owned(), false)),
+        (Did::Sent, Some(false)) => drop(all.remove(id)),
+        (Did::Left, Some(_)) => drop(all.insert(id.to_owned(), true)),
+        _ => {}
+    }
+}
+#[test]
+fn what_is_filled_in_and_not_sent_is_kept() {
+    let has = |id: &str| DRAFTS.lock().unwrap().contains_key(id);
+    let step = |id: &str, r: V, sends: bool| {
+        if let Some(did) = Did::of(&r, sends) {
+            on_page(id, did);
+        }
+    };
+    let write = || json!({"op":"press","text":"Ana"});
+    step("w-901", write(), false);
+    step("w-901", json!({"op":"click"}), false);
+    step("w-901", json!({"op":"press","key":"tab"}), false);
+    assert!(has("w-901"));
+    step("w-901", json!({"op":"click"}), true);
+    assert!(!has("w-901"));
+    // A search.
+    step("w-901", write(), false);
+    step("w-901", json!({"op":"press","key":"return"}), false);
+    assert!(!has("w-901"));
+    // A button on another page does not send it.
+    step("w-901", json!({"op":"setValue"}), false);
+    step("w-901", json!({"op":"press","key":"ctrl+tab"}), false);
+    step("w-901", json!({"op":"click"}), true);
+    assert!(has("w-901"));
 }
 fn visited(key: String) {
     if VISITED.lock().unwrap().insert(key) {
@@ -553,8 +617,11 @@ fn write_down() -> V {
         .collect();
     // The number of a tab is only good for this run.
     let visited = VISITED.lock().unwrap();
+    let drafts = DRAFTS.lock().unwrap();
     let mut visited: Vec<_> = visited.iter().filter(|k| !k.contains('#')).collect();
+    visited.extend(drafts.keys());
     visited.sort_unstable();
+    visited.dedup();
     json!({"opened":opened,"started":started,"given":given,"tabs":tabs,"visited":visited})
 }
 /// After a step. Nothing is written when nothing changed.
@@ -877,7 +944,10 @@ impl Engine {
             return false;
         };
         let listed = |w: &V| number(string(&w["windowId"])) == wid;
-        if wins.iter().any(listed) || person().is_some_and(|p| p < PAUSE) {
+        // Once: who goes back to it wants to answer it.
+        static MOVED: Mutex<usize> = Mutex::new(0);
+        let moved = *MOVED.lock().unwrap() == wid;
+        if moved || wins.iter().any(listed) || person().is_some_and(|p| p < PAUSE) {
             return false;
         }
         let lent = self.loan.lock().unwrap().as_ref().map(|l| l.window.clone());
@@ -890,6 +960,7 @@ impl Engine {
         let Some(to) = others.clone().find(first).or_else(|| others.next()) else {
             return false;
         };
+        *MOVED.lock().unwrap() = wid;
         let selector = format!("--window-id={}", string(&to["windowId"]));
         self.raise(&selector).await.is_ok()
     }
@@ -1075,6 +1146,8 @@ impl Engine {
     }
     /// A page was opened. Its tab is written down already, or it is for the user: no link did it.
     pub async fn pages_known(&self) {
+        let drafts: Vec<_> = DRAFTS.lock().unwrap().keys().cloned().collect();
+        drafts.iter().for_each(|id| on_page(id, Did::Left));
         let all: Vec<_> = {
             let tabs = TABS.lock().unwrap();
             let pages = tabs.iter().filter(|(_, t)| t.browser);
@@ -1539,6 +1612,10 @@ impl Engine {
             let id = k.split('#').next().unwrap_or_default();
             wins.iter().any(|w| w["windowId"] == id)
         });
+        DRAFTS
+            .lock()
+            .unwrap()
+            .retain(|id, _| wins.iter().any(|w| w["windowId"] == id.as_str()));
         GIVEN
             .lock()
             .unwrap()
@@ -1595,10 +1672,7 @@ impl Engine {
     /// Every second while agents have something open: what the person goes to is theirs from then
     /// on, also when they are there for a moment only.
     pub async fn glance(&self) {
-        // Never next to a step: both would ask the same app at the same moment.
-        if self.last.lock().unwrap().elapsed() < Duration::from_secs(2) {
-            return;
-        }
+        let busy = self.last.lock().unwrap().elapsed() < Duration::from_secs(2);
         let at = person().filter(|p| *p < Duration::from_secs(3));
         // A window that Zoop has in front for a step was not chosen by them.
         let lent = self.loan.lock().unwrap().is_some();
@@ -1612,7 +1686,7 @@ impl Engine {
             let all = all.iter().filter(|(who, _)| done(who));
             all.flat_map(|(_, o)| o.clone()).collect()
         };
-        if let Ok(Some(key)) = blocking(move || shown(&mine)).await {
+        if let Ok(Some(key)) = blocking(move || shown(&mine, busy)).await {
             visited(key);
         }
     }
@@ -1626,7 +1700,8 @@ impl Engine {
             return Ok(());
         };
         let has = mine.clone();
-        let front = blocking(move || (shown(&has), has.iter().any(|o| native::plays(o.pid))));
+        let front =
+            blocking(move || (shown(&has, false), has.iter().any(|o| native::plays(o.pid))));
         let (at, plays) = front.await?;
         let idle = quiet.since.elapsed();
         // They did something since the last look, and after the last step of the agent.
@@ -1649,7 +1724,8 @@ impl Engine {
         if now != Some(quiet.since) {
             return Ok(()); // It is back.
         }
-        let skip: Vec<String> = VISITED.lock().unwrap().iter().cloned().collect();
+        let mut skip: Vec<String> = VISITED.lock().unwrap().iter().cloned().collect();
+        skip.extend(DRAFTS.lock().unwrap().keys().cloned());
         give(skip.iter().filter(|k| !k.contains('#')).cloned());
         let ask = json!({"op":"tidy","for":who,"skip":skip,"alone":true});
         self.tidy(&ask).await?;
@@ -2225,11 +2301,15 @@ pub mod native {
         let (x, y) = (x as f64, y as f64);
         (unsafe { zoop_text_at(pid, x, y, buf.as_mut_ptr(), buf.len()) } == 1).then(|| text(&buf))
     }
-    /// The full paths of what is selected in a window of Finder's.
-    pub fn picked(pid: u32, wid: usize) -> Vec<String> {
+    /// The folder that a window of Finder's shows, where that can be told, and the full paths of
+    /// what is selected in it.
+    pub fn picked(pid: u32, wid: usize) -> (String, Vec<String>) {
         let mut buf = [0 as c_char; 16384];
         unsafe { zoop_picked(pid, wid as u32, buf.as_mut_ptr(), buf.len()) };
-        text(&buf).lines().map(str::to_owned).collect()
+        let all = text(&buf);
+        let mut all = all.split('\n').map(str::to_owned);
+        let place = all.next().unwrap_or_default();
+        (place, all.collect())
     }
     /// The window with the question that holds this whole app now.
     pub fn question(pid: u32) -> Option<usize> {

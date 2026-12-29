@@ -300,6 +300,8 @@ pub struct Engine {
     pub loan: Mutex<Option<crate::tidy::Loan>>,
     /// When a request came or ended last, and whether the front is on its way back.
     pub last: Mutex<Instant>,
+    /// What the step that is on now does in the page of a browser window.
+    did: Mutex<Option<(String, crate::tidy::Did)>>,
     returning: AtomicBool,
     arrivals: Mutex<Arrivals>,
     /// The small windows of browsers: since when they are there, and the page of a message.
@@ -440,6 +442,8 @@ struct Window {
     /// Files in a list on a Mac, by ref: only the pointer selects one without opening it.
     /// True for an icon out of view.
     files: HashMap<String, rows::File>,
+    /// The buttons and links, by ref: one of them sends what was filled in.
+    sends: HashSet<String>,
     /// Those in a list that are chosen together with others of it.
     together: HashSet<String>,
     /// The cells of a spreadsheet, by ref.
@@ -494,6 +498,7 @@ impl Engine {
             input: AsyncMutex::new(()),
             loan: Mutex::default(),
             last: Mutex::new(Instant::now()),
+            did: Mutex::new(None),
             returning: AtomicBool::new(false),
             arrivals: Mutex::default(),
             messages: Default::default(),
@@ -1727,7 +1732,9 @@ impl Engine {
         // One without a window has to start first. Otherwise a page with the same title as the one
         // before changes nothing here.
         let starts = pids.is_empty();
-        let wait = if starts { 8000 } else { 2500 };
+        // On a slow computer that is a matter of many seconds, the first time of the day.
+        let wait = if starts { 25_000 } else { 2500 };
+        let mut first = None;
         while started.elapsed() < Duration::from_millis(wait) {
             tokio::time::sleep(Duration::from_millis(if own { 60 } else { 150 })).await;
             wins = browsers().await?;
@@ -1760,12 +1767,15 @@ impl Engine {
             });
             // A browser can use the empty tab it had. Then only a title changes. One that was not
             // open shows the windows of the last time first.
-            let patience = match (starts, own) {
-                (true, _) => 5000,
-                (_, true) => 2400,
-                _ => 1200,
+            if wins.is_empty() {
+                continue;
+            }
+            let (since, patience) = match (starts, own) {
+                (true, _) => (*first.get_or_insert_with(Instant::now), 5000),
+                (_, true) => (started, 2400),
+                _ => (started, 1200),
             };
-            if !wins.is_empty() && started.elapsed() > Duration::from_millis(patience) {
+            if since.elapsed() > Duration::from_millis(patience) {
                 break;
             }
         }
@@ -1774,7 +1784,14 @@ impl Engine {
     }
     // The action state machine is large; keep it on the heap so callers stay small.
     pub async fn one(&self, r: &V) -> Result<V> {
-        Box::pin(self.one_inner(r)).await
+        let done = Box::pin(self.one_inner(r)).await;
+        if !matches!(string(&r["op"]), "status" | "windows" | "snapshot" | "look") {
+            let did = self.did.lock().unwrap().take();
+            if let Some((id, did)) = did.filter(|_| done.is_ok()) {
+                crate::tidy::on_page(&id, did);
+            }
+        }
+        done
     }
     pub fn step(&self) -> Step<'_> {
         Step::new(self)
@@ -2348,6 +2365,10 @@ impl Engine {
         if opens {
             Box::pin(self.pages_before(string(&r["for"]), &owner.1, &wins)).await?;
         }
+        if browser(&owner.1) {
+            let sends = w.sends.contains(string(&r["ref"]));
+            *self.did.lock().unwrap() = crate::tidy::Did::of(r, sends).map(|did| (id.clone(), did));
+        }
         // Right before the step: until then, a window can still come to the front or go from it.
         #[cfg(any(windows, target_os = "macos"))]
         if !matches!(op, "snapshot" | "window")
@@ -2580,6 +2601,10 @@ impl Engine {
                 if menu {
                     prune_menu(&mut d["tree"], &owner.1);
                 } else if !popover && cfg!(target_os = "macos") {
+                    #[cfg(target_os = "macos")]
+                    if owner.1 == "Finder" {
+                        rows::columns(&mut d["tree"]);
+                    }
                     // The buttons of a Save panel come after all the files in the folder.
                     match (&mut w.crowd, rows::crowd(&d["tree"])) {
                         (Some((_, at @ None)), Some((_, now))) => *at = Some(now),
@@ -2719,6 +2744,11 @@ impl Engine {
                     w.menu = items;
                 }
                 if !observe {
+                    let sends = |c: &&V| matches!(string(&c["role"]), "button" | "link");
+                    let sends = controls.iter().filter(sends);
+                    w.sends = sends
+                        .filter_map(|c| c["ref"].as_str().map(str::to_owned))
+                        .collect();
                     w.deep = r["deep"] == true
                         || (d["complete"] != true && browser(string(&win["app"])));
                 }
@@ -2813,7 +2843,20 @@ impl Engine {
                 if owner.1 == "Finder" {
                     let (pid, wid) = (owner.0 as u32, crate::tidy::number(&id));
                     let picked = move || crate::tidy::native::picked(pid, wid);
-                    read["picked"] = json!(tokio::task::spawn_blocking(picked).await?);
+                    let (place, picked) = tokio::task::spawn_blocking(picked).await?;
+                    // In columns nothing else tells what is selected.
+                    let on: Vec<&str> =
+                        picked.iter().filter_map(|p| p.rsplit('/').next()).collect();
+                    for c in read["controls"].as_array_mut().into_iter().flatten() {
+                        if c["role"] == "image" && on.contains(&string(&c["name"])) {
+                            match c["states"].as_array_mut() {
+                                Some(s) if s.iter().any(|s| s == "selected") => {}
+                                Some(s) => s.push(json!("selected")),
+                                None => c["states"] = json!(["selected"]),
+                            }
+                        }
+                    }
+                    (read["place"], read["picked"]) = (json!(place), json!(picked));
                 }
                 if let Some((shown, of)) = cut {
                     read["rowsOnScreen"] = json!({"shown": shown, "of": of});
@@ -3264,6 +3307,15 @@ impl Engine {
                     ensure!(
                         tokio::task::spawn_blocking(on).await?,
                         "Another tab is shown now. No key sent."
+                    );
+                }
+                #[cfg(target_os = "macos")]
+                if let Some(file) = r["picked"].as_str() {
+                    let now = move || crate::tidy::native::picked(pid, wid);
+                    let (_, now) = tokio::task::spawn_blocking(now).await?;
+                    ensure!(
+                        matches!(now.as_slice(), [one] if one == file),
+                        "Another file is selected there now. No key sent."
                     );
                 }
                 if let Some(t) = text {
@@ -3757,7 +3809,7 @@ impl Engine {
     pub async fn turn(self: Arc<Self>, r: &V) -> Result<V> {
         let now = || *self.last.lock().unwrap() = Instant::now();
         now();
-        let who = string(&r["for"]).to_owned();
+        let who = [&r["for"], &r["by"]].map(string).join("");
         let step = || match who.as_str() {
             "" => crate::tidy::needed(r),
             who => crate::tidy::stepped(who),

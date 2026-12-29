@@ -588,6 +588,11 @@ struct Control {
     bar: bool,
 }
 impl Control {
+    /// "focused", "selected"... What is written in a box can have these words too.
+    fn is(&self, state: &str) -> bool {
+        let after = self.state.rsplit('"').next().unwrap_or_default();
+        after.split(' ').any(|s| s == state)
+    }
     fn key(&self) -> String {
         format!("{}\n{}", self.name, loose(&self.row))
     }
@@ -826,6 +831,9 @@ pub struct Simple {
     /// The full paths of what is selected in the window read last, as Finder tells them.
     #[cfg(target_os = "macos")]
     picked: Vec<String>,
+    /// A window of Finder's, and the folder that it shows when something in it tells.
+    #[cfg(target_os = "macos")]
+    place: (String, String),
 }
 struct Boxed {
     window: String,
@@ -1412,7 +1420,7 @@ fn number_name(name: &str) -> bool {
 /// This file is selected in its folder, where its ending can be hidden.
 fn is_file(c: &Control, file: &str) -> bool {
     let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
-    c.state.contains(" selected") && [file, stem].iter().any(|n| c.name == plain(n))
+    c.is("selected") && [file, stem].iter().any(|n| c.name == plain(n))
 }
 /// The text has these words, given in small letters. Shops write "£23.21" and not "price".
 fn has(text: &str, words: &str) -> bool {
@@ -2012,6 +2020,8 @@ impl Simple {
             before: None,
             #[cfg(target_os = "macos")]
             picked: vec![],
+            #[cfg(target_os = "macos")]
+            place: Default::default(),
             warned: Default::default(),
         }
     }
@@ -2187,6 +2197,9 @@ impl Simple {
             std::sync::LazyLock::new(|| std::env::var_os("ZOOP_TIMES").is_some());
         let start = std::time::Instant::now();
         let v = (self.backend)(ask.clone()).await;
+        if *TIMES && let Err(e) = &v {
+            eprintln!("         {}", short(&e.to_string(), 400));
+        }
         if *TIMES {
             let what = ask["command"]["request"].to_string();
             eprintln!(
@@ -2645,7 +2658,9 @@ impl Simple {
     /// that, and only who asked for something in the picture waits for it.
     async fn picture(&self, id: &str, wait: bool) -> Option<V> {
         let now = std::time::Instant::now();
-        if self.pictures.off.is_some_and(|t| now < t) && !wait {
+        // Finder lists all that it shows.
+        let files = MAC && self.known.get(id).is_some_and(|app| app == "Finder");
+        if files || self.pictures.off.is_some_and(|t| now < t) && !wait {
             return None;
         }
         let ask = self.engine(json!({"op":"look","windowId":id}));
@@ -2889,6 +2904,9 @@ impl Simple {
         {
             let all = v["picked"].as_array().into_iter().flatten();
             self.picked = all.map(|p| string(p).to_owned()).collect();
+            if v["place"].is_string() {
+                self.place = (id.to_owned(), string(&v["place"]).to_owned());
+            }
         }
         let head = format!("Window {id}: {} ({})", short(title, 80), string(&v["app"]));
         let mut out = String::new();
@@ -3507,7 +3525,7 @@ impl Simple {
                 && on.inner.is_none()
             {
                 on.inner = Some(reference.to_owned());
-                if focused && !text.contains(" focused") {
+                if focused && !on.is("focused") {
                     text.push_str(" focused");
                     on.state.push_str(" focused");
                 }
@@ -3698,7 +3716,7 @@ impl Simple {
             let room = room.sum::<usize>().min(300) + 100;
             for mut c in away {
                 let told = format!("\"{}\"", c.label);
-                let useful = !c.name.is_empty() && !numbered(&c) && !c.state.contains(" disabled");
+                let useful = !c.name.is_empty() && !numbered(&c) && !c.is("disabled");
                 if one_line(&c.role) && useful && !own.contains(&told) {
                     if own.chars().count() < room {
                         own += if own.is_empty() { "" } else { ", " };
@@ -4107,7 +4125,8 @@ impl Simple {
     /// A file or folder in the list of the file manager. The tree next to it has other items.
     fn is_file(&self, c: &Control) -> bool {
         match self.app.as_str() {
-            "Finder" => kind_of(&c.role) == "item",
+            // Icons are pictures there.
+            "Finder" => kind_of(&c.role) == "item" || c.role == "image",
             "explorer.exe" => c.role == "option",
             _ => false,
         }
@@ -4549,7 +4568,7 @@ impl Simple {
                 let now = self.read(&c.window, "", 1).await?;
                 bail!("{CHANGED} Look at it as it is now, then try again:\n{now}")
             }
-            Err(e) if c.state.contains(" disabled") && e.to_string().contains("did not become") => {
+            Err(e) if c.is("disabled") && e.to_string().contains("did not become") => {
                 bail!("It is switched off (disabled) now, so nothing was done.")
             }
             other => other,
@@ -4701,7 +4720,8 @@ impl Simple {
                 // This is how small models lose a file of the user that they only had to change.
                 let yes = ["yes", "replace", "overwrite", "ok"].contains(&c.name.as_str());
                 // Who only searched for the button has not seen what it says yes to.
-                if yes && c.spot.is_none() && self.full.0 != c.window && self.taken.is_none() {
+                let known = self.taken.as_ref().is_some_and(|(w, _)| *w == c.window);
+                if yes && c.spot.is_none() && self.full.0 != c.window && !known {
                     self.read(&c.window, "", 1).await?;
                     let now = self.control(args, Kind::Any).await?;
                     ensure!(
@@ -4928,13 +4948,12 @@ impl Simple {
                 // A file can be selected without the keys going to it.
                 let on_file = matches!(key.as_str(), "f2" | "return" | "delete" | "shift+delete");
                 if app == "explorer.exe" && on_file && !typing {
-                    let of_list = |c: &&Control| {
-                        c.window == id && c.role == "option" && c.state.contains(" selected")
-                    };
+                    let of_list =
+                        |c: &&Control| c.window == id && c.role == "option" && c.is("selected");
                     let mut chosen = self.controls.iter().filter(of_list);
                     if let Some(one) = chosen.next()
-                        && !one.state.contains(" focused")
-                        && chosen.all(|c| !c.state.contains(" focused"))
+                        && !one.is("focused")
+                        && chosen.all(|c| !c.is("focused"))
                     {
                         press["into"] = json!(one.reference);
                     }
@@ -4957,10 +4976,7 @@ impl Simple {
                 self.naming = None;
                 if names && !typing && !self.typing.panel {
                     let mut chosen = self.controls.iter().filter(|c| {
-                        c.window == id
-                            && self.is_file(c)
-                            && c.state.contains(" selected")
-                            && !c.label.is_empty()
+                        c.window == id && self.is_file(c) && c.is("selected") && !c.label.is_empty()
                     });
                     if let (Some(one), None) = (chosen.next(), chosen.next()) {
                         self.naming = Some((id.clone(), one.called()));
@@ -5365,15 +5381,19 @@ impl Simple {
     /// Shows a folder, or a file in its folder, and opens it from there when it is a document. On a
     /// Mac Finder goes there: if Zoop looked into the folder itself, macOS would ask the user.
     async fn open_place(&mut self, path: &str) -> Result<String> {
-        let none = format!(
-            "There is no folder or file {path} on this computer, so nothing was opened. Check the path. To make a new file: open_app the app for it, e.g. {}, and save it there.",
-            if MAC { "TextEdit" } else { "Notepad" }
-        );
+        let none = |s: &Self| {
+            format!(
+                "There is no folder or file {path} on this computer, so nothing was opened.{} Check the path. To make a new file: open_app the app for it, e.g. {}, and save it there.",
+                s.instead(),
+                if MAC { "TextEdit" } else { "Notepad" }
+            )
+        };
         let mut shown = if MAC {
             match self.in_finder(path).await? {
                 Some(shown) => shown,
                 None => {
                     let last = path.trim_end_matches('/').rsplit('/').next();
+                    let none = none(self);
                     return self.app_named(path, last.unwrap_or_default(), none).await;
                 }
             }
@@ -5385,6 +5405,7 @@ impl Simple {
             let v = match self.engine(ask).await {
                 Err(e) if e.to_string().contains("There is no folder or file") => {
                     let last = path.trim_end_matches('\\').rsplit('\\').next();
+                    let none = none(self);
                     return self.app_named(path, last.unwrap_or_default(), none).await;
                 }
                 done => done?,
@@ -5490,6 +5511,7 @@ impl Simple {
     }
     /// Finder shows this folder, or this file in its folder, in a window of the agent's. None when
     /// there is no such place.
+    #[cfg(target_os = "macos")]
     async fn in_finder(&mut self, path: &str) -> Result<Option<String>> {
         let wins = self.windows().await?;
         self.remember(&wins);
@@ -5517,15 +5539,14 @@ impl Simple {
         self.remember(&wins);
         self.leave();
         self.on(&id);
+        let was = std::mem::take(&mut self.place);
+        let was = if was.0 == id { was.1 } else { String::new() };
         self.go_to(&id, path).await?;
         let start = tokio::time::Instant::now();
         let mut shown = self.after(&format!("Opened {path}."), 350).await?;
         // The box for the path goes away, and then the folder is there with the file selected.
-        let last = path.trim_end_matches('/').rsplit('/').next();
-        let last = last.unwrap_or_default().to_owned();
-        while start.elapsed() < Duration::from_millis(1800)
-            && (self.asks_path(path)
-                || self.title != last && !self.controls.iter().any(|c| is_file(c, &last)))
+        while start.elapsed() < Duration::from_millis(4000)
+            && (self.asks_path(path) || !self.arrived(path, &was))
         {
             tokio::time::sleep(Duration::from_millis(200)).await;
             shown = self.read(&id, "", 1).await?;
@@ -5533,7 +5554,12 @@ impl Simple {
         if self.went_nowhere(&id, path).await {
             return Ok(None);
         }
-        Ok(Some(shown))
+        // For "Archive.v2", which is not there, Finder goes to "Archive".
+        Ok(self.arrived(path, &was).then_some(shown))
+    }
+    #[cfg(not(target_os = "macos"))]
+    async fn in_finder(&mut self, _: &str) -> Result<Option<String>> {
+        Ok(None)
     }
     /// What is typed into an open file is in the file, and a new document is another one.
     fn of_file(&self, shown: String) -> String {
@@ -5568,7 +5594,7 @@ impl Simple {
                 Err(_) => round += 1,
             }
             // A window that was only just there can miss the first one.
-            if round == 5 {
+            if round == 3 {
                 self.engine(press("key", "cmd+shift+g")).await?;
             }
         }
@@ -5799,7 +5825,7 @@ impl Simple {
                 c.window == window
                     && is_field(&c.role)
                     && c.state.starts_with(" (empty)")
-                    && c.state.contains(" focused")
+                    && c.is("focused")
             };
             return Ok(self.controls.iter().find(at).cloned());
         }
@@ -5861,7 +5887,7 @@ impl Simple {
             x.window == c.window
                 && x.reference != c.reference
                 && is_field(&x.role)
-                && x.state.contains(" focused")
+                && x.is("focused")
         };
         let before = self.controls.iter().find(was).map(|x| x.label.clone());
         self.type_over(c, text).await?;
@@ -5957,7 +5983,7 @@ impl Simple {
             };
             // A click on a search box can open another one for the text.
             let mut on = self.boxes(&was.window);
-            on.retain(|b| b.state.contains(" focused"));
+            on.retain(|b| b.is("focused"));
             if let [other] = on.as_slice()
                 && other.reference != own.reference
             {
@@ -6170,9 +6196,7 @@ impl Simple {
                 true => None,
                 false => Some(self.control(args, Kind::Field).await?),
             };
-            let cursor = |c: &&Control| {
-                c.window == window && is_field(&c.role) && c.state.contains(" focused")
-            };
+            let cursor = |c: &&Control| c.window == window && is_field(&c.role) && c.is("focused");
             let at = into.as_ref().or(self.controls.iter().find(cursor));
             form = at.is_some_and(boxed);
             let drawn = self.pictures.often.contains(&window);
@@ -6256,7 +6280,7 @@ impl Simple {
             // Its box is open and has the cursor. The file next to it has the same name.
             if let [one] = all.as_slice()
                 && is_field(&one.role)
-                && one.state.contains(" focused")
+                && one.is("focused")
                 && self.controls.iter().any(|c| {
                     c.window == window && self.is_file(c) && plain(&c.label) == plain(&one.label)
                 })
@@ -6277,16 +6301,28 @@ impl Simple {
                 if !(all.is_empty() && self.controls.iter().any(named)) {
                     // On Windows, F2 names all files that are selected, also those out of sight.
                     let here = self.controls.iter().filter(|c| c.window == window);
-                    let chosen = here.filter(|c| self.is_file(c) && c.state.contains(" selected"));
+                    let chosen = here.filter(|c| self.is_file(c) && c.is("selected"));
                     let alone = MAC && chosen.count() == 1;
-                    if !alone || !matches!(&all[..], [one] if one.state.contains(" selected")) {
+                    if !alone || !matches!(&all[..], [one] if one.is("selected")) {
                         Box::pin(self.run("click", &item)).await?;
                     }
                     let key = if MAC { "return" } else { "f2" };
-                    self.engine(json!({"op":"press","windowId":window,"key":key}))
-                        .await?;
-                    tokio::time::sleep(Duration::from_millis(400)).await;
-                    self.read(&window, "", 1).await?;
+                    let opened = |c: &Control| {
+                        c.window == window
+                            && (c.label == RENAMED || is_field(&c.role) && c.is("focused"))
+                    };
+                    // The file manager can miss the key while it is busy.
+                    'keys: for _ in 0..2 {
+                        self.engine(json!({"op":"press","windowId":window,"key":key}))
+                            .await?;
+                        for _ in 0..5 {
+                            tokio::time::sleep(Duration::from_millis(400)).await;
+                            self.read(&window, "", 1).await?;
+                            if self.controls.iter().any(opened) {
+                                break 'keys;
+                            }
+                        }
+                    }
                 }
                 let name = json!({"text":text,"window":window,"enter":true});
                 return Box::pin(self.type_text(&name)).await;
@@ -6605,16 +6641,13 @@ impl Simple {
     }
     /// The words that go have others in their place. Or one more line comes after all of it.
     async fn change_text(&mut self, args: &V) -> Result<String> {
-        let new = match &args["new"] {
-            V::String(s) => s.replace("\r\n", "\n"),
-            V::Null => {
-                ensure!(
-                    ["text", "to", "with"].iter().any(|k| !args[*k].is_null()),
-                    "Nothing was changed: give new, the words that are to be there. To delete the words, give new as \"\"."
-                );
-                arg(args, &["text", "to", "with"])
-            }
-            other => other.to_string(),
+        let said = ["new", "text", "to", "with"].map(|k| &args[k]);
+        let new = match said.into_iter().find(|v| !v.is_null()) {
+            Some(V::String(s)) => s.replace("\r\n", "\n"),
+            Some(V::Number(n)) => n.to_string(),
+            _ => bail!(
+                "Nothing was changed: give new, the words that are to be there. To delete the words, give new as \"\"."
+            ),
         };
         let window = self.target(&window_of(args)).await?;
         self.read(&window, "", 1).await?;
@@ -6638,7 +6671,7 @@ impl Simple {
         // The one in use, or the only one. A box that is empty is one too.
         let one = match here.as_slice() {
             [one] => Some(*one),
-            all => all.iter().copied().find(|c| c.state.contains(" focused")),
+            all => all.iter().copied().find(|c| c.is("focused")),
         };
         let c = one
             .context("Nothing was changed: click the text box it goes into first.")?
@@ -6713,7 +6746,7 @@ impl Simple {
     }
     /// The box with the cursor, and its whole text.
     fn text_in_use(&self, window: &str) -> Option<(String, String)> {
-        let on = |c: &&Control| c.window == window && c.state.contains(" focused");
+        let on = |c: &&Control| c.window == window && c.is("focused");
         let c = self
             .controls
             .iter()
@@ -6747,7 +6780,7 @@ impl Simple {
         self.act(c, press).await?;
         if new.is_empty() && line {
             self.read(&c.window, "", 1).await?;
-            let on = |o: &&Control| o.window == c.window && o.state.contains(" focused");
+            let on = |o: &&Control| o.window == c.window && o.is("focused");
             let on = self.controls.iter().find(on);
             if let Some(on) = on.filter(|o| o.role == c.role && o.called() == c.called()) {
                 let into = on.inner.as_ref().unwrap_or(&on.reference);
@@ -6817,7 +6850,7 @@ impl Simple {
             let own = |c: &&Control| c.window == window && is_field(&c.role) && !c.label.is_empty();
             let all: Vec<_> = self.controls.iter().filter(own).collect();
             // The box for the name has the cursor when the panel opens.
-            let on = all.iter().find(|c| c.state.contains(" focused"));
+            let on = all.iter().find(|c| c.is("focused"));
             rest["control"] = json!(
                 on.or(all.first())
                     .context("Nothing was typed: name the text box.")?

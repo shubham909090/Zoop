@@ -54,6 +54,81 @@ pub fn files(tree: &V) -> HashMap<String, File> {
     out
 }
 
+/// In columns, Finder shows all folders on the way to this one too, and each file as a text box in
+/// a group. Only the last column is the folder, and its files are icons as in the other views.
+#[cfg(any(target_os = "macos", test))]
+pub fn columns(n: &mut V) {
+    fn list(n: &V) -> bool {
+        n["role"] == "list" || n["children"].as_array().is_some_and(|a| a.iter().any(list))
+    }
+    // The words on it. Its picture is there too, without any.
+    fn said(n: &V) -> Option<String> {
+        let mut kids = n["children"].as_array().into_iter().flatten();
+        kids.find_map(|k| {
+            let own = ["value", "name"].map(|w| string(&k[w]));
+            let own = own.into_iter().find(|s| !s.is_empty());
+            own.map(str::to_owned).or_else(|| said(k))
+        })
+    }
+    fn files(n: &mut V) {
+        let of_list = n["role"] == "list";
+        for one in n["children"].as_array_mut().into_iter().flatten() {
+            if !of_list || one["role"] != "group" {
+                files(one);
+                continue;
+            }
+            // The box for a new name is a window of its own meanwhile.
+            match said(one) {
+                Some(name) => one["name"] = json!(name),
+                None => one["description"] = json!("(being renamed)"),
+            }
+            one["role"] = json!("image");
+            one["children"] = json!([]);
+            if let Some(states) = one["states"].as_array_mut() {
+                states.retain(|s| s != "focused");
+            }
+        }
+    }
+    let browser = n["role"] == "browser";
+    let Some(kids) = n["children"].as_array_mut() else {
+        return;
+    };
+    if !browser {
+        kids.iter_mut().for_each(columns);
+    } else if let Some(last) = kids.iter().rposition(list) {
+        // After it only what the selected file looks like.
+        let mut last = kids.swap_remove(last);
+        files(&mut last);
+        *kids = vec![last];
+    }
+}
+#[test]
+fn columns_are_the_files_of_the_last_one() {
+    let file = |name: &str| json!({"role":"group","ref_id":name,"states":["focused"],"children":[{"role":"image"},{"role":"textfield","value":name}]});
+    let column =
+        |files: Vec<V>| json!({"role":"scrollarea","children":[{"role":"list","children":files}]});
+    let mut tree = json!({"role":"window","children":[{"role":"browser","children":[
+        column(vec![file("Users"), file("tmp")]),
+        column(vec![file("a.txt"), json!({"role":"group","ref_id":"new"})]),
+        {"role":"scrollarea","children":[{"role":"statictext","name":"4 bytes"}]},
+    ]}]});
+    columns(&mut tree);
+    let has = &tree["children"][0]["children"];
+    assert_eq!(has.as_array().map(Vec::len), Some(1));
+    let all = &has[0]["children"][0]["children"];
+    assert_eq!(
+        (&all[0]["role"], &all[0]["name"], &all[0]["states"]),
+        (&json!("image"), &json!("a.txt"), &json!([]))
+    );
+    assert_eq!(all[1]["description"], "(being renamed)");
+    assert!(files(&tree).contains_key("a.txt"));
+    // An empty folder is not the one before it.
+    let mut tree =
+        json!({"role":"browser","children":[column(vec![file("Empty")]), column(vec![])]});
+    columns(&mut tree);
+    assert!(files(&tree).is_empty());
+}
+
 /// What is chosen in a list together with others of it, by ref. A drag takes all of them along.
 pub fn chosen_together(tree: &V) -> std::collections::HashSet<String> {
     fn look<'a>(n: &'a V, list: usize, lists: &mut usize, out: &mut Vec<(usize, &'a str)>) {

@@ -30,7 +30,7 @@ export type Navigation =
   | { op: 'scroll'; ref: string; direction: string; amount: number }
   | { op: 'scroll'; ref: string; to: string }
   // part: words in that text box, which are selected first. What is typed takes their place.
-  | { op: 'press'; windowId: string; key: string; into?: string; part?: string }
+  | { op: 'press'; windowId: string; key: string; into?: string; part?: string; picked?: string }
   | { op: 'press'; windowId: string; text: string; into?: string; part?: string }
   // A table cell by cell, or several lines, where nothing takes them in one go.
   // over: what is in the box goes first.
@@ -163,7 +163,11 @@ export function navigation(r: Record<string, unknown>): Navigation {
       if(key.endsWith('+q') && key.split('+').includes('cmd'))throw Error('For a requested Mac app quit use window quit <windowId> "<exact app name>". Never force quit.');
       if (!/^(?:(?:ctrl|cmd|alt|shift|option)\+){0,3}(?:[a-z0-9\[\],./;'=`\\-]|f(?:[1-9]|1[0-2])|return|escape|tab|space|backspace|delete|up|down|left|right|home|end|pageup|pagedown)$/.test(key))
         throw new Error('Give a single shortcut such as ctrl+f, cmd+f or escape.');
-      return { op: 'press', windowId: field('windowId'), key, ...inBox };
+      // Only while this file is the one that is selected.
+      const picked = r.picked === undefined ? {} : { picked: r.picked };
+      if (r.picked !== undefined && (typeof r.picked !== 'string' || !r.picked || r.picked.length > 2000 || /\p{Cc}/u.test(r.picked)))
+        throw new Error('Give the full path of the file that is selected.');
+      return { op: 'press', windowId: field('windowId'), key, ...inBox, ...picked as { picked?: string } };
     }
     default: throw new Error('Unknown navigation action.');
   }

@@ -1384,39 +1384,45 @@ unsigned int zoop_question(unsigned int pid) {
         return 0;
     }
 }
-static NSString *zoop_file_of(AXUIElementRef e, int depth, int *left) {
+static NSURL *zoop_file_of(AXUIElementRef e, int depth, int *left) {
     if (depth > 5 || --*left < 0) return nil;
     id at = zoop_attr(e,kAXURLAttribute);
     if ([at isKindOfClass:NSString.class]) at = [NSURL URLWithString:at];
-    if ([at isKindOfClass:NSURL.class] && [at isFileURL]) return [at path];
+    if ([at isKindOfClass:NSURL.class] && [at isFileURL]) return at;
     for (id kid in zoop_children(e)) {
-        NSString *found = zoop_file_of((__bridge AXUIElementRef)kid,depth+1,left);
+        NSURL *found = zoop_file_of((__bridge AXUIElementRef)kid,depth+1,left);
         if (found) return found;
     }
     return nil;
 }
-static BOOL zoop_picked_in(AXUIElementRef e, int depth, int *left, NSMutableArray *found) {
-    if (depth > 9 || --*left < 0) return NO;
+// The lists of files in a window, without the one at its side. Columns are several.
+static void zoop_lists_in(AXUIElementRef e, int depth, int *left, NSMutableArray *found) {
+    if (depth > 9 || --*left < 0) return;
     NSString *role = zoop_words(e,kAXRoleAttribute);
-    if ([zoop_words(e,kAXDescriptionAttribute) isEqual:@"sidebar"]) return NO;
-    BOOL rows = [role isEqual:@"AXOutline"] || [role isEqual:@"AXTable"];
-    if (rows || [role isEqual:@"AXList"]) {
-        id on = zoop_attr(e,rows ? kAXSelectedRowsAttribute : kAXSelectedChildrenAttribute);
-        if ([on isKindOfClass:NSArray.class] && [on count]) {
-            for (id one in on) {
-                int some = 60;
-                NSString *path = zoop_file_of((__bridge AXUIElementRef)one,0,&some);
-                if (path) [found addObject:path];
-            }
-            if (found.count) return YES;
-        }
-        if (rows) return NO;
+    if ([zoop_words(e,kAXDescriptionAttribute) isEqual:@"sidebar"]) return;
+    if ([@[@"AXOutline",@"AXTable",@"AXList"] containsObject:role ?: @""]) {
+        [found addObject:(__bridge id)e];
+        return;
     }
-    for (id kid in zoop_children(e)) if (zoop_picked_in((__bridge AXUIElementRef)kid,depth+1,left,found)) return YES;
-    return NO;
+    for (id kid in zoop_children(e)) zoop_lists_in((__bridge AXUIElementRef)kid,depth+1,left,found);
 }
-// The full paths of what is selected in a window of Finder, one in a line, as Finder itself tells
-// them. Nothing is read from the disk.
+static NSArray<NSURL *> *zoop_files_of(AXUIElementRef list, BOOL selected, NSUInteger most) {
+    BOOL rows = ![zoop_words(list,kAXRoleAttribute) isEqual:@"AXList"];
+    id all = zoop_attr(list, selected ? (rows ? kAXSelectedRowsAttribute : kAXSelectedChildrenAttribute)
+        : (rows ? kAXRowsAttribute : kAXChildrenAttribute));
+    NSMutableArray *found = [NSMutableArray array];
+    if ([all isKindOfClass:NSArray.class])
+        for (id one in all) {
+            int some = 60;
+            NSURL *at = zoop_file_of((__bridge AXUIElementRef)one,0,&some);
+            if (at.path) [found addObject:at];
+            if (found.count >= most) break;
+        }
+    return found;
+}
+// The folder that a window of Finder shows, and in the lines after it the full paths of what is
+// selected there, as Finder itself tells them. Nothing is read from the disk. The first line is
+// empty when nothing in the folder tells where it is.
 int zoop_picked(unsigned int pid, unsigned int wid, char *buffer, size_t capacity) {
     @autoreleasepool {
         buffer[0] = 0;
@@ -1426,9 +1432,22 @@ int zoop_picked(unsigned int pid, unsigned int wid, char *buffer, size_t capacit
         id w = zoop_window(app, wid);
         CFRelease(app);
         int left = 400;
-        NSMutableArray *found = [NSMutableArray array];
-        if (!w || !zoop_picked_in((__bridge AXUIElementRef)w,0,&left,found)) return 0;
-        return [[found componentsJoinedByString:@"\n"] getCString:buffer maxLength:capacity encoding:NSUTF8StringEncoding];
+        NSMutableArray *lists = [NSMutableArray array], *lines = [NSMutableArray array];
+        if (!w) return 0;
+        zoop_lists_in((__bridge AXUIElementRef)w,0,&left,lists);
+        NSArray<NSURL *> *on = @[];
+        for (id list in lists.reverseObjectEnumerator) {
+            on = zoop_files_of((__bridge AXUIElementRef)list,YES,200);
+            if (on.count) break;
+        }
+        id last = lists.lastObject;
+        NSString *one = last ? zoop_files_of((__bridge AXUIElementRef)last,NO,1).firstObject.path : nil;
+        // In columns an empty folder is the one that is selected before it.
+        if (!one && lists.count > 1 && on.count == 1)
+            one = on[0].hasDirectoryPath ? [on[0].path stringByAppendingPathComponent:@"-"] : on[0].path;
+        [lines addObject:one ? one.stringByDeletingLastPathComponent : @""];
+        for (NSURL *at in on) [lines addObject:at.path];
+        return [[lines componentsJoinedByString:@"\n"] getCString:buffer maxLength:capacity encoding:NSUTF8StringEncoding];
     }
 }
 // Main-thread only. No WebView, input handling or activation.

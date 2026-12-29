@@ -324,7 +324,8 @@ export class AgentWorkspace {
         }
         // On this computer: two agents in one app at the same moment, and a window comes up.
         const acts=['click','rightClick','drag','control','press','point','setValue'];
-        if(agent&&acts.includes(parsed.op))Object.assign(parsed,{for:agent});
+        // Who only reads is still at work, and keeps what it opened.
+        if(agent)Object.assign(parsed,acts.includes(parsed.op)?{for:agent}:parsed.op==='snapshot'?{by:agent}:{});
         if(parsed.op==='tidy'&&parsed.action==='close'){
           parsed.skip=this.team.others(agent);
           parsed.shared=this.team.shared(agent);

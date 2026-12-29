@@ -48,18 +48,32 @@ fn full(said: &str) -> Option<String> {
         Some(format!("{}{SEP}{rest}", place(first)?))
     })?;
     let path = if MAC { path } else { path.replace('/', "\\") };
-    Some(path.trim_end_matches(SEP).to_owned())
+    let mut parts: Vec<&str> = vec![];
+    for part in path.trim_end_matches(SEP).split(SEP) {
+        match part {
+            "." => {}
+            ".." if parts.len() > 1 => drop(parts.pop()),
+            _ => parts.push(part),
+        }
+    }
+    Some(parts.join(&SEP.to_string()))
 }
-/// Capitals make no other folder, and /tmp is a link to one in /private.
-fn same_path(a: &str, b: &str) -> bool {
-    let bare = |p: &str| {
-        let p = plain(p.trim_end_matches(SEP));
+/// A name as Finder has it. Nobody sees which kind of space is in it, and capitals make no other.
+fn bare(p: &str) -> String {
+    let p = icu_normalizer::ComposingNormalizerBorrowed::new_nfc().normalize(p);
+    let p = seen(p.trim_end_matches(SEP)).to_lowercase();
+    p.replace(char::is_whitespace, " ")
+}
+/// The same file or folder. On a Mac, /tmp is a link to one in /private.
+pub(super) fn same_path(a: &str, b: &str) -> bool {
+    let real = |p: &str| {
+        let p = bare(p);
         match p.strip_prefix("/private") {
             Some(rest) if MAC => rest.to_owned(),
             _ => p,
         }
     };
-    bare(a) == bare(b)
+    real(a) == real(b)
 }
 fn split(path: &str) -> Option<(&str, &str)> {
     path.rsplit_once(SEP).filter(|(_, name)| !name.is_empty())
@@ -85,10 +99,10 @@ fn plan(action: &str, path: &str, to: &str, folder: impl Fn(&str) -> Option<bool
     let from = full(path).with_context(|| {
         format!("Nothing was done: path has to be the full path, e.g. {example}.")
     })?;
-    let to = to
-        .trim()
-        .trim_matches(['"', '\''])
-        .trim_end_matches(['/', '\\']);
+    let to = to.trim().trim_matches(['"', '\'']);
+    let (whole, to) = (to, to.trim_end_matches(['/', '\\']));
+    // "Archive/" is a folder, there or not.
+    let named_folder = whole != to;
     let (dir, name) = split(&from).context("Nothing was done: that is a whole disk.")?;
     let made = |what: What, folder: &str, name: &str| -> Result<Plan> {
         let odd = |c: char| c.is_control() || c == '/' || !MAC && "<>:\"\\|?*".contains(c);
@@ -130,7 +144,7 @@ fn plan(action: &str, path: &str, to: &str, folder: impl Fn(&str) -> Option<bool
     };
     let whole = full(to).or_else(|| {
         let inner = to.contains(['/', SEP]);
-        let into = what == What::Move && !same_kind(to);
+        let into = named_folder || what == What::Move && !same_kind(to);
         let into = into || what == What::Copy && folder(&format!("{dir}{SEP}{to}")) == Some(true);
         (inner || into).then(|| format!("{dir}{SEP}{}", to.trim_start_matches(['.', '/', SEP])))
     });
@@ -143,6 +157,7 @@ fn plan(action: &str, path: &str, to: &str, folder: impl Fn(&str) -> Option<bool
             // meant that is not there yet.
             let into = match folder(whole) {
                 Some(true) => true,
+                _ if named_folder => true,
                 Some(false) if folder(&from) == Some(true) => false,
                 _ => !same_kind(last),
             };
@@ -268,6 +283,11 @@ impl Simple {
         }
         let now = self.do_chore(&plan).await?;
         self.typed = true;
+        // In columns another folder can be shown after it.
+        #[cfg(target_os = "macos")]
+        if !self.place.1.is_empty() && !same_path(&self.place.1, &plan.folder) {
+            return Ok(plan.done());
+        }
         Ok(format!(
             "{} In that folder now: {}.",
             plan.done(),
@@ -299,8 +319,10 @@ impl Simple {
     async fn in_list(&mut self, id: &str, name: &str) -> Result<Option<Control>> {
         let one = |s: &Self| {
             let all = s.listed(id);
+            let exact = all.iter().find(|c| same_path(&c.label, name));
             let mut named = [name, stem(name)].into_iter().map(plain);
-            named.find_map(|n| all.iter().find(|c| plain(&c.label) == n).cloned())
+            let like = || named.find_map(|n| all.iter().find(|c| plain(&c.label) == n));
+            exact.or_else(like).cloned()
         };
         let found = one(self);
         if found.is_some() || self.typing.whole {
@@ -341,20 +363,22 @@ impl Simple {
     /// Selects this one, and Finder says that it is this very file and nothing else: the next keys
     /// go to what is selected.
     #[cfg(target_os = "macos")]
-    async fn pick(&mut self, id: &str, one: &Control, path: &str) -> Result<()> {
+    async fn pick(&mut self, id: &str, one: &Control, path: &str) -> Result<String> {
         // Finder takes one more click on a selected name for a wish to change it.
-        let same = |s: &Self| matches!(s.picked.as_slice(), [only] if same_path(only, path));
-        if same(self) {
-            return Ok(());
+        let only = |s: &Self, link: bool| match s.picked.as_slice() {
+            [one] if same_path(one, path) || link && s.linked(one, path) => Some(one.clone()),
+            _ => None,
+        };
+        if let Some(real) = only(self, false) {
+            return Ok(real);
         }
         self.act(one, json!({"op":"click","ref":one.reference}))
             .await?;
         let start = tokio::time::Instant::now();
         loop {
             self.read(id, "", 1).await?;
-            let link = matches!(self.picked.as_slice(), [only] if self.linked(only, path));
-            if same(self) || link {
-                return Ok(());
+            if let Some(real) = only(self, true) {
+                return Ok(real);
             }
             ensure!(
                 start.elapsed() < Duration::from_millis(2500),
@@ -373,55 +397,98 @@ impl Simple {
     fn linked(&self, real: &str, path: &str) -> bool {
         let ends = |p: &str| {
             let (dir, name) = split(p)?;
-            Some((plain(split(dir)?.1), plain(name)))
+            Some((bare(split(dir)?.1), bare(name)))
         };
         let dir = split(real).map_or("", |(dir, _)| dir);
         ends(real).is_some_and(|e| Some(e) == ends(path))
             && self.folder.as_ref().is_some_and(|f| f.new)
             && !self.before.as_deref().is_some_and(|b| same_path(b, dir))
     }
-    /// Something in the list that was not there before. While Finder makes a copy, it looks for a
-    /// moment as if its name was asked for.
+    /// The copy that Finder made of this one, by its path. It is selected then, and nothing that
+    /// comes into the folder at the same moment is.
     #[cfg(target_os = "macos")]
-    async fn new_one(
-        &mut self,
-        id: &str,
-        was: &str,
-        before: &[String],
-        long: u64,
-    ) -> Result<Control> {
+    async fn copied(&mut self, id: &str, from: &str, before: &[String]) -> Result<String> {
         let start = tokio::time::Instant::now();
-        // In a folder for downloads other files can come at the same moment. Finder's own have the
-        // name of the first one in front.
+        let (dir, was) = split(from).context("Path")?;
         let bare = plain(stem(was));
         loop {
             self.read(id, "", 1).await?;
-            let asks = start.elapsed() > Duration::from_secs(3);
-            let new = |c: &Control| match c.label == RENAMED {
-                true => asks,
-                false => !before.contains(&c.label) && plain(&c.label).starts_with(&bare),
-            };
-            let mut all: Vec<_> = self.listed(id).into_iter().filter(new).collect();
-            all.sort_by_key(|c| !c.state.contains(" selected"));
-            if !all.is_empty() {
-                return Ok(all.remove(0));
+            // While it makes the copy, it looks for a moment as if a name was asked for.
+            if !self.renaming(id)
+                && let [one] = self.picked.as_slice()
+                && let Some((up, name)) = split(one)
+                && same_path(up, dir)
+                && plain(name).starts_with(&bare)
+                && ![name, stem(name)]
+                    .iter()
+                    .any(|n| before.iter().any(|b| b == n))
+                && self
+                    .listed(id)
+                    .iter()
+                    .any(|c| same_path(&c.label, name) || same_path(&c.label, stem(name)))
+            {
+                return Ok(one.clone());
             }
             ensure!(
-                start.elapsed() < Duration::from_secs(long),
+                start.elapsed() < Duration::from_secs(30),
                 "Finder has not finished this yet. Look at the folder again in a moment."
             );
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
     }
+    /// The zip file is there. Finder gives it the name of the file, and maybe a number.
+    #[cfg(target_os = "macos")]
+    async fn zipped(&mut self, id: &str, was: &str, before: &[String]) -> Result<()> {
+        let start = tokio::time::Instant::now();
+        let bare = plain(stem(was));
+        loop {
+            self.read(id, "", 1).await?;
+            let new =
+                |c: &Control| !before.contains(&c.label) && plain(&c.label).starts_with(&bare);
+            if self.listed(id).iter().any(new) {
+                return Ok(());
+            }
+            ensure!(
+                start.elapsed() < Duration::from_secs(60),
+                "Finder has not finished this yet. Look at the folder again in a moment."
+            );
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    }
+    /// The window of Finder's shows this folder now, or this file selected in its folder. `was`: what
+    /// it showed before.
+    #[cfg(target_os = "macos")]
+    pub(super) fn arrived(&self, path: &str, was: &str) -> bool {
+        let place = self.place.1.as_str();
+        let last = split(path).map_or(path, |(_, name)| name);
+        // The ending can be left away.
+        let file = |p: &String| {
+            same_path(p, path)
+                || split(p)
+                    .zip(split(path))
+                    .is_some_and(|((a, x), (b, y))| same_path(a, b) && bare(stem(x)) == bare(y))
+        };
+        same_path(place, path)
+            || matches!(self.picked.as_slice(), [one] if file(one))
+            // Nothing in an empty folder tells where it is. And a link has another path.
+            || bare(&self.title) == bare(last) && (place.is_empty() || !same_path(place, was))
+    }
+    /// Where Finder went when there is no such place.
+    pub(super) fn instead(&self) -> String {
+        #[cfg(target_os = "macos")]
+        if !self.place.1.is_empty() {
+            return format!(" Finder shows {} now.", self.place.1);
+        }
+        String::new()
+    }
     /// Finder shows this folder now. `again`: the window of the last chore will do, as `pick` proves
     /// what is in it.
     #[cfg(target_os = "macos")]
     async fn folder(&mut self, path: &str, again: bool) -> Result<String> {
-        let last = split(path).map_or(path, |(_, name)| name).to_owned();
         let had = self.folder.take();
         if let Some(f) = had.as_ref().filter(|f| again && same_path(&f.path, path))
             && self.read(&f.window, "", 1).await.is_ok()
-            && plain(&self.title) == plain(&last)
+            && self.arrived(path, &self.place.1)
         {
             let id = f.window.clone();
             self.on(&id);
@@ -432,29 +499,16 @@ impl Simple {
             return Ok(id);
         }
         self.before = had.map(|f| f.path);
-        self.in_finder(path).await?.with_context(|| {
-            format!(
-                "There is no folder {path} on this computer, so nothing was done. Check the path."
-            )
-        })?;
+        if self.in_finder(path).await?.is_none() {
+            bail!(
+                "There is no folder {path} on this computer, so nothing was done.{} Check the path.",
+                self.instead()
+            );
+        }
         let id = self.target("").await?;
-        let named = |p: &Option<String>| {
-            let name = p.as_deref().and_then(split).map(|(_, name)| plain(name));
-            name == Some(plain(&last))
-        };
-        // Its title is that of the folder before: nothing tells when the new one is there.
-        if named(&self.before) {
-            tokio::time::sleep(Duration::from_millis(800)).await;
-            self.read(&id, "", 1).await?;
-        }
-        let start = tokio::time::Instant::now();
-        while plain(&self.title) != plain(&last) && start.elapsed() < Duration::from_millis(1500) {
-            tokio::time::sleep(Duration::from_millis(200)).await;
-            self.read(&id, "", 1).await?;
-        }
         // A file is not opened but selected in its folder.
         ensure!(
-            !self.picked.iter().any(|p| same_path(p, path)),
+            same_path(&self.place.1, path) || !self.picked.iter().any(|p| same_path(p, path)),
             "Nothing was done: {path} is not a folder."
         );
         self.folder = Some(Folder {
@@ -489,7 +543,7 @@ impl Simple {
             self.in_list(&id, &plan.name).await?;
             ensure!(!named(self, &id, &plan.name), taken(&plan.name));
             self.engine(key("cmd+shift+n")).await?;
-            self.name_it(&id, None, &plan.name, false).await?;
+            self.name_it(&id, "", &plan.name, false).await?;
             self.until(&id, &goal, true).await?;
             return Ok(labels(self.listed(&id)));
         }
@@ -519,44 +573,47 @@ impl Simple {
         let kind = |name: &str| ending(name).map(plain);
         let other = kind(&plan.name) != kind(was);
         let before = labels(self.listed(&id));
-        self.pick(&id, &one, &plan.from).await?;
+        let real = self.pick(&id, &one, &plan.from).await?;
+        // The person can go to another file in this window before the key is sent.
+        let on = |id: &str, k: &str, file: &str| json!({"op":"press","windowId":id,"key":k,"picked":file});
         match plan.what {
             What::Zip => {
                 let menu = json!({"control":one.label,"window":id,"button":"right"});
                 Box::pin(self.run("click", &menu)).await?;
-                let mut items = self.controls.iter();
-                let item = items.find(|c| c.label.starts_with("Compress"));
-                let item = item.context("Finder shows no Compress in the menu of this file.")?;
-                let item = json!({"control":item.label});
-                Box::pin(self.run("click", &item)).await?;
-                self.new_one(&id, was, &before, 60).await?;
+                // The preview of the file can come up next to it, and then the menu is read again.
+                let mut round = 0;
+                loop {
+                    let mut items = self.controls.iter();
+                    let item = items.find(|c| c.label.starts_with("Compress"));
+                    let item =
+                        item.context("Finder shows no Compress in the menu of this file.")?;
+                    let item = json!({"control":item.label,"window":id});
+                    match Box::pin(self.run("click", &item)).await {
+                        Err(e) if round < 3 && e.to_string().starts_with(CHANGED) => round += 1,
+                        Err(e) => return Err(e),
+                        Ok(_) => break,
+                    }
+                }
+                self.zipped(&id, was, &before).await?;
             }
             What::Rename => {
-                self.engine(key("return")).await?;
-                self.name_it(&id, Some(&plan.from), &plan.name, other)
-                    .await?;
+                self.engine(on(&id, "return", &real)).await?;
+                self.name_it(&id, &plan.from, &plan.name, other).await?;
                 self.until(&id, &goal, true).await?;
             }
             What::Delete => {
-                self.engine(key("cmd+delete")).await?;
+                self.engine(on(&id, "cmd+delete", &real)).await?;
                 self.until(&id, &plan.from, false).await?;
             }
             What::Copy if here => {
-                self.engine(key("cmd+d")).await?;
-                let copy = self.new_one(&id, was, &before, 30).await?;
-                let mut copied = None;
-                if copy.label != RENAMED {
-                    let path = format!("{dir}{SEP}{}", copy.label);
-                    self.pick(&id, &copy, &path).await?;
-                    self.engine(key("return")).await?;
-                    copied = Some(path);
-                }
-                self.name_it(&id, copied.as_deref(), &plan.name, other)
-                    .await?;
+                self.engine(on(&id, "cmd+d", &real)).await?;
+                let copy = self.copied(&id, &real, &before).await?;
+                self.engine(on(&id, "return", &copy)).await?;
+                self.name_it(&id, &copy, &plan.name, other).await?;
                 self.until(&id, &goal, true).await?;
             }
             _ => {
-                self.engine(key("cmd+c")).await?;
+                self.engine(on(&id, "cmd+c", &real)).await?;
                 let to = self.folder(&plan.folder, false).await?;
                 for name in [was, &plan.name] {
                     self.in_list(&to, name).await?;
@@ -572,10 +629,9 @@ impl Simple {
                 self.until(&to, &there, true).await?;
                 if plan.name != was {
                     let one = self.in_list(&to, was).await?.context("The file is gone.")?;
-                    self.pick(&to, &one, &there).await?;
-                    self.engine(json!({"op":"press","windowId":to,"key":"return"}))
-                        .await?;
-                    self.name_it(&to, Some(&there), &plan.name, other).await?;
+                    let real = self.pick(&to, &one, &there).await?;
+                    self.engine(on(&to, "return", &real)).await?;
+                    self.name_it(&to, &there, &plan.name, other).await?;
                     self.until(&to, &goal, true).await?;
                 }
                 return Ok(labels(self.listed(&to)));
@@ -583,16 +639,10 @@ impl Simple {
         }
         Ok(labels(self.listed(&id)))
     }
-    /// Writes a name into the box that Finder opens, for the file `now` where that is known. `other`:
+    /// Writes a name into the box that Finder opens, for the file `now`, or for a new folder. `other`:
     /// it gets another ending, which Finder does not select in the box, and asks about.
     #[cfg(target_os = "macos")]
-    async fn name_it(
-        &mut self,
-        id: &str,
-        now: Option<&str>,
-        name: &str,
-        other: bool,
-    ) -> Result<()> {
+    async fn name_it(&mut self, id: &str, now: &str, name: &str, other: bool) -> Result<()> {
         let press = |k: &str, v: &str| json!({"op":"press","windowId":id,k:v});
         let mut round = 0;
         // Nothing is typed before the box is there. Finder can miss the first return.
@@ -604,12 +654,14 @@ impl Simple {
                 Err(_) => round += 1,
             }
             if round % 4 == 0
-                && let Some((now, (_, file))) = now.and_then(|n| Some((n, split(n)?)))
+                && let Some((_, file)) = split(now)
             {
                 self.read(id, "", 1).await?;
                 if let Some(c) = self.in_list(id, file).await? {
-                    self.pick(id, &c, now).await?;
-                    self.engine(press("key", "return")).await?;
+                    let real = self.pick(id, &c, now).await?;
+                    let mut again = press("key", "return");
+                    again["picked"] = json!(real);
+                    self.engine(again).await?;
                 }
             }
         }
@@ -684,7 +736,7 @@ mod here {
         // guests for guests.txt. Neither for guests.txt.bak, nor for a folder.
         let mut like = list(dir);
         like.retain(|n| {
-            ending(name).is_none()
+            !name.contains('.')
                 && ending(n).is_some()
                 && stem(n).to_lowercase() == name.to_lowercase()
                 && Path::new(dir).join(n).is_file()
@@ -988,4 +1040,31 @@ fn a_chore_is_understood_as_small_models_say_it() {
     ] {
         assert!(!needed(&p(path), &home), "{path}");
     }
+}
+
+#[test]
+fn a_path_means_this_file_and_no_other() {
+    let p = |s: &str| match MAC {
+        true => s.to_owned(),
+        false => format!("C:{}", s.replace('/', "\\")),
+    };
+    assert!(same_path(&p("/a/P/List.txt"), &p("/a/p/list.txt")));
+    // A Mac writes the time of a screenshot with a space of its own.
+    assert!(same_path(
+        &p("/a/P/2.01 PM.png"),
+        &p("/a/P/2.01\u{202f}PM.png")
+    ));
+    assert!(!same_path(
+        &p("/a/P/Report final.txt"),
+        &p("/a/P/Report  final.txt")
+    ));
+    assert_eq!(full(&p("/a/./P/../Q/list.txt")), Some(p("/a/Q/list.txt")));
+    // Said to be a folder, it is one, also with a dot in its name and not made yet.
+    let to = |to: &str| plan("move", &p("/a/P/order.txt"), to, |_| None).unwrap();
+    assert_eq!(
+        to(&p("/a/P/Archive.v2/")).goal(),
+        p("/a/P/Archive.v2/order.txt")
+    );
+    assert_eq!(to("Archive.v2/").goal(), p("/a/P/Archive.v2/order.txt"));
+    assert_eq!(to(&p("/a/P/order.md")).goal(), p("/a/P/order.md"));
 }
