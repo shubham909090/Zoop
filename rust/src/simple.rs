@@ -42,9 +42,9 @@ const GO: &str = if MAC {
 };
 /// What one click on a file is good for.
 const ITEM: &str = if MAC {
-    " If that only selected it: to open it, click it with button double. To rename it, press_key return, then type_text the new name (without a control) with enter true."
+    " If that only selected it: to open it, click it with button double. To rename it, press_key return, then type_text the new name (without a control) with enter true. To move it: drag from its name to the name of a folder."
 } else {
-    " If that only selected it: to open it, click it with button double. To rename it, press_key f2, then type_text the new name (without a control) with enter true."
+    " If that only selected it: to open it, click it with button double. To rename it, press_key f2, then type_text the new name (without a control) with enter true. To move it: drag from its name to the name of a folder."
 };
 /// Where a file is saved. On a Mac only the name goes in there, and Zoop goes to the folder first.
 fn to_save(folder: &str) -> String {
@@ -116,20 +116,41 @@ fn unsaved(app: &str, title: &str) -> bool {
     writes(app) && matches!(name, "untitled" | "document" | "book" | "presentation")
         || app.eq_ignore_ascii_case("notepad.exe") && title.starts_with('*') && !title.contains('.')
 }
+/// The lines of a text that would be gone with this one in its place, and how many would come.
+fn going<'a>(was: &'a str, text: &str) -> (Vec<&'a str>, usize) {
+    let lines = |t: &'a str| -> Vec<&'a str> {
+        let lines = t.lines().map(str::trim).filter(|l| !l.is_empty());
+        lines.collect()
+    };
+    let mut new: Vec<String> = text.lines().map(|l| l.trim().to_owned()).collect();
+    new.retain(|l| !l.is_empty());
+    // Each new line keeps one old line: the very same first, then one that it goes on from.
+    let mut gone = lines(was);
+    gone.retain(|l| match new.iter().position(|n| n == l) {
+        Some(at) => {
+            new.remove(at);
+            false
+        }
+        None => true,
+    });
+    gone.retain(|l| match new.iter().position(|n| n.contains(l)) {
+        Some(at) => {
+            new.remove(at);
+            false
+        }
+        None => true,
+    });
+    (gone, new.len())
+}
 /// There is much in a box, and a text in its place keeps less than half of it.
 fn losing(was: &str, text: &str) -> bool {
-    let lines = was.lines().map(str::trim).filter(|l| !l.is_empty());
-    let lines: Vec<&str> = lines.collect();
-    let kept = lines.iter().filter(|l| text.contains(**l)).count();
+    let (gone, come) = going(was, text);
     let size = was.trim().chars().count();
-    match lines.len() {
+    match was.lines().filter(|l| !l.trim().is_empty()).count() {
         0 => false,
-        1 => size > 200 && kept == 0 && text.trim().chars().count() * 2 < size,
+        1 => size > 200 && gone.len() == 1 && text.trim().chars().count() * 2 < size,
         // Or more lines would go than come, also when the most stay.
-        n => {
-            let own = text.lines().map(str::trim).filter(|l| !l.is_empty());
-            kept * 2 < n || n - kept > own.filter(|l| !was.contains(*l)).count()
-        }
+        n => gone.len() * 2 > n || gone.len() > come,
     }
 }
 /// "Day: Friday" is meant for the line "Day: Tuesday", when there is one such line.
@@ -239,7 +260,7 @@ fn all_done(left: &str) -> bool {
         .split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())
         .collect();
-    const DONE: [&str; 16] = [
+    const DONE: [&str; 11] = [
         "nothing",
         "none",
         "null",
@@ -251,15 +272,15 @@ fn all_done(left: &str) -> bool {
         "empty",
         "done",
         "completed",
-        "tell",
-        "answer",
-        "report",
-        "reply",
-        "inform",
     ];
+    const SAY: [&str; 5] = ["tell", "answer", "report", "reply", "inform"];
     const SO: [&str; 6] = ["done", "finished", "complete", "completed", "left", "more"];
     match words.first() {
         None => true,
+        // "Nothing has been saved yet."
+        _ if words.contains(&"yet") || words.contains(&"still") => false,
+        // "Reply to Ana's email" is something to do.
+        Some(first) if SAY.contains(first) => words.len() < 3 || words.contains(&"user"),
         Some(&("no" | "all" | "everything")) => {
             words.len() < 3 || words.iter().any(|w| SO.contains(w))
         }
@@ -882,7 +903,8 @@ fn once(lines: &mut Vec<Line>) {
                 && let Some(on) = kept[at].control.as_mut()
                 && same(&on.label, &name)
                 // Two links "Read more" next to each other can lead to two places.
-                && (again || on.label != name || name.split_whitespace().count() > 3)
+                // and "Annual report…" is not surely the one of 2026.
+                && (again || [&on.label, &name].iter().all(|n| n.split_whitespace().count() > 3))
             {
                 fuller(on, &name);
                 continue;
@@ -2004,11 +2026,16 @@ impl Simple {
             "zoek",
             "pesquisar",
             "sök",
-            "look up",
+            "lookup",
         ];
         let c = self.controls.iter_mut().find(|c| {
             let name = format!("{} {}", c.name, plain(&c.before));
-            c.window == id && !c.bar && is_field(&c.role) && SEARCH.iter().any(|s| name.contains(s))
+            // Not the box "Research title", nor one with something in it.
+            let asks = || {
+                let mut words = name.split(|c: char| !c.is_alphanumeric());
+                words.any(|w| SEARCH.iter().any(|s| w.starts_with(s)))
+            };
+            c.window == id && !c.bar && is_field(&c.role) && c.state.contains("(empty)") && asks()
         })?;
         c.shown = true;
         Some(c.called())
@@ -3677,7 +3704,9 @@ impl Simple {
                 all = here()
                     .filter(|c| {
                         let kind = kind_of(&c.role);
-                        short_for(raw, &c.label) || short_for(raw, &format!("{kind} {}", c.label))
+                        // Words with dots after them can be from the text of another box.
+                        !is_field(&c.role) && short_for(raw, &c.label)
+                            || short_for(raw, &format!("{kind} {}", c.label))
                     })
                     .collect();
             }
@@ -3731,10 +3760,13 @@ impl Simple {
         // Anything else done to a window can move its cursor.
         if matches!(
             name,
-            "click" | "click_at" | "select_option" | "open_app" | "open_website"
+            "click" | "click_at" | "select_option" | "open_app" | "open_website" | "drag"
         ) {
             self.boxed = None;
+            // The cursor is no longer at the end of the text it went to.
+            (self.refused, self.ended) = (None, None);
         }
+        self.typed |= matches!(name, "select_option" | "drag");
         let text = match name {
             "list_windows" => {
                 let wins = self.windows().await?;
@@ -3748,7 +3780,11 @@ impl Simple {
             "clean_up" => {
                 let keep = match flag(args, "leave_open") {
                     true => "*".to_owned(),
-                    false => arg(args, &["keep", "except"]),
+                    false => arg(args, &["keep", "except", "user_wants_open"]),
+                };
+                let keep = match keep.to_lowercase().as_str() {
+                    "no" | "none" | "nothing" | "false" => String::new(),
+                    _ => keep,
                 };
                 let left = arg(args, &["left_to_do"]);
                 // Small models tidy up in the middle of a task, say what they will do next, and
@@ -3997,6 +4033,7 @@ impl Simple {
                 }
                 self.boxed = None;
                 let pressed = self.engine(press).await?;
+                self.typed |= matches!(key.as_str(), "cmd+v" | "ctrl+v" | "cmd+s" | "ctrl+s");
                 // Finder names a file with return, where one may expect it to open.
                 let panel = self.typing.panel && self.typing.window == id;
                 let naming = MAC && key == "return" && app == "finder" && !typing && !panel;
@@ -4211,7 +4248,7 @@ impl Simple {
                     " If a part of the task is not done yet, call the tool for it now, before you answer. If all is done, tell the user the result."
                 }
                 false => {
-                    " So far you only looked: nothing was typed or saved. If the task asks for that, do not answer yet, your next message has to be a tool call, like open_app. If looking was all, tell the user the result."
+                    " So far nothing was typed or saved. If the task asks for that, do not answer yet, your next message has to be a tool call, like open_app. If not, tell the user the result."
                 }
             };
             return Ok(out + next);
@@ -4475,13 +4512,16 @@ impl Simple {
                     && w["accessible"] != false
                     && string(&w["title"]).contains(stem)
             };
+            // The title of another document with such a name can change too: it had the name before.
+            let same_name = |w: &V| {
+                let was = titles.get(string(&w["windowId"]));
+                was.is_none_or(|t| t == &w["title"] || string(t).contains(stem))
+            };
             let new = |w: &&V| !known.contains_key(string(&w["windowId"]));
             // It can be open already: then its app only shows that window. A browser shows it in
             // one that was there, as one more page.
             let open = |w: &&V| {
-                of_it(w)
-                    && (validation::shows_file(string(&w["title"]), file)
-                        || titles.get(string(&w["windowId"])) != Some(&w["title"]))
+                of_it(w) && (validation::shows_file(string(&w["title"]), file) || !same_name(w))
             };
             let there = wins.iter().filter(of_it).find(new);
             let late = start.elapsed() > Duration::from_millis(1500);
@@ -5239,11 +5279,7 @@ impl Simple {
                     true => ("cmd+down", "cmd+n", "cmd+a"),
                     false => ("ctrl+end", "ctrl+n", "ctrl+a"),
                 };
-                let gone = had.lines().map(str::trim);
-                let gone: Vec<_> = gone
-                    .filter(|l| !l.is_empty() && !text.contains(*l))
-                    .collect();
-                let gone = match gone.as_slice() {
+                let gone = match going(&had, &text).0.as_slice() {
                     some if some.len() < 4 && had.trim().contains('\n') => {
                         let some: Vec<_> = some
                             .iter()
@@ -5255,11 +5291,11 @@ impl Simple {
                 };
                 let line = short(like(&had, &text), 60);
                 let fresh = match writes(&self.app) {
-                    true => format!("\nFor a new document: press_key {more}."),
+                    true => format!("\nIf it is for a new document: press_key {more} first."),
                     false => String::new(),
                 };
                 bail!(
-                    "Not typed: it would delete {gone}, and that was there before you. The text is still as it was.\nTo add to its end: press_key {end}, then type_text without control.\nTo change some words of it: type_text control=\"{line}\" text=\"the new words\".{fresh}\nOnly if the user wants all of it deleted: click {}, press_key {all}, press_key delete.",
+                    "Not typed: it would delete {gone}, and that was there before you. The text is still as it was.{fresh}\nIf it is one more line here: press_key {end}, then type_text without control.\nIf it changes some words here: type_text control=\"{line}\" text=\"the new words\".\nOnly if the user wants all of it deleted: click {}, press_key {all}, press_key delete.",
                     c.called()
                 );
             }
@@ -5284,6 +5320,7 @@ impl Simple {
                 Ok(_) => {}
                 Err(e) if c.role == NUMBER || c.role == TYPED => return Err(e),
                 Err(e) if e.to_string().starts_with(CHANGED) => return Err(e),
+                Err(e) if e.to_string().contains("MESSAGE_FIRST") => return Err(e),
                 // A dropdown takes one of its options instead.
                 Err(e) if Kind::Choice.fits(&c.role) => {
                     let option =
@@ -7216,7 +7253,7 @@ mod tests {
             failed && text.contains("it would delete \"Ana\" and \"Ben\" and \"Carla\""),
             "{text}"
         );
-        assert!(text.contains("For a new document"), "{text}");
+        assert!(text.contains("for a new document"), "{text}");
         assert!(log.lock().unwrap().iter().all(|r| r["op"] != "setValue"));
         // A small model says the same again, and that is no answer.
         assert!(s.call("type_text", &call("Total 3")).await.2);
@@ -7241,6 +7278,10 @@ mod tests {
         assert!(losing("a1\nb2\nc3", "d4") && !losing("a1\nb2\nc3", "a1\nb2\nc3\nd4"));
         assert!(!losing("one line", "x") && !losing("", "x"));
         assert!(losing("a1\nb2\nc3\nd4", "a1\nb2\nc3") && !losing("a1\nb2\nc3", "a1\nx\nc3"));
+        // Of two that are the same, or that are in one another, both count.
+        assert!(losing("Ana\nBen\nBen\nCarla", "Ana\nBen\nCarla"));
+        assert!(losing("Ana\nAnastasia\nBen", "Anastasia\nBen"));
+        assert!(!losing("Eggs\nBread", "Eggs, 12\nBread") && losing("Eggs\nBread", "Eggs, 12"));
         let long = "So it goes. ".repeat(40);
         assert!(losing(&long, "Summary") && !losing(&long, &long.replace("So", "Thus")));
         assert!(unsaved("TextEdit", "Untitled 2") && unsaved("WINWORD.EXE", "Document1 - Word"));
@@ -8230,6 +8271,7 @@ mod tests {
             "No, all is done",
             "Tell the user the year",
             "n/a",
+            "nothing left to do",
         ] {
             assert!(all_done(done), "{done}");
         }
@@ -8237,6 +8279,8 @@ mod tests {
             "Save the file",
             "Write 7 into Notes",
             "No document is saved yet",
+            "Nothing has been saved yet",
+            "Reply to Ana's email",
         ] {
             assert!(!all_done(left), "{left}");
         }

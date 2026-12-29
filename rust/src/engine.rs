@@ -300,6 +300,8 @@ pub struct Engine {
     pub last: Mutex<Instant>,
     returning: AtomicBool,
     arrivals: Mutex<Arrivals>,
+    /// The small windows of browsers: since when they are there, and the page of a message.
+    messages: Mutex<HashMap<usize, (Instant, Option<usize>)>>,
     terminal: AsyncMutex<()>,
     windows: Mutex<VecDeque<(String, Arc<AsyncMutex<Window>>)>>,
     cancel: watch::Sender<bool>,
@@ -436,8 +438,8 @@ struct Window {
     /// How deep the files are in the panel in front, when they are too many to read, and what was
     /// chosen in it then: another folder can have only a few.
     crowd: Option<(u64, Option<String>)>,
-    /// Messages over it that a step was held back for.
-    told: HashSet<String>,
+    /// Messages over it that a step was held back for, and when.
+    told: HashMap<String, Instant>,
     owner: Option<(u64, String)>,
 }
 /// A window of a browser that can be a message of its page, or a question over it.
@@ -468,6 +470,7 @@ impl Engine {
             last: Mutex::new(Instant::now()),
             returning: AtomicBool::new(false),
             arrivals: Mutex::default(),
+            messages: Mutex::default(),
             terminal: AsyncMutex::new(()),
             windows: Mutex::default(),
             cancel: watch::channel(false).0,
@@ -1241,15 +1244,25 @@ impl Engine {
                 "accessible": readable
             }));
         }
+        let mut known = std::mem::take(&mut *self.messages.lock().unwrap());
+        known.retain(|wid, _| messages.iter().any(|(.., w)| *w == Some(*wid)));
         for (at, pid, wid) in messages {
             let Some(wid) = wid else { continue };
-            let page =
-                tokio::task::spawn_blocking(move || crate::tidy::native::window_over(pid, wid))
-                    .await?;
+            // One that was no message at first does not become one.
+            let (since, page) = known.get(&wid).copied().unwrap_or((Instant::now(), None));
+            let page = match page {
+                None if since.elapsed() < Duration::from_secs(3) => {
+                    let look = move || crate::tidy::native::window_over(pid, wid);
+                    tokio::task::spawn_blocking(look).await?
+                }
+                known => known,
+            };
+            known.insert(wid, (since, page));
             if let Some(page) = page {
                 wins[at]["over"] = json!(format!("w-{page}"));
             }
         }
+        self.messages.lock().unwrap().extend(known);
         let ids = wins.iter().map(|w| string(&w["windowId"]));
         self.arrivals.lock().unwrap().look(ids);
         Ok(wins)
@@ -1616,12 +1629,9 @@ impl Engine {
                     tokio::task::spawn_blocking(move || system::ax_ask(pid)).await?;
                 }
             }
-            // Asked for a window of its own, it is no tab in one that was there, which can be
-            // closing at this moment. Unless none comes.
-            let could = match own && started.elapsed() < Duration::from_millis(2000) {
-                true => &[],
-                false => pids.as_slice(),
-            };
+            // Asked for a window of its own, it is no tab in one that was there: that one can be
+            // closing at this moment, or the person opened the tab.
+            let could = if own { &[] } else { pids.as_slice() };
             if let Some(w) = self.page_opened(r, &before, &wins, could, since).await? {
                 if theirs {
                     // They go on where they were, also while the page still loads.
@@ -2107,7 +2117,12 @@ impl Engine {
         // A page waits behind its message: what is clicked there does nothing, or something later.
         if !matches!(op, "snapshot" | "window")
             && let Some(m) = wins.iter().find(|m| m["over"] == id.as_str())
-            && w.told.insert(string(&m["windowId"]).to_owned())
+            // The same step in another way does not go through, but one that knows of it does.
+            && w.told
+                .entry(string(&m["windowId"]).to_owned())
+                .or_insert_with(Instant::now)
+                .elapsed()
+                < Duration::from_secs(1)
         {
             bail!(
                 "Nothing was done: \"{}\" came up over this window before that. Read it (window {}) and answer it first. (MESSAGE_FIRST)",
