@@ -21,6 +21,35 @@ for (const cmd of $('.cmd')) {
   }
 }
 
+// A wheel moves the page in steps. Here it glides to where the wheel wants it.
+// Fingers, keys, links and the scroll bar are left to the browser, and so is less motion.
+{
+  const still = matchMedia('(prefers-reduced-motion: reduce)')
+  const QUICK = 15 // how soon it is there: about two thirds of the way in 2 / QUICK seconds
+  let at = 0, to = 0, speed = 0, was = 0, asked = 0
+  const stop = () => { cancelAnimationFrame(asked); asked = 0 }
+  const glide = (now) => {
+    asked = 0
+    // Something else moved the page: that goes first.
+    if (Math.abs(scrollY - at) > 2) return
+    const dt = Math.min(.05, Math.max(0, now - was) / 1000), off = at - to, e = Math.exp(-QUICK * dt), n = (speed + QUICK * off) * dt
+    was = now; at = to + (off + n) * e; speed = (speed - QUICK * n) * e
+    if (Math.abs(to - at) < .3 && Math.abs(speed) < 12) at = to
+    scrollTo({ top: at, behavior: 'instant' })
+    if (at !== to) asked = requestAnimationFrame(glide)
+  }
+  addEventListener('wheel', (e) => {
+    if (still.matches || e.defaultPrevented || !e.cancelable || e.ctrlKey || e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return
+    if (!asked) { at = to = scrollY; speed = 0; was = performance.now() }
+    const next = Math.min(html.scrollHeight - innerHeight, Math.max(0, to + e.deltaY * [1, 40, innerHeight][e.deltaMode]))
+    if (next === to && !asked) return // at the end of the page
+    e.preventDefault()
+    to = next
+    asked ||= requestAnimationFrame(glide)
+  }, { passive: false })
+  for (const e of ['pointerdown', 'keydown']) addEventListener(e, stop, { passive: true })
+}
+
 if (html.classList.contains('gl')) start().catch((e) => { console.warn('Zoop: no 3D here.', e); flat() })
 function flat() {
   html.classList.remove('gl')
