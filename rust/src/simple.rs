@@ -5657,7 +5657,8 @@ impl Simple {
         let Some((stem, _)) = file.rsplit_once('.') else {
             return Ok(shown);
         };
-        if !self.controls.iter().any(|c| is_file(c, file)) {
+        let own = |c: &&Control| c.window == self.looked.0;
+        if !self.controls.iter().filter(own).any(|c| is_file(c, file)) {
             return Ok(shown);
         }
         if !validation::document(path) {
@@ -5829,7 +5830,8 @@ impl Simple {
         Ok(())
     }
     fn asks_path(&self, path: &str) -> bool {
-        let still = |c: &Control| is_field(&c.role) && c.state.contains(path);
+        let still =
+            |c: &Control| c.window == self.looked.0 && is_field(&c.role) && c.state.contains(path);
         self.controls.iter().any(still)
     }
     /// The box for that path is still there: there is no such place.

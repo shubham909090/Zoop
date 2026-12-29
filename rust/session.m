@@ -1407,35 +1407,6 @@ int zoop_page(unsigned int pid, unsigned int wid, char *buffer, size_t capacity)
     }
 }
 // The question that holds this whole app now, in a window of its own. 0: there is none.
-int zoop_new_ending(unsigned int pid, const char *ending) {
-    @autoreleasepool {
-        if (!AXIsProcessTrusted()) return 0;
-        AXUIElementRef app = AXUIElementCreateApplication((pid_t)pid);
-        AXUIElementSetMessagingTimeout(app, 1);
-        id all = zoop_attr(app,kAXWindowsAttribute);
-        CFRelease(app);
-        if (![all isKindOfClass:NSArray.class]) return 0;
-        NSString *want = [@"." stringByAppendingString:[NSString stringWithUTF8String:ending] ?: @""];
-        NSCharacterSet *between = [NSCharacterSet characterSetWithCharactersInString:@" \u00a0\"'\u201c\u201d\u201e\u201f\u00ab\u00bb\u2018\u2019"];
-        for (id w in all) {
-            if (![zoop_attr((__bridge AXUIElementRef)w,kAXModalAttribute) isEqual:@YES]) continue;
-            int left = 100;
-            NSMutableArray *buttons = [NSMutableArray array], *yes = [NSMutableArray array];
-            zoop_buttons((__bridge AXUIElementRef)w,0,&left,buttons);
-            for (id b in buttons) {
-                NSString *title = zoop_words((__bridge AXUIElementRef)b,kAXTitleAttribute);
-                // "Use .txt" next to "Keep .md", or "Add" and "Remove" where only one of both has an ending.
-                BOOL named = NO;
-                for (NSString *word in [title componentsSeparatedByCharactersInSet:between])
-                    named |= want.length > 1 && [word caseInsensitiveCompare:want] == NSOrderedSame;
-                if (named || [title isEqual:@"Add"] || (want.length == 1 && [title isEqual:@"Remove"])) [yes addObject:b];
-            }
-            if (yes.count != 1) return -1;
-            return AXUIElementPerformAction((__bridge AXUIElementRef)yes[0],kAXPressAction)==kAXErrorSuccess ? 1 : -1;
-        }
-        return 0;
-    }
-}
 unsigned int zoop_question(unsigned int pid) {
     @autoreleasepool {
         if (!AXIsProcessTrusted()) return 0;

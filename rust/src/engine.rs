@@ -3587,12 +3587,21 @@ impl Engine {
                 #[cfg(not(test))]
                 let check = system::keyboard_target;
                 let proven = system::front_window();
-                if !tokio::time::timeout(
-                    Duration::from_secs(2),
-                    tokio::task::spawn_blocking(move || check(pid, wid)),
-                )
-                .await??
-                {
+                let ready = async || -> Result<bool> {
+                    let ask = tokio::task::spawn_blocking(move || check(pid, wid));
+                    Ok(tokio::time::timeout(Duration::from_secs(2), ask).await??)
+                };
+                let mut on = ready().await?;
+                // It came to the front, and the window that was there goes a moment later.
+                for wait in [100, 250, 500] {
+                    if on || !system::keyboard_refusal().contains("is on top") {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(wait)).await;
+                    self.check()?;
+                    on = ready().await?;
+                }
+                if !on {
                     let why = system::keyboard_refusal();
                     // An open popover leaves nothing focused: Escape can only close it, and
                     // the backend sends a key to the app only while it owns the foreground.
@@ -4148,28 +4157,6 @@ impl Engine {
                     tokio::task::spawn_blocking(system::cursor_line).await?
                 {
                     out["line"] = json!({"n":n,"of":of,"text":text});
-                }
-            }
-        }
-        // Return after a new name with another ending: Finder asks whether that is meant. While Finder
-        // is in front, that question is in no list of windows, so its button is pressed directly.
-        #[cfg(target_os = "macos")]
-        if op == "press"
-            && let Some(ending) = r["ending"].as_str().filter(|_| owner.1 == "Finder")
-        {
-            let start = Instant::now();
-            let mut asked = false;
-            while start.elapsed() < Duration::from_millis(if asked { 4000 } else { 1500 }) {
-                tokio::time::sleep(Duration::from_millis(100)).await;
-                self.check()?;
-                let (pid, ending) = (u32::try_from(owner.0)?, ending.to_owned());
-                let answer = move || crate::tidy::native::new_ending(pid, &ending);
-                match tokio::task::spawn_blocking(answer).await? {
-                    1 => {
-                        out["answered"] = json!(true);
-                        break;
-                    }
-                    n => asked |= n < 0,
                 }
             }
         }

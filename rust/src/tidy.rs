@@ -2316,7 +2316,6 @@ pub mod native {
         fn zoop_text_at(pid: u32, x: f64, y: f64, buffer: *mut c_char, capacity: usize) -> i32;
         fn zoop_page(pid: u32, wid: u32, buf: *mut c_char, n: usize) -> i32;
         fn zoop_question(pid: u32) -> u32;
-        fn zoop_new_ending(pid: u32, ending: *const c_char) -> i32;
         fn zoop_picked(pid: u32, wid: u32, buf: *mut c_char, n: usize) -> i32;
         fn zoop_default_browser(buf: *mut c_char, n: usize) -> i32;
         fn zoop_main_window(pid: u32) -> u32;
@@ -2509,12 +2508,6 @@ pub mod native {
         let mut all = all.split('\n').map(str::to_owned);
         let place = all.next().unwrap_or_default();
         (place, all.collect())
-    }
-    /// Finder's question whether a file shall get this other ending: 1 when the answer was yes now, 0
-    /// without a question, -1 for a question that has no such button.
-    pub fn new_ending(pid: u32, ending: &str) -> i32 {
-        let ending = std::ffi::CString::new(ending).unwrap_or_default();
-        unsafe { zoop_new_ending(pid, ending.as_ptr()) }
     }
     /// The window with the question that holds this whole app now.
     pub fn question(pid: u32) -> Option<usize> {

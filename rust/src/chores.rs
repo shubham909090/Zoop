@@ -660,7 +660,7 @@ impl Simple {
                 // The preview of the file can come up next to it, and then the menu is read again.
                 let mut round = 0;
                 loop {
-                    let mut items = self.controls.iter();
+                    let mut items = self.controls.iter().filter(|c| c.window == id);
                     let item = items.find(|c| c.label.starts_with("Compress"));
                     let item =
                         item.context("Finder shows no Compress in the menu of this file.")?;
@@ -748,12 +748,8 @@ impl Simple {
         }
         self.engine(press("key", "cmd+a")).await?;
         self.engine(press("text", name)).await?;
-        let mut last = press("key", "return");
-        last["ending"] = json!(ending(name).unwrap_or_default());
-        if self.engine(last).await?["answered"] == true {
-            return Ok(());
-        }
-        // One that came later, or that has other words.
+        self.engine(press("key", "return")).await?;
+        // The question about the ending can take a moment to come, and there is none for a folder.
         let start = tokio::time::Instant::now();
         while start.elapsed() < Duration::from_secs(4) {
             tokio::time::sleep(Duration::from_millis(250)).await;
@@ -770,8 +766,11 @@ impl Simple {
             if self.read(&question, "", 1).await.is_err() {
                 continue;
             }
+            // The one before this had such a button too.
             let yes = |c: &&Control| {
-                c.role == "button" && (c.label.starts_with("Use .") || c.label == "Add")
+                c.window == question
+                    && c.role == "button"
+                    && (c.label.starts_with("Use .") || c.label == "Add")
             };
             let Some(yes) = self.controls.iter().find(yes).cloned() else {
                 bail!("Finder asks something first. read_window \"{question}\" and answer it.");
