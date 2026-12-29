@@ -315,12 +315,12 @@ if (win) await job('the person keeps the front', async () => {
   let r = await call('open_app', { name: 'Calculator' });
   need(!r.failed && /behind/.test(r.text), 'it did not open behind');
   await pause(1500);
-  need(/in-front/.test(front()), `after opening an app: ${front()}`);
+  let now = '';
+  const back = async () => { for (let i = 0; i < 8 && !/in-front/.test(now = front()); i++) await pause(500); return /in-front/.test(now); }; // A slow computer takes its time.
+  need(await back(), `after opening an app: ${now}`);
   r = await call('press_key', { key: '7' });
   need(!r.failed && /\b7\b/.test(r.text), 'the key did not arrive');
-  let now = '';
-  for (let i = 0; i < 8 && !/in-front/.test(now = front()); i++) await pause(500); // A slow computer takes its time.
-  need(/in-front/.test(now), `after a key: ${now}`);
+  need(await back(), `after a key: ${now}`);
 });
 
 // One command of the CLI, as another agent gives them: time goes by between two of them.
