@@ -859,6 +859,32 @@ pub fn document(pid: u32, wid: u32) -> Option<(String, bool)> {
     let title = unsafe { std::ffi::CStr::from_ptr(buf.as_ptr()) }.to_string_lossy();
     Some((title.into_owned(), filed == 1))
 }
+/// The titles of all windows of an app, by window number. macOS keeps them out of its own list
+/// until Zoop has Screen Recording, which only pictures need.
+#[cfg(target_os = "macos")]
+pub fn titles(pid: u32, app: &str) -> std::collections::HashMap<u32, String> {
+    unsafe extern "C" {
+        fn zoop_window_titles(pid: u32, buf: *mut std::ffi::c_char, n: usize) -> i32;
+    }
+    let mut buf = vec![0 as std::ffi::c_char; 65536];
+    if unsafe { zoop_window_titles(pid, buf.as_mut_ptr(), buf.len()) } != 1 {
+        return Default::default();
+    }
+    let all = unsafe { std::ffi::CStr::from_ptr(buf.as_ptr()) }.to_string_lossy();
+    all.lines()
+        .filter_map(|l| {
+            let (id, title) = l.split_once(' ')?;
+            Some((id.parse().ok()?, page_title(title, app).to_owned()))
+        })
+        .collect()
+}
+/// "Page - Google Chrome – Work" → "Page", as in the list of windows.
+#[cfg(any(target_os = "macos", test))]
+fn page_title<'a>(full: &'a str, app: &str) -> &'a str {
+    full.rfind(&format!(" - {app}"))
+        .filter(|at| *at > 0)
+        .map_or(full, |at| &full[..at])
+}
 /// "Page - Google Chrome – Work" → "Work". Only the part after the app name counts.
 #[cfg(any(target_os = "macos", test))]
 fn profile_of(full: &str, app: &str) -> Option<String> {
@@ -902,6 +928,17 @@ pub async fn project(app: &App) -> Result<Option<PathBuf>> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_title_of_a_page_goes_without_its_browser() {
+        for (full, title) in [
+            ("Orders - Google Chrome", "Orders"),
+            ("A - B - Google Chrome \u{2013} Work", "A - B"),
+            ("Google Chrome", "Google Chrome"),
+            ("plan.txt", "plan.txt"),
+        ] {
+            assert_eq!(super::page_title(full, "Google Chrome"), title);
+        }
+    }
     #[test]
     fn a_new_name_does_not_get_its_ending_twice() {
         let f = super::before_ending;

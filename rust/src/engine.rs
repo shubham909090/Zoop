@@ -119,6 +119,32 @@ async fn choose(id: &str, option: &str, cancel: watch::Receiver<bool>) -> Result
         ),
     }
 }
+/// Without Screen Recording the list of macOS has the name of the app where the title belongs. So
+/// all windows of an app looked alike, and none was found by its title.
+#[cfg(target_os = "macos")]
+async fn titled(mut list: Vec<V>) -> Result<Vec<V>> {
+    let app = |w: &V| string(w.get("app_name").unwrap_or(&w["app"])).to_owned();
+    let bare = |w: &V| string(&w["title"]).is_empty() || string(&w["title"]) == app(w);
+    let mut apps: Vec<_> = list
+        .iter()
+        .filter(|w| bare(w))
+        .filter_map(|w| Some((u32::try_from(w["pid"].as_u64()?).ok()?, app(w))))
+        .collect();
+    apps.sort();
+    apps.dedup();
+    let known: HashMap<u32, String> = tokio::task::spawn_blocking(move || {
+        let of = |(pid, app): &(u32, String)| system::titles(*pid, app);
+        apps.iter().flat_map(of).collect()
+    })
+    .await?;
+    for w in list.iter_mut().filter(|w| bare(w)) {
+        let id = window_number(string(&w["id"])).and_then(|n| u32::try_from(n).ok());
+        if let Some(title) = id.and_then(|id| known.get(&id)) {
+            w["title"] = json!(title);
+        }
+    }
+    Ok(list)
+}
 fn window_number(id: &str) -> Option<usize> {
     id.strip_prefix("w-")?.parse().ok()
 }
@@ -303,6 +329,9 @@ pub struct Engine {
     /// When an agent opened a file last. Windows can ask then which app should show it.
     #[cfg(windows)]
     pub file: Mutex<Option<Instant>>,
+    /// The window each file was opened in, by its path.
+    #[cfg(windows)]
+    shows: Mutex<HashMap<String, String>>,
     /// The shortcut that put the cursor in a box of a browser or the Explorer, and what was typed there.
     pub way: Mutex<HashMap<String, Way>>,
     /// What the step that is on now does in the page of a browser window.
@@ -572,6 +601,8 @@ impl Engine {
             way: Mutex::default(),
             #[cfg(windows)]
             file: Mutex::default(),
+            #[cfg(windows)]
+            shows: Mutex::default(),
             did: Mutex::new(None),
             returning: AtomicBool::new(false),
             arrivals: Mutex::default(),
@@ -605,6 +636,28 @@ impl Engine {
         }
         Ok(())
     }
+    /// The window that has this file open with changes that are not saved yet.
+    #[cfg(windows)]
+    fn not_saved(&self, path: &str, wins: &[V]) -> Option<V> {
+        let shows = self.shows.lock().unwrap();
+        let id = shows.get(&path.to_lowercase())?;
+        let w = wins.iter().find(|w| w["windowId"] == id.as_str())?;
+        let title = string(&w["title"]);
+        let same = title.starts_with('*') && w["minimized"] != true;
+        (same && crate::validation::shows_file(title, last_of(path))).then(|| w.clone())
+    }
+    /// One window shows one file at a time: the last one that was opened there.
+    #[cfg(windows)]
+    fn shown_in(&self, path: &str, wins: &[V]) {
+        let of_it = |w: &&V| crate::validation::shows_file(string(&w["title"]), last_of(path));
+        let Some(w) = wins.iter().find(of_it) else {
+            return;
+        };
+        let id = string(&w["windowId"]).to_owned();
+        let mut shows = self.shows.lock().unwrap();
+        shows.retain(|_, w| *w != id);
+        shows.insert(path.to_lowercase(), id);
+    }
     /// The words that can be seen in a window. The system's own reader finds them in its picture, in
     /// a process that ends with it. Nothing is kept.
     async fn words(&self, id: &str, pid: u64) -> Result<V> {
@@ -617,6 +670,10 @@ impl Engine {
             Ok(())
         };
         public()?;
+        ensure!(
+            !no_pictures(),
+            "Zoop has no Screen Recording, so this window has no picture. (PERM_DENIED)"
+        );
         let reader = || -> Result<Command> {
             let mut cmd = if cfg!(windows) {
                 Command::new(std::env::current_exe()?)
@@ -672,7 +729,13 @@ impl Engine {
     /// The words that show in a window. `told`: also the texts it says are there, where its
     /// picture could not be read.
     async fn shown(&self, id: &str, owner: &(u64, String), told: bool) -> Result<V> {
-        let mut seen = self.words(id, owner.0).await?;
+        let picture = self.words(id, owner.0).await;
+        // The window still says which texts it has, and where.
+        let blind = told && picture.is_err() && no_pictures();
+        let mut seen = match picture {
+            Err(_) if blind => json!({"items":[]}),
+            seen => seen?,
+        };
         let page = page_area(&owner.1, owner.0, id).await;
         if told {
             let home = private_home()?;
@@ -686,6 +749,13 @@ impl Engine {
             ];
             // Too long a page to read whole: then only the picture says what is there.
             if let Ok(all) = self.desktop(home.path(), &ask, "").await {
+                if blind {
+                    for k in ["x", "y", "width", "height"] {
+                        let at = all["tree"]["bounds"][k].as_f64();
+                        seen[k] = json!(at.context("Missing window bounds")?.round() as i64);
+                    }
+                    seen["blind"] = json!(true);
+                }
                 let window = ["x", "y", "width", "height"].map(|k| seen[k].as_f64().unwrap_or(0.));
                 crate::words::add_texts(&mut seen, &all["tree"], page.unwrap_or(window));
             }
@@ -892,20 +962,37 @@ impl Engine {
         } else {
             "PairkitePoint"
         };
-        let mut cmd = Command::new(self.binary.with_file_name(helper));
-        cmd.args([&id[2..], &pid.to_string()]);
-        cmd.args([from.0.to_string(), from.1.to_string()]);
-        match (to, gesture) {
-            (Some((x, y)), _) => {
-                cmd.args(["take", &x.to_string(), &y.to_string()]);
-            }
-            (None, "") => {}
-            (None, gesture) => {
-                cmd.arg(gesture);
-            }
-        }
         let held = to.map(|_| from);
-        Ok(self.with_pointer(cmd, "", held, true).await?["exitCode"] == 0)
+        for again in [true, false] {
+            let mut cmd = Command::new(self.binary.with_file_name(helper));
+            cmd.args([&id[2..], &pid.to_string()]);
+            cmd.args([from.0.to_string(), from.1.to_string()]);
+            match (to, gesture) {
+                (Some((x, y)), _) => {
+                    cmd.args(["take", &x.to_string(), &y.to_string()]);
+                }
+                (None, "") => {}
+                (None, gesture) => {
+                    cmd.arg(gesture);
+                }
+            }
+            let code = self.with_pointer(cmd, "", held, true).await?["exitCode"].take();
+            // On Windows these two say that no button was pressed.
+            if code == 0 || !again || cfg!(not(windows)) || code != 5 && code != 6 {
+                return Ok(code == 0);
+            }
+            // Another window can come to the front for a moment. If it was the person, it stays.
+            let wins = self.live_windows().await?;
+            let win = unique(&wins, id)?;
+            if focused(&wins, win) || self.pause().await? {
+                return Ok(false);
+            }
+            let (home, owner) = (private_home()?, (pid, string(&win["app"]).to_owned()));
+            let selector = format!("--window-id={id}");
+            Box::pin(self.to_front(home.path(), &selector, id, &owner, &wins)).await?;
+            tokio::time::sleep(Duration::from_millis(120)).await;
+        }
+        Ok(false)
     }
     /// The helper uses the pointer, which is the person's: it goes back to where they left it.
     /// Stopped on the way of a drag, it can still hold what it took. That goes back to its place.
@@ -1382,6 +1469,15 @@ impl Engine {
             .as_array()
             .or_else(|| data["windows"].as_array())
             .context("Missing window list")?;
+        #[cfg(target_os = "macos")]
+        let named;
+        #[cfg(target_os = "macos")]
+        let list = if crate::capture::screen_access() {
+            list
+        } else {
+            named = titled(list.clone()).await?;
+            &named
+        };
         let (mut wins, mut messages) = (vec![], vec![]);
         for w in list {
             let Some(pid) = w["pid"].as_u64() else {
@@ -2103,6 +2199,14 @@ impl Engine {
             self.check()?;
             let behind = r["show"] != true && crate::tidy::at_work();
             if path && crate::validation::document(name) {
+                // An editor like the older Notepad shows a file a second time, as it was saved,
+                // next to what is not saved yet.
+                if let Some(w) = self.not_saved(name, &before) {
+                    return Ok(
+                        json!({"ok":true,"app":w["app"],"windows":[w],"behind":behind,
+                        "next":"It is open there already, with changes that are not saved yet."}),
+                    );
+                }
                 self.pages_before(string(&r["for"]), "", &before).await?;
             }
             let app = tokio::task::spawn_blocking(move || {
@@ -2155,6 +2259,9 @@ impl Engine {
                             || before.iter().all(|b| b["windowId"] != w["windowId"]))
                 });
                 if !wins.is_empty() || started.elapsed() > Duration::from_secs(8) {
+                    if document {
+                        self.shown_in(name, &wins);
+                    }
                     self.launched(r, &app, &before, &wins, started);
                     if behind && let Some(w) = wins.first() {
                         self.lend(&before, w);
@@ -4358,6 +4465,17 @@ async fn page_area(app: &str, pid: u64, id: &str) -> Option<[f64; 4]> {
     let wid = id[2..].parse::<usize>().ok()?;
     let find = move || crate::tidy::native::page_frame(pid as u32, wid);
     tokio::task::spawn_blocking(find).await.ok()?
+}
+#[cfg(windows)]
+fn last_of(path: &str) -> &str {
+    path.rsplit(['\\', '/']).next().unwrap_or(path)
+}
+/// macOS gives no pictures of windows until Zoop has Screen Recording.
+fn no_pictures() -> bool {
+    #[cfg(target_os = "macos")]
+    return !crate::capture::screen_access();
+    #[cfg(not(target_os = "macos"))]
+    false
 }
 fn only_page(seen: &mut V, [x, y, w, h]: [f64; 4]) {
     let n = |v: &V| v.as_f64().unwrap_or(0.);

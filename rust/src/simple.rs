@@ -758,6 +758,8 @@ struct Pictures {
     asked: bool,
     /// Not allowed on this computer, or not ready. Tried again then.
     off: Option<std::time::Instant>,
+    /// This Mac gives Zoop the texts of a window, and no picture of it.
+    blind: bool,
 }
 pub struct Simple {
     pictures: Pictures,
@@ -2878,11 +2880,11 @@ impl Simple {
         if self.typing.panel && self.controls.iter().any(|c| c.window == window) {
             return Ok(None);
         }
-        let Some(seen) = self.picture_now(window).await else {
-            return Ok(None);
-        };
+        let seen = self.picture_now(window).await;
         let name = name.trim().trim_matches(['"', '“', '”']);
-        if let Some(c) = in_picture(&seen, window, name)? {
+        if let Some(seen) = seen
+            && let Some(c) = in_picture(&seen, window, name)?
+        {
             return Ok(Some(c));
         }
         // A letter alone or a day of a calendar is not read there. The window can still have it.
@@ -2890,6 +2892,7 @@ impl Simple {
         let Ok(seen) = self.engine(ask).await else {
             return Ok(None);
         };
+        self.pictures.blind = seen["blind"] == true;
         if let Some(c) = in_picture(&seen, window, name)? {
             return Ok(Some(Control { told: true, ..c }));
         }
@@ -4397,8 +4400,14 @@ impl Simple {
         } else {
             format!("Did you mean {}?", near.join(" or "))
         };
+        let blind = match self.pictures.blind {
+            true => {
+                " Is it only drawn there? Zoop can see that once the user turns on Screen Recording for it in System Settings, Privacy & Security."
+            }
+            false => "",
+        };
         bail!(
-            "There is nothing named {} here now, so nothing was done. {near}\n{now}",
+            "There is nothing named {} here now, so nothing was done.{blind} {near}\n{now}",
             short(&name, 80)
         )
     }

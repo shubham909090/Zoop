@@ -147,6 +147,32 @@ int zoop_window_title(unsigned int pid, unsigned int wid, char *buffer, size_t c
     }
 }
 
+// The titles of all windows of an app, a line "number title" for each.
+int zoop_window_titles(unsigned int pid, char *buffer, size_t capacity) {
+    @autoreleasepool {
+        if (!AXIsProcessTrusted() || !pid || !capacity) return 0;
+        AXUIElementRef app = AXUIElementCreateApplication((pid_t)pid);
+        AXUIElementSetMessagingTimeout(app, 0.3);
+        NSArray *wins = zoop_attr(app,kAXWindowsAttribute);
+        CFRelease(app);
+        if (![wins isKindOfClass:NSArray.class]) return 0;
+        NSMutableString *all = [NSMutableString string];
+        for (id w in wins) {
+            CGWindowID own = 0;
+            if (CFGetTypeID((__bridge CFTypeRef)w)!=AXUIElementGetTypeID() ||
+                _AXUIElementGetWindow((__bridge AXUIElementRef)w,&own)!=kAXErrorSuccess) continue;
+            NSString *title = zoop_attr((__bridge AXUIElementRef)w,kAXTitleAttribute);
+            if (![title isKindOfClass:NSString.class] || !title.length) continue;
+            title = [[title componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet] componentsJoinedByString:@" "];
+            [all appendFormat:@"%u %@\n", own, title];
+        }
+        const char *text = all.UTF8String;
+        if (!text || strlen(text) >= capacity) return 0;
+        strcpy(buffer, text);
+        return 1;
+    }
+}
+
 // Whether a window shows a document that is in a file. 1 yes, 0 no, -1 it does not tell.
 int zoop_window_filed(unsigned int pid, unsigned int wid) {
     @autoreleasepool {

@@ -655,7 +655,7 @@ await job('a long job: orders of a website into a file, a form, and the file put
   let r = await leads(await call('open_website', { url: `${site}/orders` }), /Order 103/, 'the orders are not shown'), total = 0;
   for (const o of [101, 102, 103]) {
     r = await leads(await call('click', { control: `Order ${o}` }), /To pay: \d+/, `order ${o} is not shown`);
-    const sum = Number(r.text.match(/To pay: (\d+)/)[1]), who = r.text.match(/Customer: ([^"\n]+)/)[1].trim();
+    const sum = Number(r.text.match(/To pay: (\d+)/)[1]), who = r.text.match(/Customer: ([^"\n·]+)/)[1].trim();
     r = await leads(await call('click', { control: 'Mark as paid' }), /Book \d+ euros/, 'its question is not shown');
     r = await leads(await call('click', { control: 'OK' }), /Paid, thank you/, `order ${o} is not booked`);
     r = await call('open_app', { name: file });
