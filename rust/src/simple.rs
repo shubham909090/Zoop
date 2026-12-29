@@ -35,7 +35,22 @@ const NAMING: &str = " In Finder, return changes the name of the selected item: 
 const NEW_FOLDER: &str =
     " The new folder waits for its name: type_text it (without a control) with enter true.";
 /// Replacing a file is how small models lose what was in it.
-const TAKEN: &str = "To replace the file deletes all that is in it now. If the task is to add to it or to change it: do not replace it, close this without saving, and open_app the file itself.\n";
+/// Small models write into an empty document, and then want to save it as the file of the task.
+fn taken(path: Option<&str>) -> String {
+    let file = match path {
+        Some(path) => format!("open_app with name=\"{path}\""),
+        None => "open_app the file itself".to_owned(),
+    };
+    format!(
+        "To replace the file deletes all that is in it now. If the task is to add to it or to change it: do not replace it, close this without saving, then {file} and make the change there.\n"
+    )
+}
+/// What the Save panel says after that.
+fn is_there(path: &str) -> String {
+    format!(
+        "\"{path}\" is there already, and nothing in it was changed. If the task is to add to it or to change it: click Cancel, then open_app with name=\"{path}\" and make the change there. If not, type_text another name with enter true.\n"
+    )
+}
 /// What Windows' file manager shows first is no folder, and nothing can be made there.
 const NO_FOLDER: &str = "This is an overview and no folder. To make, save or see files: open_app with the full path of the folder as the name, e.g. C:\\Users\\Public. To make a new document: open_app the app for it, e.g. Notepad.\n";
 fn no_folder(title: &str) -> bool {
@@ -822,6 +837,9 @@ pub struct Simple {
     naming: Option<(String, String)>,
     /// This window asks whether a file may be replaced, and whether a yes was held back already.
     taken: Option<(String, bool)>,
+    /// The full path that was given to save a document, and that path when a file has it already.
+    goal: Option<String>,
+    over: Option<String>,
     /// The files whose deletion was held back once.
     doomed: Vec<String>,
     /// The folder that a chore was done in, and its window.
@@ -2029,6 +2047,8 @@ impl Simple {
             boxed: None,
             naming: None,
             taken: None,
+            goal: None,
+            over: None,
             doomed: vec![],
             #[cfg(target_os = "macos")]
             folder: None,
@@ -2985,7 +3005,10 @@ impl Simple {
             }
         });
         if let Some(to) = &self.saving {
-            out += &to_save(&to.folder);
+            out += &match &self.over {
+                Some(path) => is_there(path),
+                None => to_save(&to.folder),
+            };
         } else if filing {
             out += FOLDER;
             // The first thing such an app shows when it has nothing open.
@@ -3003,7 +3026,17 @@ impl Simple {
         let asked = all.len() < 30 && all.iter().any(taken);
         let same = self.taken.as_ref().is_some_and(|(window, _)| window == id);
         if asked {
-            out += TAKEN;
+            let says = |name: &str| {
+                let said = |c: &V| plain(string(&c["name"])) + " " + &plain(string(&c["value"]));
+                all.iter()
+                    .any(|c| taken(c) && said(c).contains(&plain(name)))
+            };
+            let goal = self.goal.as_ref().filter(|path| {
+                let name = path.rsplit(['/', '\\']).next().unwrap_or_default();
+                says(name.rsplit_once('.').map_or(name, |(stem, _)| stem))
+            });
+            self.over = goal.cloned();
+            out += &self::taken(self.over.as_deref());
         }
         // Neither another window nor a part of this one says that the question is gone.
         if asked && !same {
@@ -4602,6 +4635,11 @@ impl Simple {
         }
     }
     async fn run(&mut self, name: &str, args: &V) -> Result<(String, Option<String>)> {
+        // The tool for files is where small models also look for a way to open and to read one.
+        let path = arg(args, &["path", "file", "from", "source", "name"]);
+        if name == "files" && !path.is_empty() && chores::opens(&arg(args, &["action", "do"])) {
+            return Box::pin(self.run("open_app", &json!({"name":path}))).await;
+        }
         self.start().await?;
         self.left &= name == "clean_up";
         #[cfg(target_os = "macos")]
@@ -4628,6 +4666,9 @@ impl Simple {
             // The cursor is no longer at the end of the text it went to.
             (self.refused, self.ended) = (None, None);
         }
+        if name == "open_app" {
+            (self.goal, self.over) = (None, None);
+        }
         self.typed |= matches!(name, "select_option" | "drag");
         // "Duplicate" with the name of the copy: the menu stays, and the item is clicked next.
         if self.menu && name == "select_option" {
@@ -4650,8 +4691,8 @@ impl Simple {
                 listing(&wins)
             }
             "open_app" => {
-                self.open_app(&arg(args, &["name", "app", "app_name", "application"]))
-                    .await?
+                const NAMES: [&str; 6] = ["name", "app", "app_name", "application", "path", "file"];
+                self.open_app(&arg(args, &NAMES)).await?
             }
             "files" => self.chore(args).await?,
             "change_text" => {
@@ -5418,7 +5459,7 @@ impl Simple {
         if !blank || !unsaved(&self.app, &self.title) {
             return shown;
         }
-        let note = "\nThis is a new, empty document. To read or change a file that is there already: open_app with its full path.\nWindow w-";
+        let note = "\nThis is a new, empty document. If the task is about a file that is there already, write nothing here: your next call is open_app with name=\"the full path of that file\".\nWindow w-";
         shown.replacen("\nWindow w-", note, 1)
     }
     /// Shows a folder, or a file in its folder, and opens it from there when it is a document. On a
@@ -6299,6 +6340,11 @@ impl Simple {
         {
             return Box::pin(self.open_app(&path)).await;
         }
+        if self.typing.save {
+            self.over = None;
+            // On a Mac the name goes in without its folder.
+            self.goal = place(args["path"].as_str().unwrap_or(&text));
+        }
         let place = text.trim();
         let full = place.starts_with('/') || place.starts_with("~/");
         // TextEdit would make List.txt.rtf of it.
@@ -6972,6 +7018,7 @@ impl Simple {
         let folder = if folder.is_empty() { "/" } else { folder };
         let mut rest = args.clone();
         rest["text"] = json!(name);
+        rest["path"] = json!(path);
         rest["window"] = json!(window);
         if wanted(args).is_empty() {
             let own = |c: &&Control| c.window == window && is_field(&c.role) && !c.label.is_empty();
@@ -9258,6 +9305,61 @@ mod tests {
         let (text, ..) = s.call("read_window", &json!({})).await;
         assert!(!text.contains("To save:"), "{text}");
     }
+    #[tokio::test(start_paused = true)]
+    async fn who_saves_over_a_file_is_sent_to_that_file() {
+        let asks = |file: &str| {
+            json!([
+                {"role":"statictext","name":format!("{file} already exists.\nDo you want to replace it?")},
+                {"role":"button","name":"No","ref":"@a:1"}])
+        };
+        let (mut s, view, wins, _) = scene(asks("plan.txt"));
+        let path = if MAC {
+            "/P/plan.txt"
+        } else {
+            "C:\\P\\plan.txt"
+        };
+        let call = format!("open_app with name=\"{path}\"");
+        s.goal = Some(path.into());
+        let (text, ..) = s.call("read_window", &json!({})).await;
+        assert!(text.contains(&call), "{text}");
+        // Back in the Save panel it does not begin again.
+        let panel = json!([
+            {"role":"textarea","name":"text","ref":"@a:1","value":"7"},
+            {"role":"sheet","name":"save","inside":2},
+            {"role":"textfield","name":"Save As","value":"plan","ref":"@a:4"},
+            {"role":"button","name":"Save","ref":"@a:5"}]);
+        *view.lock().unwrap() = panel.as_array().unwrap().clone();
+        wins.lock().unwrap()[0]["title"] = json!(if MAC { "Untitled" } else { "Save As" });
+        let (text, ..) = s.call("read_window", &json!({})).await;
+        let told = text.contains("is there already") && text.contains(&call);
+        assert!(told && !text.contains("To save:"), "{text}");
+        // Another name is another file.
+        *view.lock().unwrap() = asks("list.txt").as_array().unwrap().clone();
+        let (text, ..) = s.call("read_window", &json!({})).await;
+        assert!(text.contains("open_app the file itself"), "{text}");
+    }
+    #[tokio::test]
+    async fn the_tool_for_files_also_opens_them() {
+        for (said, is) in [
+            ("open", true),
+            ("List files", true),
+            ("read_file", true),
+            ("rename", false),
+        ] {
+            assert_eq!(chores::opens(said), is, "{said}");
+        }
+        let (mut s, _, _, log) = scene(json!([]));
+        let mut sent = vec![];
+        for (tool, ask) in [
+            ("open_app", json!({"name":"/P/plan.txt"})),
+            ("files", json!({"action":"open","path":"/P/plan.txt"})),
+        ] {
+            s.call(tool, &ask).await;
+            sent.push(std::mem::take(&mut *log.lock().unwrap()));
+        }
+        assert!(!sent[0].is_empty());
+        assert_eq!(sent[0][0], sent[1][0]);
+    }
     #[tokio::test]
     async fn a_part_of_a_text_is_changed_by_its_words() {
         let plan = "Plan\nRoom: 4\nDay: Tuesday\nAna\nAnabel and Ana\nTime: 10";
@@ -10162,7 +10264,7 @@ mod tests {
             let text = s.of_none(format!("Opened it.\nWindow w-1: {title}\nWindow w-2"));
             let told = text.starts_with("Opened it.\nThis is a new, empty document.");
             assert_eq!(
-                told && text.contains("full path.\nWindow w-1"),
+                told && text.contains("that file\".\nWindow w-1"),
                 empty,
                 "{text}"
             );

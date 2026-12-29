@@ -23,6 +23,12 @@ struct Plan {
     name: String,
 }
 pub(super) const ACTIONS: [&str; 6] = ["new_folder", "rename", "copy", "move", "zip", "delete"];
+/// To open a file or a folder is what open_app does, and it shows what is in it.
+pub(super) fn opens(said: &str) -> bool {
+    let said = said.to_lowercase().replace([' ', '-'], "_");
+    let first = said.split('_').next().unwrap_or_default();
+    ["open", "read", "show", "view", "list", "edit", "get"].contains(&first)
+}
 fn what(said: &str) -> Result<What> {
     let said = said.to_lowercase().replace([' ', '-'], "_");
     Ok(match said.as_str() {
