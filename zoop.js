@@ -287,8 +287,8 @@ async function start() {
   let W = 0, H = 0, tall = 0, pad = 0, page = 0, depth = 0, top = 1500, sharp = 1, points = 0, starts = new Uint32Array(1), bands = new Float32Array(40), built = 0
   const linear = (hex) => [1, 3, 5].map((k) => (parseInt(hex.slice(k, k + 2), 16) / 255) ** 2.2)
   function size() {
-    // Enough points for a sharp picture, but never more than a laptop can fill sixty times a second.
-    const scale = Math.max(.7, Math.min(devicePixelRatio, 2, Math.sqrt(6.4e6 / (W * tall))) * sharp)
+    // As sharp as the screen. Only `watch` makes it less, for as long as this computer needs it.
+    const scale = Math.max(.7, Math.min(devicePixelRatio, 3, Math.max(1, Math.sqrt(16e6 / (W * tall)))) * sharp)
     const w = Math.round(W * scale), h = Math.round(tall * scale)
     if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h }
     canvas.style.width = W + 'px'
@@ -334,7 +334,8 @@ async function start() {
   const eye = { x: 0, y: 0, tx: 0, ty: 0 }
   const hand = { x: 0, y: 0, on: 0 }
   let shown = -1
-  const counter = document.querySelector('[data-count]')
+  // The drawing has 18 switches, and the text says how many jobs were done.
+  const counter = document.querySelector('[data-count]'), all18 = +counter.dataset.count
   function draw() {
     const y = scrollY, a = st.all, p = pts.all
     const from = Math.min(y - pad, page - tall)
@@ -404,11 +405,32 @@ async function start() {
       gl.bindVertexArray(labelMesh)
       gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, a[211])
     }
-    if (a[213] !== shown) { shown = a[213]; counter.textContent = shown }
+    if (a[213] !== shown) { shown = a[213]; counter.textContent = Math.round(shown / 18 * all18) }
+  }
+
+  // Too slow here: draw fewer points rather than fewer pictures. If that does not help it was not
+  // the points, and once there is time again the picture gets sharp again.
+  const STEP = .8
+  let gaps = [], tried = 0, waitUntil = 0, well = 0, raised = -1e9, patience = 5000
+  function watch(gap, now) {
+    waitUntil ||= now + 3000
+    if (gap > 250 || now < waitUntil) { gaps = []; tried = 0; well = now; return }
+    gaps.push(gap)
+    if (gaps.length < 40) return
+    const mid = gaps.sort((a, b) => a - b)[20]; gaps = []
+    if (mid >= 18.5) well = now
+    if (tried) {
+      if (mid > tried * .88) { sharp = Math.min(1, sharp / STEP); waitUntil = now + 30000 }
+      tried = 0
+    } else if (mid > 23 && sharp > .5) {
+      if (now - raised < 6000) patience = Math.min(60000, patience * 4)
+      tried = mid; sharp *= STEP
+    } else if (sharp < 1 && now - well > patience) { sharp = Math.min(1, sharp / STEP); raised = well = now } else return
+    size()
   }
 
   // ---- only while something moves ----
-  let draws = 0, asked = 0, was = 0, slow = 0, busy = 0, rolling = false
+  let draws = 0, asked = 0, was = 0, rolling = false
   const wake = () => { if (!asked) asked = requestAnimationFrame(tick) }
   function tick(now) {
     asked = 0
@@ -423,13 +445,7 @@ async function start() {
     f[0] = scrollY; f[1] = dt; f[3] = hand.x; f[4] = hand.y + scrollY; f[9] = +still; f[10] = hand.on
     const moving = run.z_frame(...pass(inp, fin, pts, parts, balls, st, inst, text))
     draw()
-    // Too slow here: draw fewer points rather than fewer pictures.
-    if (rolling && now - built > 600) {
-      busy++
-      if (gap > 24) slow += gap > 60 ? 4 : 1
-      if (slow > 24 && sharp > .4) { sharp *= .75; size(); busy = slow = 0 }
-      if (busy > 60) busy = slow = 0
-    }
+    if (rolling && now - built > 600) watch(gap, now)
     rolling = !!moving || Math.abs(eye.tx - eye.x) + Math.abs(eye.ty - eye.y) > .4
     if (rolling) wake()
   }
@@ -463,4 +479,18 @@ async function start() {
   measure()
   wake()
   html.dataset.ready = ''
+
+  // Lilly comes when everything else is done. `at`: where a point of the machine is seen on the page.
+  const stage = {
+    anyway: location.search.includes('3d'),
+    get calm() { return calm.matches },
+    lit: () => st.all[213] === 18,
+    at(x, y, z) {
+      const w = (depth - z) / depth, ex = W / 2 + eye.x, ey = scrollY + H / 2 + eye.y
+      return [(x - ex) / w + ex, (y - ey) / w + ey]
+    },
+    poke(link, mark) { const f = fin.all; if (f[11] !== link || f[12] !== mark) { f[11] = link; f[12] = mark; wake() } },
+  }
+  const idle = window.requestIdleCallback || ((f) => setTimeout(f, 600))
+  idle(() => import('./lilly.js').then((m) => m.lilly(stage)).catch((e) => console.info('Zoop: Lilly is out.', e)))
 }
