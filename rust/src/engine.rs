@@ -436,7 +436,17 @@ struct Window {
     /// How deep the files are in the panel in front, when they are too many to read, and what was
     /// chosen in it then: another folder can have only a few.
     crowd: Option<(u64, Option<String>)>,
+    /// Messages over it that a step was held back for.
+    told: HashSet<String>,
     owner: Option<(u64, String)>,
+}
+/// A window of a browser that can be a message of its page, or a question over it.
+fn small(w: &V, app: &str) -> bool {
+    let size = |k: &str| w["bounds"][k].as_f64();
+    browser(app)
+        && !string(&w["title"]).is_empty()
+        && size("width").is_some_and(|n| n <= 720.)
+        && size("height").is_some_and(|n| (60. ..=520.).contains(&n))
 }
 impl Engine {
     pub fn new(binary: PathBuf) -> Self {
@@ -1173,7 +1183,7 @@ impl Engine {
             .as_array()
             .or_else(|| data["windows"].as_array())
             .context("Missing window list")?;
-        let mut wins = vec![];
+        let (mut wins, mut messages) = (vec![], vec![]);
         for w in list {
             let Some(pid) = w["pid"].as_u64() else {
                 continue;
@@ -1221,12 +1231,24 @@ impl Engine {
             if empty_frame(string(app)) && minimized != Some(true) {
                 readable = Some(false);
             }
+            if small(w, string(app)) {
+                messages.push((wins.len(), u32::try_from(pid)?, window_number(id)));
+            }
             wins.push(json!({
                 "pid": pid, "windowId": id, "title": clip(&w["title"]), "app": clip(app),
                 "focused": flag(["is_focused", "focused"]),
                 "minimized": minimized,
                 "accessible": readable
             }));
+        }
+        for (at, pid, wid) in messages {
+            let Some(wid) = wid else { continue };
+            let page =
+                tokio::task::spawn_blocking(move || crate::tidy::native::window_over(pid, wid))
+                    .await?;
+            if let Some(page) = page {
+                wins[at]["over"] = json!(format!("w-{page}"));
+            }
         }
         let ids = wins.iter().map(|w| string(&w["windowId"]));
         self.arrivals.lock().unwrap().look(ids);
@@ -2080,6 +2102,17 @@ impl Engine {
             ensure!(
                 !protected(win),
                 "Protected prompt. Hand control to the owner."
+            );
+        }
+        // A page waits behind its message: what is clicked there does nothing, or something later.
+        if !matches!(op, "snapshot" | "window")
+            && let Some(m) = wins.iter().find(|m| m["over"] == id.as_str())
+            && w.told.insert(string(&m["windowId"]).to_owned())
+        {
+            bail!(
+                "Nothing was done: \"{}\" came up over this window before that. Read it (window {}) and answer it first. (MESSAGE_FIRST)",
+                string(&m["title"]),
+                string(&m["windowId"])
             );
         }
         // A frozen app or an administrator window: say so now instead of timing out.

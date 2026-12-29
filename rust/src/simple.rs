@@ -1565,6 +1565,11 @@ impl Simple {
             Err(e) => {
                 let mut text = explain(&e);
                 let raw = format!("{e:#}");
+                if raw.contains("MESSAGE_FIRST")
+                    && let Ok(text) = self.message_first().await
+                {
+                    return (text, None, true);
+                }
                 let blocked = ["PERM", "owner-control", "Access paused", "RESOURCE_BUSY"]
                     .iter()
                     .any(|c| raw.contains(c));
@@ -1581,6 +1586,20 @@ impl Simple {
                 (text, None, true)
             }
         }
+    }
+    /// A message came up over the page before a step was sent. That is to be answered first.
+    async fn message_first(&mut self) -> Result<String> {
+        let wins = self.windows().await?;
+        let page = self.window.clone().unwrap_or_default();
+        let over = wins.iter().find(|w| w["over"] == page.as_str());
+        let id = string(&over.context("It is gone")?["windowId"]).to_owned();
+        self.remember(&wins);
+        self.on(&id);
+        self.back = Some(page);
+        let now = self.read(&id, "", 1).await?;
+        Ok(format!(
+            "Not done: this message came up first, and the page waits behind it. Click its button, then do your step again.\n{now}"
+        ))
     }
     async fn engine(&self, mut request: V) -> Result<V> {
         request["agent"] = json!(self.agent);
@@ -2645,6 +2664,8 @@ impl Simple {
                 "AXAscendingSortDirection" => "sorted, first to last".to_owned(),
                 "AXDescendingSortDirection" => "sorted, last to first".to_owned(),
                 "AXUnknownSortDirection" => String::new(),
+                // A heading that is still empty says only how big it is.
+                "1" | "2" | "3" | "4" | "5" | "6" if role == "heading" => String::new(),
                 // Lines stay lines: shown as spaces, they look like one line that needs fixing.
                 v if is_field(role) => short(&v.trim().replace(['\n', '\r'], "\u{23ce}"), 300)
                     .replace("\u{23ce}", "\\n"),
@@ -2690,7 +2711,7 @@ impl Simple {
                 };
                 let is_text = role == "statictext" || on_it && (detail || role == "group");
                 // Marks between things: they say nothing.
-                let mark = |c: char| "•◦▪▫‣●○■·|/›»>–—-".contains(c);
+                let mark = |c: char| "•◦▪▫‣●○■·|/›»>–—-,;.:()[]".contains(c);
                 let one = words.chars().count() == 1 && words.starts_with(mark);
                 // The title bar of a document.
                 let named = *words == title && writes(&self.app);
@@ -3208,7 +3229,8 @@ impl Simple {
             let open = wins.iter().any(|w| w["windowId"] == id);
             let fresh = |w: &&V| {
                 w["accessible"] != false
-                    && w["byUser"] != true
+                    // A page can take its time with a message.
+                    && (w["byUser"] != true || w["over"] == id.as_str())
                     && w["byAgent"] != true
                     && !self.known.contains_key(string(&w["windowId"]))
             };
@@ -6126,6 +6148,9 @@ mod tests {
                         log.lock().unwrap().push(r);
                         json!({"ok":true,"frame":"f","windowId":"w-2","jpeg":"x"})
                     }
+                    "click" if r["ref"] == "@a:1" && wins.lock().unwrap()[0]["over"] == "w-1" => {
+                        json!({"ok":false,"error":{"message":"Nothing was done (MESSAGE_FIRST)"}})
+                    }
                     _ => {
                         log.lock().unwrap().push(r);
                         json!({"ok":true})
@@ -6237,8 +6262,10 @@ mod tests {
             {"role":"group","name":"Infobar Container","inside":2},
             {"role":"statictext","name":"Restore pages?"},
             {"role":"button","name":"Restore pages","ref":"@a:4"},
-            {"role":"webarea","name":"Shop","ref":"@a:5","inside":4},
+            {"role":"webarea","name":"Shop","ref":"@a:5","inside":6},
             {"role":"heading","name":"Your order"},
+            {"role":"heading","value":"3"},
+            {"role":"statictext","value":","},
             {"role":"statictext","name":"Name:"},
             {"role":"textfield","name":"Name","ref":"@a:6"},
             {"role":"button","name":"Buy","ref":"@a:7"},
@@ -6261,7 +6288,7 @@ mod tests {
         assert!(text.contains("text box \"Side note\""), "{text}");
         // Another app with a page in it is more than the page.
         wins.lock().unwrap()[0]["app"] = json!("Mail");
-        view.lock().unwrap().truncate(12);
+        view.lock().unwrap().truncate(14);
         let (text, ..) = s.call("read_window", &json!({})).await;
         assert!(text.contains("\nbutton \"Back\"\n"), "{text}");
     }
@@ -8114,6 +8141,27 @@ mod tests {
             "{text}"
         );
         let (text, _, failed) = s.call("click", &json!({"control":"Add"})).await;
+        assert!(!failed, "{text}");
+    }
+    #[tokio::test]
+    async fn a_message_that_comes_before_a_step_is_answered_first() {
+        let (mut s, _, wins, log) = scene(json!([
+            {"role":"button","name":"Cart","ref":"@a:1"},{"role":"button","name":"OK","ref":"@a:2"}]));
+        let shop = json!({"windowId":"w-1","app":"Notes","title":"T","focused":true});
+        let says =
+            json!({"windowId":"w-2","app":"Notes","title":"shop says","over":"w-1","byUser":true});
+        s.call("read_window", &json!({})).await;
+        *wins.lock().unwrap() = json!([says, shop]);
+        let (text, _, failed) = s.call("click", &json!({"control":"Cart"})).await;
+        assert!(
+            failed && text.starts_with("Not done: this message"),
+            "{text}"
+        );
+        assert!(text.contains("Window w-2") && log.lock().unwrap().is_empty());
+        *wins.lock().unwrap() = json!([shop]);
+        let (text, ..) = s.call("click", &json!({"control":"OK"})).await;
+        assert!(text.contains("the one before:\nWindow w-1"), "{text}");
+        let (text, _, failed) = s.call("click", &json!({"control":"Cart"})).await;
         assert!(!failed, "{text}");
     }
     #[tokio::test]

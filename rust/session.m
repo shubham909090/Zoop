@@ -736,6 +736,33 @@ int zoop_window_close(unsigned int pid, unsigned int wid) {
         return cancel.count == 1 && AXUIElementPerformAction((__bridge AXUIElementRef)cancel[0],kAXPressAction)==kAXErrorSuccess;
     }
 }
+static BOOL zoop_has_dialog(AXUIElementRef e, NSString *title, int depth, int *left) {
+    if (depth > 8 || --*left < 0) return NO;
+    NSString *role = zoop_words(e,kAXRoleAttribute);
+    if ([role isEqual:@"AXWebArea"]) return NO;
+    if ([zoop_words(e,kAXSubroleAttribute) hasSuffix:@"Dialog"] && [title isEqual:zoop_words(e,kAXTitleAttribute)]) return YES;
+    for (id kid in zoop_children(e)) if (zoop_has_dialog((__bridge AXUIElementRef)kid,title,depth+1,left)) return YES;
+    return NO;
+}
+// The window that this one hangs on: the page of a message, in a browser. The message does not say
+// so itself, but the page has it among its parts.
+unsigned int zoop_window_over(unsigned int pid, unsigned int wid) {
+    @autoreleasepool {
+        if (!AXIsProcessTrusted()) return 0;
+        AXUIElementRef app = AXUIElementCreateApplication((pid_t)pid);
+        AXUIElementSetMessagingTimeout(app, 1);
+        id all = zoop_attr(app,kAXWindowsAttribute), it = zoop_window(app, wid);
+        CFRelease(app);
+        NSString *title = it ? zoop_words((__bridge AXUIElementRef)it,kAXTitleAttribute) : @"";
+        if (!title.length || ![all isKindOfClass:NSArray.class]) return 0;
+        for (id w in all) {
+            CGWindowID page = 0; int left = 400;
+            if ([w isEqual:it] || _AXUIElementGetWindow((__bridge AXUIElementRef)w,&page)!=kAXErrorSuccess) continue;
+            if (zoop_has_dialog((__bridge AXUIElementRef)w,title,0,&left)) return page;
+        }
+        return 0;
+    }
+}
 int zoop_window_there(unsigned int wid) {
     NSArray *all = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionIncludingWindow,wid));
     return all.count > 0;

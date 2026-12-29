@@ -1221,6 +1221,11 @@ pub mod beside {
     pub fn unframed(wid: usize) -> bool {
         class_of(wid) == "Windows.UI.Core.CoreWindow"
     }
+    /// The window that this one hangs on.
+    pub fn window_over(_: u32, wid: usize) -> Option<usize> {
+        let page = unsafe { GetWindow(hwnd(wid), GW_OWNER) }.ok()?.0 as usize;
+        (page > 0).then_some(page)
+    }
     pub fn window_there(wid: usize) -> bool {
         unsafe { IsWindow(Some(hwnd(wid))).as_bool() }
     }
