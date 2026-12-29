@@ -802,6 +802,8 @@ pub struct Simple {
     unasked: bool,
     /// A text that would have replaced one of somebody: the box, and the text. Not done yet.
     refused: Option<Boxed>,
+    /// What that text was. It was to be added, so no line of the user is to go for it.
+    declined: Option<(Boxed, String)>,
     /// The cursor was sent to the end of a document since then, and maybe on to a new line.
     ended: Option<bool>,
     /// How many parts the last list had.
@@ -2051,6 +2053,7 @@ impl Simple {
             saving: None,
             unasked: false,
             refused: None,
+            declined: None,
             ended: None,
             parts: 1,
             found: None,
@@ -4701,6 +4704,7 @@ impl Simple {
         }
         if name == "open_app" {
             (self.goal, self.over) = (None, None);
+            self.declined = None;
         }
         self.typed |= matches!(name, "select_option" | "drag");
         // "Duplicate" with the name of the copy: the menu stays, and the item is clicked next.
@@ -6547,6 +6551,7 @@ impl Simple {
                     return self.change_part(c, line, text.trim(), enter).await;
                 }
                 self.refused = Some(self.place_of(c));
+                self.declined = Some((self.place_of(c), plain(&text)));
                 let (more, all) = match MAC {
                     true => ("cmd+n", "cmd+a"),
                     false => ("ctrl+n", "ctrl+a"),
@@ -7065,7 +7070,23 @@ impl Simple {
                 if MAC { "cmd+n" } else { "ctrl+n" }
             );
         }
-        self.emptied = None;
+        // Told that its text would delete something, a small model names the last line as what is to
+        // go, only to get its own one in.
+        let here = self.place_of(c);
+        let said = self.declined.as_ref();
+        let same = said.is_some_and(|(at, text)| *at == here && *text == plain(new));
+        let mine = self.written.get(&key);
+        let theirs = |l: &str| mine.is_none_or(|all| !all.contains(&plain(l)));
+        let there: Vec<_> = had.lines().map(str::trim).collect();
+        let mut gone = words.lines().map(str::trim).filter(|l| !l.is_empty());
+        if same && !own && gone.all(|l| there.contains(&l) && theirs(l)) && self.emptied != ask {
+            self.emptied = ask;
+            let (line, new) = (short(words, 80), short(new.trim(), 80));
+            bail!(
+                "Nothing was changed yet, because this deletes \"{line}\", and that was there before you. To add \"{new}\" and keep \"{line}\": change_text with new=\"{new}\" and no old. Only if the user said that \"{line}\" has to go: send the same call again."
+            );
+        }
+        (self.emptied, self.declined) = (None, None);
         if own {
             self.wrote(key, new);
         }
@@ -9188,6 +9209,31 @@ mod tests {
         let sent = log.lock().unwrap();
         let end = sent.iter().find(|r| r["op"] == "press").unwrap();
         assert_eq!(end["into"], "@a:2");
+    }
+    #[tokio::test]
+    async fn no_line_goes_for_one_that_was_to_be_added() {
+        let (mut s, _, _, log) = scene(json!([
+            {"role":"textarea","name":"Text Editor","ref":"@a:1","value":"Eggs\nBread\nTwo lemons","states":["focused"]}]));
+        s.call("read_window", &json!({})).await;
+        let milk = json!({"control":"Text Editor","text":"Milk","enter":true});
+        let swap = json!({"new":"Milk","old":"Two lemons"});
+        let sent = || {
+            let log = log.lock().unwrap();
+            log.iter().filter(|r| r["part"] == "Two lemons").count()
+        };
+        assert!(s.call("type_text", &milk).await.2);
+        let (text, _, failed) = s.call("change_text", &swap).await;
+        let call = "change_text with new=\"Milk\" and no old";
+        assert!(failed && text.contains(call), "{text}");
+        assert_eq!(sent(), 0);
+        // Said again, it is what the user wants.
+        assert!(!s.call("change_text", &swap).await.2);
+        assert_eq!(sent(), 1);
+        // Nobody asks when nothing was to be added, or when only words of a line change.
+        assert!(!s.call("change_text", &swap).await.2);
+        assert!(s.call("type_text", &milk).await.2);
+        let word = json!({"new":"Milk","old":"lemons"});
+        assert!(!s.call("change_text", &word).await.2);
     }
     #[tokio::test(start_paused = true)]
     async fn only_a_new_folder_waits_for_a_name() {
