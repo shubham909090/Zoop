@@ -2396,9 +2396,20 @@ impl Engine {
         let app = string(&r["app"]);
         if crate::validation::web_address(app) {
             let open = || Box::pin(self.open_address(app, string(&r["browser"]), r));
+            let since = Instant::now();
             let mut done = open().await;
-            // After an update a browser that starts shows its news in front of the page.
-            if done.as_ref().is_ok_and(|d| news(string(&d["url"]))) && !news(app) {
+            // After an update a browser that starts shows its news in front of the page, or closes
+            // the window of the page again. The person can have closed it as well.
+            let again = match &done {
+                Ok(d) if news(string(&d["url"])) => true,
+                Ok(d) if d["window"].is_object() && d["loaded"] != true => {
+                    let there = |w: &V| w["windowId"] == d["window"]["windowId"];
+                    !self.read_list().await?.iter().any(there)
+                        && crate::tidy::person().is_none_or(|p| p > since.elapsed())
+                }
+                _ => false,
+            };
+            if again && !news(app) {
                 done = open().await;
             }
             if r["show"] == true || done.as_ref().is_ok_and(|d| d["window"].is_object()) {
