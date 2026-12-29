@@ -97,14 +97,22 @@ pub(super) fn other_file<'a>(said: &'a str, title: &str) -> Option<&'a str> {
     ending(name)?;
     let (whole, short) = (plain(name), plain(stem(name)));
     let title = plain(title.trim_start_matches(['*', '●', '•', ' ']));
-    // "order.txt — Edited", "order - Notepad", "Papers — order.txt".
+    // "order.txt — Edited", "order.txt - Notepad", "C:\Papers\order.txt - Notepad++".
+    let first = title.split(" - ").next().unwrap_or_default();
+    let mut same = first.rsplit(['/', '\\']).next() == Some(&whole);
     let after = title.strip_prefix(&whole);
-    let same = after.is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
-        || [" - ", " — ", " – "]
-            .iter()
-            .flat_map(|by| title.split(by))
-            .map(|part| part.rsplit(['/', '\\']).next().unwrap_or(part).trim())
-            .any(|part| part == whole || part == short);
+    same |= after.is_some_and(|rest| rest.is_empty() || rest.starts_with(' '));
+    // "Papers — order.txt"
+    let mut parts = [" — ", " – "].iter().flat_map(|by| title.split(by));
+    same |= parts.any(|part| part == whole);
+    // Without its ending. "order - old" is another file, and only Windows has the app after a "-".
+    let app = |rest: &str| {
+        let own = if MAC { " — " } else { " - " };
+        rest.strip_prefix(own)
+            .is_some_and(|app| !app.contains(own) && ending(app).is_none())
+    };
+    let after = title.strip_prefix(&short);
+    same |= after.is_some_and(|rest| rest.is_empty() || app(rest));
     (!same).then_some(name)
 }
 /// Who leaves the name away gets no other folder by it.
@@ -1107,13 +1115,27 @@ fn a_file_that_was_named_is_not_the_one_in_the_window() {
         ("shopping.txt", "my shopping.txt"),
         ("shopping.txt", "shopping.md"),
         ("shopping.txt", "Untitled"),
+        ("shopping.txt", "shopping - old.txt - Notepad"),
+        ("shopping.txt", "shopping - old - Notepad"),
+        ("shopping.txt", "old - shopping.txt - Notepad"),
     ] {
         assert_eq!(other_file(said, title), Some("shopping.txt"), "{title}");
     }
     for (said, title) in [
         ("shopping.txt", "shopping.txt"),
         ("Shopping.txt", "shopping.txt — Edited"),
-        ("/a/P/shopping.txt", "*shopping - Notepad"),
+        ("/a/P/shopping.txt", "*shopping.txt - Notepad"),
+        (
+            "shopping.txt",
+            if MAC {
+                "shopping — Edited"
+            } else {
+                "*shopping - Notepad"
+            },
+        ),
+        ("shopping.txt", "shopping"),
+        ("shopping.txt", "C:\\My Papers\\shopping.txt - Notepad++"),
+        ("shopping.txt", "● shopping.txt — Papers"),
         ("shopping.txt", "Papers — shopping.txt"),
         ("Trip - plan.txt", "Trip - plan.txt - Notepad"),
         ("text", "order.txt"),

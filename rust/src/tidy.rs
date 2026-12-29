@@ -383,12 +383,22 @@ pub fn page_now(id: &str, title: &str, tree: Option<&V>, whole: bool) {
     fn tight_all(s: &str) -> String {
         s.split_whitespace().collect()
     }
+    // A page can have the text in its own way, and it can have been corrected since.
+    fn filled(n: &V, page: bool) -> bool {
+        let role = string(&n["role"]).to_lowercase();
+        let page = page || matches!(role.as_str(), "webarea" | "document");
+        let is = |r: &&str| role.contains(r);
+        let text = ["textfield", "textarea", "textbox", "edit", "input"];
+        let mut kids = n["children"].as_array().into_iter().flatten();
+        page && text.iter().any(is) && !string(&n["value"]).trim().is_empty()
+            || kids.any(|c| filled(c, page))
+    }
     let mut all = DRAFTS.lock().unwrap();
     let Some(draft) = all.get(id).filter(|d| !d.left) else {
         return;
     };
     let Some(was) = &draft.sent else { return };
-    let there = |tree: &V| draft.wrote.iter().any(|text| holds(tree, text));
+    let there = |tree: &V| filled(tree, false) || draft.wrote.iter().any(|text| holds(tree, text));
     if was != title || tree.is_some_and(|tree| whole && !there(tree)) {
         all.remove(id);
     }
@@ -403,7 +413,9 @@ fn what_is_filled_in_and_not_sent_is_kept() {
         }
     };
     let page = |title: &str, text: &str| {
-        let tree = json!({"role":"window","children":[{"role":"textarea","value":text}]});
+        let tree = json!({"role":"window","children":[
+            {"role":"textfield","name":"Address","value":"a.com"},
+            {"role":"webarea","children":[{"role":"textarea","value":text}]}]});
         page_now(id, title, Some(&tree), true);
     };
     let write = || json!({"op":"press","text":"Dear Ana,\nthanks"});
@@ -417,6 +429,8 @@ fn what_is_filled_in_and_not_sent_is_kept() {
     page("Contact", full);
     step(json!({"op":"click"}), true);
     page("Contact", full);
+    // Corrected before that new line, it is no longer what was typed.
+    page("Contact", "Dear Anna");
     assert!(has(id));
     // Sent: the same page without the text, or another page, also a while later.
     page("Contact", "");

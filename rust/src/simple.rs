@@ -6637,7 +6637,7 @@ impl Simple {
         if !self.named(&window, &said, Kind::Any).is_empty() || number_name(&plain(&said)) {
             return Ok(None);
         }
-        self.words_of_text(&window, &said)
+        self.words_of_text(&window, &said, None)
     }
     /// The words that go have others in their place. Or one more line comes after all of it.
     async fn change_text(&mut self, args: &V) -> Result<String> {
@@ -6651,21 +6651,35 @@ impl Simple {
         };
         let window = self.target(&window_of(args)).await?;
         self.read(&window, "", 1).await?;
-        let said = match wanted(args) {
-            none if none.is_empty() => arg(args, &["path", "file", "document"]),
-            said => said,
+        let boxes = |s: &Self, said: &str| {
+            let mut all = s.named(&window, said, Kind::Field);
+            all.retain(|c| is_field(&c.role));
+            all
         };
         // It is no use to write "Milk" into order.txt when shopping.txt was asked for.
-        let named = !said.is_empty() && !self.named(&window, &said, Kind::Field).is_empty();
-        if !named && let Some(file) = chores::other_file(&said, &self.title) {
-            bail!(
-                "Nothing was changed: this window shows \"{}\", not {file}. Open that file first: open_app with its full path.",
-                self.title
-            );
+        for said in CONTROL.iter().chain(&["path", "file", "document"]) {
+            let said = arg(args, &[said]);
+            if let Some(file) = chores::other_file(&said, &self.title)
+                && boxes(self, &said).is_empty()
+            {
+                bail!(
+                    "Nothing was changed: this window shows \"{}\", not {file}. Open that file first: open_app with its full path.",
+                    self.title
+                );
+            }
         }
+        let said = wanted(args);
+        let named = match said.is_empty() {
+            true => vec![],
+            false => boxes(self, &said),
+        };
         let old = arg(args, &["old", "from", "find"]);
         if !old.is_empty() {
-            let there = self.words_of_text(&window, &old)?;
+            let only = match named.as_slice() {
+                [one] => Some(one.inner.as_ref().unwrap_or(&one.reference).as_str()),
+                _ => None,
+            };
+            let there = self.words_of_text(&window, &old, only)?;
             let (c, words) = there.with_context(|| {
                 format!("There is no \"{}\" in a text box here, so nothing was changed. Give the words exactly as they are shown.", short(&old, 80))
             })?;
@@ -6682,8 +6696,9 @@ impl Simple {
         let here: Vec<_> = self.controls.iter().filter(on).cloned().collect();
         // The only one, the one that was named, or the one in use. An empty box is one too.
         let one = match here.as_slice() {
+            [one] if named.is_empty() => Some(one.clone()),
+            _ if !said.is_empty() => Some(self.control(args, Kind::Field).await?),
             [one] => Some(one.clone()),
-            _ if !wanted(args).is_empty() => Some(self.control(args, Kind::Field).await?),
             all => all.iter().find(|c| c.is("focused")).cloned(),
         };
         let c = one.context("Nothing was changed: click the text box it goes into first.")?;
@@ -6713,12 +6728,19 @@ impl Simple {
         self.after("Added it at the end.", 300).await
     }
     /// The text box with these words, and how they are written there.
-    fn words_of_text(&self, window: &str, said: &str) -> Result<Option<(Control, String)>> {
+    /// `only`: in this one.
+    fn words_of_text(
+        &self,
+        window: &str,
+        said: &str,
+        only: Option<&str>,
+    ) -> Result<Option<(Control, String)>> {
         let said = said.trim_start_matches("| ").trim();
         let bare = said.trim_matches(['"', '“', '”']);
         let mut hits = vec![];
         for words in [said, bare] {
-            for (reference, all) in &self.texts {
+            let texts = self.texts.iter();
+            for (reference, all) in texts.filter(|(r, _)| only.is_none_or(|one| one == r)) {
                 let own = |c: &&Control| {
                     c.window == window && c.inner.as_ref().unwrap_or(&c.reference) == reference
                 };
@@ -8752,9 +8774,15 @@ mod tests {
         assert!(!failed, "{text}");
         let sent = log.lock().unwrap()[n..].to_vec();
         assert!(sent.iter().any(|r| r["into"] == "@a:1"), "{sent:?}");
-        for said in ["Address", "shopping.txt", "/a/P/shopping.txt"] {
+        for ask in [
+            json!({"control":"Address","new":"Milk"}),
+            json!({"control":"shopping.txt","new":"Milk"}),
+            json!({"control":"Name","file":"/a/P/shopping.txt","new":"Milk"}),
+            // These words are in another box.
+            json!({"control":"Note","old":"Ana","new":"Eva"}),
+        ] {
+            let said = &ask;
             let n = log.lock().unwrap().len();
-            let ask = json!({"control":said,"new":"Milk"});
             assert!(s.call("change_text", &ask).await.2, "{said}");
             let sent = log.lock().unwrap()[n..].to_vec();
             assert!(sent.iter().all(|r| r["op"] != "press"), "{sent:?}");
