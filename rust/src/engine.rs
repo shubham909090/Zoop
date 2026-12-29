@@ -3754,7 +3754,10 @@ fn clip(v: &V) -> String {
 // Preserve the matched part of long accessible text, including non-ASCII content.
 /// A cut end shows "…", so a check never takes a cut text for the whole of it.
 fn excerpt(text: &str, query: &str) -> String {
-    let short: String = text.chars().take(300).collect();
+    excerpt_of(text, query, 300)
+}
+fn excerpt_of(text: &str, query: &str, most: usize) -> String {
+    let short: String = text.chars().take(most).collect();
     if short.len() == text.len() {
         return short;
     }
@@ -3774,7 +3777,7 @@ fn excerpt(text: &str, query: &str) -> String {
         })
         .count()
         .saturating_sub(45);
-    let part: String = text.chars().skip(start).take(300).collect();
+    let part: String = text.chars().skip(start).take(most).collect();
     let end = if start + part.chars().count() < text.chars().count() {
         "…"
     } else {
@@ -3908,9 +3911,15 @@ fn flatten_filtered(
         && (!filter.interactive || n["ref_id"].is_string())
     {
         let mut c = json!({"depth":depth,"role":role});
+        // What a document, a letter or a page says is there to be read, in pages where it is long.
+        let words = ["text", "heading", "document"];
+        let most = match filter.nested && words.iter().any(|w| role.contains(w)) {
+            true => 40_000,
+            false => 300,
+        };
         for k in ["name", "value", "description"] {
             if !string(&n[k]).is_empty() {
-                c[k] = json!(excerpt(string(&n[k]), query))
+                c[k] = json!(excerpt_of(string(&n[k]), query, most))
             }
         }
         // A spreadsheet cell's grid address (B7): cells are otherwise unnamed twins.

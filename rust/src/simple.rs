@@ -50,6 +50,8 @@ const SAVE: &str = if MAC {
 } else {
     "To save: type_text the name into \"File name:\" with enter true. A full path works there too, e.g. C:\\Users\\Ana\\List.txt.\n"
 };
+/// A calculator. Without this small models press one button after another.
+const SUMS: &str = "To work something out: type_text all of it at once without a control, e.g. text=\"240*15%=\".\n";
 const FRESH: &str = " For a new empty document: press_key {}.";
 /// Apps that write documents, where the next task can be a new one.
 fn writes(app: &str) -> bool {
@@ -479,6 +481,8 @@ pub struct Simple {
     full: (String, String),
     /// The last call, and how often it came in a row without any effect.
     tries: (String, u32),
+    /// The last calls with what came of them, to notice when a model goes in a circle.
+    past: Vec<(String, String)>,
     /// The window with the cursor in a text box, because it was clicked or typed into.
     cursor: Option<String>,
     /// The text box written to last. Writing does not move the cursor there, so what is typed
@@ -495,6 +499,13 @@ struct Boxed {
     of: usize,
 }
 
+/// A call in words, without the window: that has another id each time.
+fn call_name(name: &str, args: &V) -> String {
+    let said = args.as_object().into_iter().flatten();
+    let said = said.filter(|(k, _)| k.as_str() != "window");
+    let said = said.map(|(_, v)| v.as_str().map_or(v.to_string(), str::to_owned));
+    format!("{name} {}", said.collect::<Vec<_>>().join(" "))
+}
 /// The control a call means, as the model wrote it.
 const CONTROL: [&str; 9] = [
     "control", "id", "name", "label", "field", "element", "ref", "number", "into",
@@ -565,6 +576,66 @@ struct Line {
     /// One of the browser's own, around the page.
     aside: bool,
 }
+/// A text of several lines, or a long one, is shown as it is: line by line. In quotes on one line
+/// a small model does not see which line is which, and the end of a long one would be missing.
+/// What is too much for its place in the list comes after the list.
+fn spread(lines: &mut Vec<Line>, long: &HashMap<String, String>) {
+    const HERE: usize = 1500;
+    const WIDE: usize = 400;
+    let plain = |text: String| Line {
+        control: None,
+        heading: false,
+        text,
+        aside: false,
+    };
+    let mut rest = vec![];
+    for i in (0..lines.len()).rev() {
+        let line = &mut lines[i];
+        let of = line.control.as_ref().filter(|c| c.cell.is_empty());
+        let Some(all) = of.and_then(|c| long.get(&c.reference)) else {
+            continue;
+        };
+        let all = all.replace("\r\n", "\n").replace('\r', "\n");
+        let own: Vec<&str> = all.trim_end().split('\n').collect();
+        let count = own.iter().filter(|l| !l.trim().is_empty()).count();
+        let mut parts = vec![];
+        for l in own {
+            let mut part = String::from(QUOTE);
+            for word in l.split(' ') {
+                if part.chars().count() + word.chars().count() > WIDE && part != QUOTE {
+                    parts.push(std::mem::replace(&mut part, String::from(QUOTE)));
+                }
+                part += word;
+                part.push(' ');
+            }
+            parts.push(part.trim_end().to_owned());
+        }
+        let states = line.text.rsplit_once('"').map_or("", |(_, s)| s);
+        line.text = match count {
+            1 => format!("{states}, with this text:"),
+            n => format!("{states}, with these {n} lines:"),
+        };
+        let mut used = 0;
+        let fits = parts.iter().take(LINES / 2).take_while(|p| {
+            used += p.chars().count();
+            used <= HERE
+        });
+        let fits = fits.count();
+        let more = parts.split_off(fits.max(1));
+        if !more.is_empty() {
+            let name = line.control.as_ref().map_or("", |c| c.label.as_str());
+            let head = format!("{REST} \"{name}\":");
+            parts.push(format!(
+                "{QUOTE}… (the rest of it is at the end of this list)"
+            ));
+            rest.splice(0..0, std::iter::once(head).chain(more));
+        }
+        lines.splice(i + 1..i + 1, parts.into_iter().map(plain));
+    }
+    lines.extend(rest.into_iter().map(plain));
+}
+const QUOTE: &str = "| ";
+const REST: &str = "The rest of the text in";
 /// Boxes to tick without a name, each with a text next to it. All of these texts are after their
 /// box or all before it, and only when it is clear which, they are the names.
 fn tick_labels(lines: &mut [Line]) {
@@ -1085,6 +1156,7 @@ impl Simple {
             typing: Typing::default(),
             seen: Default::default(),
             tries: Default::default(),
+            past: vec![],
             cursor: None,
             boxed: None,
         }
@@ -1127,8 +1199,32 @@ impl Simple {
                 "\nYou have done exactly this {} times and it does not help. Do something else, or tell the user where you are stuck.",
                 self.tries.1
             );
+        } else if let Some(round) = self.circle(call_name(name, args), &text) {
+            text += &format!(
+                "\nYou did these same {} steps before, and it came out the same: {}. That part is done, so do not do them again. Do the next part of the task.",
+                round.len(),
+                round.join(", ")
+            );
         }
         (text, picture, failed)
+    }
+    /// The same steps with the same outcome, twice in a row. Windows get another id each time.
+    fn circle(&mut self, call: String, text: &str) -> Option<Vec<String>> {
+        let ids = |w: &str| w.starts_with("w-") || w.starts_with('#');
+        let same = |s: &str| -> String {
+            let words = s.split_whitespace().filter(|w| !ids(w));
+            words.collect::<Vec<_>>().join(" ")
+        };
+        self.past.push((same(&call), same(text)));
+        let n = self.past.len();
+        if n > 16 {
+            self.past.remove(0);
+        }
+        let past = &self.past;
+        let n = past.len();
+        let round = (2..=6).find(|p| n >= p * 2 && past[n - p..] == past[n - 2 * p..n - p])?;
+        let steps = past[n - round..].iter();
+        Some(steps.map(|(c, _)| short(c, 60)).collect())
     }
     async fn answer(&mut self, name: &str, args: &V) -> (String, Option<String>, bool) {
         match self.run(name, args).await {
@@ -2067,6 +2163,10 @@ impl Simple {
         let mut outer: Option<(usize, usize)> = None;
         let mut last = 0;
         let mut spoken: Option<(usize, String)> = None;
+        // The whole text of boxes that have more of it than a line.
+        let mut long: HashMap<String, String> = HashMap::new();
+        // The text of a page: it is there to be read, so nothing of it is cut off.
+        let says = |role: &str| matches!(role, "statictext" | "heading");
         let mut order: Vec<usize> = address.chain(page_at..all.len()).chain(bar).collect();
         if filing {
             // The name, the place and the buttons come before all the files and folders.
@@ -2095,7 +2195,7 @@ impl Simple {
             let role = string(&c["role"]);
             let name = [&c["name"], &c["description"]]
                 .iter()
-                .map(|v| short(string(v), 160))
+                .map(|v| short(string(v), if says(role) { 1500 } else { 160 }))
                 .find(|s| !s.is_empty())
                 .unwrap_or_default();
             let value = match string(&c["value"]) {
@@ -2106,7 +2206,7 @@ impl Simple {
                 // Lines stay lines: shown as spaces, they look like one line that needs fixing.
                 v if is_field(role) => short(&v.trim().replace(['\n', '\r'], "\u{23ce}"), 300)
                     .replace("\u{23ce}", "\\n"),
-                v => short(v, 300),
+                v => short(v, if says(role) { 1500 } else { 300 }),
             };
             let reference = c["ref"].as_str();
             let field = is_field(role);
@@ -2305,6 +2405,12 @@ impl Simple {
                 }
                 outer = Some((i, lines.len()));
             }
+            let raw = string(&c["value"]).trim();
+            let area = role.contains("area") || role == "document";
+            let wide = area && raw.chars().count() > 300;
+            if field && cell.is_empty() && (raw.contains(['\n', '\r']) || wide) {
+                long.insert(reference.to_owned(), raw.to_owned());
+            }
             last = i;
             // The address of a page says nothing about what is on it.
             said = match role {
@@ -2367,6 +2473,7 @@ impl Simple {
             });
         }
         tick_labels(&mut lines);
+        spread(&mut lines, &long);
         // A name settles a control when nothing else has it.
         let mut seen: HashMap<String, usize> = HashMap::new();
         for c in lines.iter().filter_map(|l| l.control.as_ref()) {
@@ -2510,8 +2617,16 @@ impl Simple {
             let here = shown.contains(&i);
             let Some(mut c) = line.control else {
                 if here {
-                    let kind = if line.heading { "heading" } else { "text" };
-                    out += &format!("{kind}: {}\n", line.text);
+                    let kind = match line.heading {
+                        true => "heading: ",
+                        _ if line.text == "|"
+                            || [QUOTE, REST].iter().any(|q| line.text.starts_with(q)) =>
+                        {
+                            ""
+                        }
+                        _ => "text: ",
+                    };
+                    out += &format!("{kind}{}\n", line.text);
                 }
                 continue;
             };
@@ -2556,7 +2671,11 @@ impl Simple {
         if page == 1 && !own.is_empty() {
             out += &format!("The browser's own buttons work by name too: {own}.\n");
         }
-        let out = format!("{head}{cells}{part}\n{out}");
+        let sums = match page == 1 && self.keypad(id, "1+1=").is_some() {
+            true => SUMS,
+            false => "",
+        };
+        let out = format!("{head}{cells}{part}\n{sums}{out}");
         let out = out.trim_end().to_owned();
         if find.is_empty() && page == 1 {
             self.full = (id.to_owned(), out.clone());
@@ -3448,7 +3567,10 @@ impl Simple {
             );
         }
         let Some(ask) = v["asks"].get(0) else {
-            return Ok(out);
+            // Small models tidy up in the middle of a task and stop there.
+            return Ok(
+                out + " Is a part of the task not done yet? Then do it now. If not, tell the user the result."
+            );
         };
         let id = string(&ask["windowId"]).to_owned();
         let wins = self.windows().await?;
@@ -3456,7 +3578,7 @@ impl Simple {
         self.on(&id);
         let now = self.read(&id, "", 1).await?;
         Ok(format!(
-            "{out} {} ({}) did not close yet: it asks something first. Answer it: do not save what was only a draft of yours, and choose Cancel for anything that is the user's. Then call clean_up again.\n{now}",
+            "{out} {} ({}) did not close yet: it asks something first. Answer it: save it if that was the task, do not save what was only a draft of yours, and choose Cancel for anything that is the user's. Then call clean_up again.\n{now}",
             string(&ask["app"]),
             string(&ask["title"])
         )
@@ -4461,7 +4583,7 @@ impl Simple {
                     c.called(),
                     kind_of(&c.role),
                     if self.keypad(&c.window, "").is_some() {
-                        "Leave control out and give all of it at once, e.g. text=\"12+3=\": that presses its buttons one after another."
+                        "Leave control out and give all of it at once, e.g. text=\"240*15%=\": that presses its buttons one after another."
                     } else {
                         "Click it first if it opens one."
                     }
@@ -6209,6 +6331,73 @@ mod tests {
         assert!(
             text.contains("button \"Go\" #3\nbutton \"Go\" #4"),
             "{text}"
+        );
+    }
+    #[tokio::test(start_paused = true)]
+    async fn steps_that_go_in_a_circle_are_told() {
+        let (mut s, view, _, _) = scene(json!([{"role":"button","name":"Go","ref":"@a:1"}]));
+        const SAID: &str = "You did these same";
+        s.call("read_window", &json!({"window":"w-1"})).await;
+        let round = [
+            ("press_key", json!({"key":"down"})),
+            ("read_window", json!({"window":"w-1"})),
+            ("click", json!({"control":"Go"})),
+        ];
+        let mut told = vec![];
+        for (tool, args) in round.iter().cycle().take(7) {
+            told.push(s.call(tool, args).await.0.contains(SAID));
+        }
+        assert_eq!(told.iter().position(|t| *t), Some(5), "{told:?}");
+        // The same steps through a list that goes on are work.
+        for n in 0..9 {
+            view.lock().unwrap()[0]["value"] = json!(format!("Mail {n}"));
+            for (tool, args) in &round {
+                assert!(!s.call(tool, args).await.0.contains(SAID));
+            }
+        }
+    }
+    #[tokio::test]
+    async fn a_long_text_is_shown_line_by_line_and_to_its_end() {
+        let box_of = |text: &str| {
+            json!([
+                {"role":"textarea","name":"text","ref":"@a:1","value":text,"states":["focused"]},
+                {"role":"button","name":"Close","ref":"@a:2"},
+            ])
+        };
+        let (mut s, view, _, _) = scene(box_of("Ana\nBen\n\nCarla\n"));
+        let look = json!({"window":"w-1"});
+        let (text, ..) = s.call("read_window", &look).await;
+        let want =
+            "text box \"text\" focused, with these 3 lines:\n| Ana\n| Ben\n|\n| Carla\nbutton";
+        assert!(text.contains(want), "{text}");
+        // All of a letter can be read, and what is around it is on the first page.
+        let letter: Vec<String> = (1..400).map(|n| format!("This is line {n}.")).collect();
+        *view.lock().unwrap() = box_of(&letter.join("\n")).as_array().unwrap().clone();
+        let (text, ..) = s.call("read_window", &look).await;
+        assert!(text.contains("with these 399 lines:"), "{text}");
+        assert!(
+            text.contains("button \"Close\"") && text.contains("page 1 of 7"),
+            "{text}"
+        );
+        let mut all = text + "\n";
+        for page in 2..8 {
+            all += &s.call("read_window", &json!({"page":page})).await.0;
+            all += "\n";
+        }
+        for l in &letter {
+            assert_eq!(all.matches(&format!("| {l}\n")).count(), 1, "{l}");
+        }
+        // One long line is cut between words, and the text of a page is whole.
+        let long = "word ".repeat(200) + "end";
+        *view.lock().unwrap() = box_of(&long).as_array().unwrap().clone();
+        let said = json!({"role":"statictext","name":long});
+        view.lock().unwrap().push(said);
+        let (text, ..) = s.call("read_window", &look).await;
+        assert!(text.contains("focused, with this text:\n| word"), "{text}");
+        assert_eq!(text.matches("word").count(), 400, "{text}");
+        assert_eq!(
+            text.matches("word end\n").count() + text.ends_with("word end") as usize,
+            2
         );
     }
     #[tokio::test]
