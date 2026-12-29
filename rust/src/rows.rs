@@ -312,6 +312,20 @@ pub fn has_page(tree: &V) -> bool {
     let inside = || tree["children"].as_array().into_iter().flatten();
     role(tree) == "webarea" || inside().any(has_page)
 }
+/// A menu of the app is open in this window. Those inside of it, and those of a page, do not count.
+#[cfg(target_os = "macos")]
+pub fn has_menu(tree: &V) -> bool {
+    let inside = || tree["children"].as_array().into_iter().flatten();
+    let off = |n: &V| {
+        let states = n["states"].as_array().into_iter().flatten();
+        states.into_iter().any(|s| s == "offscreen")
+    };
+    match role(tree).as_str() {
+        "webarea" | "menubar" => false,
+        "menu" => !off(tree) && inside().filter(|c| role(c) == "menuitem").count() > 1,
+        _ => inside().any(has_menu),
+    }
+}
 /// The same, on Windows too. There the text of an editor is a document as well.
 pub fn has_document(tree: &V) -> bool {
     let inside = || tree["children"].as_array().into_iter().flatten();
@@ -369,6 +383,8 @@ pub struct Twin {
     pub place: usize,
     /// All of these are said in its row, and in no other twin's row.
     pub row: Vec<String>,
+    /// When another row says the same: how many twins there are, so that its place is enough.
+    pub of: Option<usize>,
 }
 /// The twins by ref. `hidden` is true for private parts: neither they nor anything inside them
 /// is used.
@@ -428,15 +444,14 @@ pub fn label(tree: &V, controls: &mut [V], hidden: &dyn Fn(&V) -> bool) -> HashM
             } else if !text.is_empty() {
                 controls[i]["row"] = json!(text);
             }
-            if own(k) {
-                let twin = Twin {
-                    role: kind.0.clone(),
-                    name: string(&all[members[k]].node["name"]).to_owned(),
-                    place: k,
-                    row: rows[k].clone(),
-                };
-                found.insert(reference, twin);
-            }
+            let twin = Twin {
+                role: kind.0.clone(),
+                name: string(&all[members[k]].node["name"]).to_owned(),
+                place: k,
+                row: rows[k].clone(),
+                of: (!own(k)).then_some(members.len()),
+            };
+            found.insert(reference, twin);
         }
     }
     found
@@ -692,7 +707,8 @@ mod tests {
             let row = |i| {
                 found
                     .get(&format!("@s:e{i}"))
-                    .map(|t: &Twin| t.row.join("|"))
+                    .filter(|t: &&Twin| t.of.is_none())
+                    .map(|t| t.row.join("|"))
             };
             (1..=out.len()).map(row).collect::<Vec<_>>()
         };

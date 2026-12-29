@@ -312,10 +312,24 @@ pub struct Engine {
     /// window.
     #[cfg(windows)]
     shown: Mutex<HashMap<usize, String>>,
+    /// By window.
+    #[cfg(target_os = "macos")]
+    menus: Mutex<HashMap<String, OpenMenu>>,
+    #[cfg(target_os = "macos")]
+    menu_waits: AtomicBool,
     terminal: AsyncMutex<()>,
     windows: Mutex<VecDeque<(String, Arc<AsyncMutex<Window>>)>>,
     cancel: watch::Sender<bool>,
     shell: Mutex<HashMap<String, crate::shell::Shell>>,
+}
+/// A menu that a step can have opened in a window.
+#[cfg(target_os = "macos")]
+struct OpenMenu {
+    who: String,
+    app: String,
+    items: HashSet<String>,
+    /// It was seen, or a right click asked for it.
+    open: bool,
 }
 /// Which windows came up while no agent did anything. Those are the user's.
 #[derive(Default)]
@@ -487,6 +501,10 @@ impl Engine {
             leads: Default::default(),
             #[cfg(windows)]
             shown: Default::default(),
+            #[cfg(target_os = "macos")]
+            menus: Mutex::default(),
+            #[cfg(target_os = "macos")]
+            menu_waits: AtomicBool::new(false),
             terminal: AsyncMutex::new(()),
             windows: Mutex::default(),
             cancel: watch::channel(false).0,
@@ -1398,6 +1416,52 @@ impl Engine {
             }
         })
     }
+    /// An app answers nothing else while a menu of it is open, and the user would find it there. So
+    /// before a step that has nothing to do with it, and when no step comes, it is closed.
+    #[cfg(target_os = "macos")]
+    async fn menu_away(&self, r: &V) {
+        let (op, who, app) = (string(&r["op"]), string(&r["for"]), string(&r["app"]));
+        let in_it = |id: &str, m: &OpenMenu| match op {
+            "press" => {
+                let keys = [
+                    "escape", "return", "space", "up", "down", "left", "right", "home", "end",
+                ];
+                r["windowId"] == id && keys.contains(&string(&r["key"]))
+            }
+            "click" | "rightClick" | "control" => m.items.contains(string(&r["ref"])),
+            "batch" | "flow" => true,
+            "tidy" => r["action"] == "note",
+            _ => false,
+        };
+        let away: Vec<String> = {
+            let mut all = self.menus.lock().unwrap();
+            let of = |id: &str, m: &OpenMenu| {
+                m.open && (op.is_empty() || m.who == who || m.app == app) && !in_it(id, m)
+            };
+            let ids: Vec<_> = all.iter().filter(|(id, m)| of(id, m)).collect();
+            let ids: Vec<_> = ids.into_iter().map(|(id, _)| id.clone()).collect();
+            let gone = ids.iter().filter_map(|id| all.remove(id));
+            gone.map(|m| m.app).collect()
+        };
+        for app in away {
+            let Ok(home) = private_home() else { return };
+            let app = format!("--app={app}");
+            let look = [
+                "snapshot",
+                &app,
+                "--surface=menu",
+                "--max-depth=2",
+                "--timeout-ms=1500",
+            ];
+            // With no menu there any more, escape would go to something else.
+            if self.desktop(home.path(), &look, "").await.is_ok() {
+                let _own = crate::tidy::Own::new();
+                let _ = self
+                    .desktop(home.path(), &["press", "escape", &app], "")
+                    .await;
+            }
+        }
+    }
     /// The dropdown of a web page is a menu of the Mac around a list in the page. Only the list
     /// can be told what to choose, and only return in the menu keeps the choice. None when this
     /// is no such dropdown, and nothing was done but opening and closing it.
@@ -2258,6 +2322,16 @@ impl Engine {
             w.unasked = win["focused"] != true && free && !self.lead(pid, wid).await?;
         }
         let _step = (op != "snapshot").then(|| Step::of(self, string(&r["for"]), owner.0));
+        #[cfg(target_os = "macos")]
+        if matches!(op, "click" | "rightClick" | "press" | "control") {
+            let new = OpenMenu {
+                who: string(&r["for"]).to_owned(),
+                app: owner.1.clone(),
+                items: HashSet::new(),
+                open: op == "rightClick",
+            };
+            self.menus.lock().unwrap().insert(id.clone(), new);
+        }
         if matches!(op, "click" | "rightClick" | "drag" | "press" | "control") {
             Box::pin(self.tabs_before(&id)).await?;
         }
@@ -2600,6 +2674,19 @@ impl Engine {
                     },
                     &filter,
                 );
+                #[cfg(target_os = "macos")]
+                if !observe && !menu && !popover {
+                    let mut menus = self.menus.lock().unwrap();
+                    if !rows::has_menu(&d["tree"]) {
+                        menus.remove(&id);
+                    } else if let Some(m) = menus.get_mut(&id) {
+                        let items = controls.iter().filter(|c| c["role"] == "menuitem");
+                        m.items = items
+                            .filter_map(|c| Some(c["ref"].as_str()?.to_owned()))
+                            .collect();
+                        m.open = true;
+                    }
+                }
                 // A tree with parts left out could put a button in the wrong row. Rows that are not
                 // on screen are left out whole.
                 if !menu && (d["complete"] == true || cut.is_some()) {
@@ -3601,6 +3688,8 @@ impl Engine {
         // with concurrent requests on either side of an action.
         let _guard = self.exclusive().await;
         crate::tidy::person();
+        #[cfg(target_os = "macos")]
+        self.menu_away(r).await;
         let done = match op {
             "tidy" => self.tidy(r).await,
             "flow" => self.flow(r).await,
@@ -3622,6 +3711,25 @@ impl Engine {
         now();
         if !matches!(string(&r["op"]), "status" | "windows" | "snapshot" | "look") {
             crate::tidy::save();
+        }
+        #[cfg(target_os = "macos")]
+        if self.menus.lock().unwrap().values().any(|m| m.open)
+            && !self.menu_waits.swap(true, Ordering::AcqRel)
+        {
+            let me = self.clone();
+            tokio::spawn(async move {
+                let long = Duration::from_secs(90);
+                loop {
+                    let quiet = me.last.lock().unwrap().elapsed();
+                    if quiet >= long {
+                        break;
+                    }
+                    tokio::time::sleep(long - quiet).await;
+                }
+                me.menu_waits.store(false, Ordering::Release);
+                let _guard = me.exclusive().await;
+                me.menu_away(&V::Null).await;
+            });
         }
         if (self.loan.lock().unwrap().is_some() || self.tabs_wait())
             && !self.returning.swap(true, Ordering::AcqRel)

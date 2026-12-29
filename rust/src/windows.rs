@@ -402,7 +402,8 @@ pub fn focus_kind() -> i32 {
         match at.start.CurrentControlType().map_or(0, |c| c.0) {
             // Edit and ComboBox.
             50003 | 50004 if several => 2,
-            50003 | 50004 => 1,
+            // And Spinner: a box for a number, on a web page too.
+            50003 | 50004 | 50016 => 1,
             // Document: a page in a browser, the text in Word.
             50030 if web => 3,
             50030 => 2,
@@ -666,8 +667,11 @@ pub fn focused_input() -> Result<Option<String>> {
         if focused.CurrentIsPassword()?.as_bool() {
             return Ok(Some("password".into()));
         }
-        // ComboBox, Edit, Document.
-        if !matches!(focused.CurrentControlType()?.0, 50003 | 50004 | 50030) {
+        // ComboBox, Edit, Document, and Spinner: a box for a number.
+        if !matches!(
+            focused.CurrentControlType()?.0,
+            50003 | 50004 | 50016 | 50030
+        ) {
             return Ok(None);
         }
         Ok(Some(format!(
@@ -819,6 +823,14 @@ pub fn act_on_twin(
         // Where it was, then ever further away from there.
         let (n, at) = (twins.Length()?, twin.place as i32);
         let mut order: Vec<i32> = (0..n).collect();
+        // Nothing in its row tells it apart, so it is still the second of three, or it is unknown.
+        if let Some(of) = twin.of {
+            anyhow::ensure!(
+                of as i32 == n,
+                "There are {n} of these now, and there were {of}"
+            );
+            order = vec![at];
+        }
         order.sort_by_key(|i| (i - at).abs());
         let until = std::time::Instant::now() + std::time::Duration::from_secs(4);
         let mut found: Option<IUIAutomationElement> = None;
@@ -829,6 +841,10 @@ pub fn act_on_twin(
             );
             anyhow::ensure!(go(), "Control was taken back");
             let one = twins.GetElement(i)?;
+            if twin.of.is_some() && twin.row.is_empty() {
+                found = Some(one);
+                break;
+            }
             let Some(part) = in_row(&one).unwrap_or(None) else {
                 continue;
             };
@@ -1266,9 +1282,9 @@ pub mod beside {
         _: u32,
         _: u32,
     ) {
-        let mut pid = 0;
-        unsafe { GetWindowThreadProcessId(to, Some(&mut pid)) };
-        LEADS.lock().unwrap().remove(&pid);
+        // The browser that lost the front has no window in use now, whoever has the front.
+        let _ = to;
+        LEADS.lock().unwrap().clear();
     }
     fn watch() {
         static WATCH: Once = Once::new();

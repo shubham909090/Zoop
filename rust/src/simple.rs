@@ -29,23 +29,34 @@ const NOW: &str = " The window now:\n";
 const CHANGED: &str = "The window changed, so nothing was done.";
 const SAME: &str = " Nothing in the window changed.";
 const UNASKED: &str = " If this page asks before it does that, the browser said no: a page can only ask in the window that the user is working in now. Then try again when they are done, or ask them to do this step.";
-const NAMING: &str = " In Finder, return changes the name of the selected item: type_text the new name (without a control) and press return, or press escape. To open an item, click it with button double.";
-const NEW_FOLDER: &str = " Finder waits for the name of the new folder: type_text it (without a control) with enter true.";
+const NAMING: &str = " In Finder, return changes the name of the selected item: type_text the new name (without a control) and press return, or press escape. To open an item, click it with how \"double\".";
+const NEW_FOLDER: &str =
+    " The new folder waits for its name: type_text it (without a control) with enter true.";
+/// Replacing a file is how small models lose what was in it.
+const TAKEN: &str = "To replace the file deletes all that is in it now. If the task is to add to it or to change it: do not replace it, close this without saving, and open_app the file itself.\n";
+/// What Windows' file manager shows first is no folder, and nothing can be made there.
+const NO_FOLDER: &str = "This is an overview and no folder. To make, save or see files: open_app with the full path of the folder as the name, e.g. C:\\Users\\Public. To make a new document: open_app the app for it, e.g. Notepad.\n";
+fn no_folder(title: &str) -> bool {
+    let name = title.split(" - ").next().unwrap_or_default();
+    !MAC && ["Home", "Gallery", "This PC", "Network"].contains(&name)
+}
 const RENAMED: &str = "(being renamed)";
+const NO_MENU: &str = " Zoop cannot read a menu here. If one opened, the next step closes it. The menu bar works by name, e.g. click File > Print.";
+const NEW_NAME: &str = " Now type_text the new name, without a control and with enter true.";
 /// The way to any folder in a Mac's Save and Open panels.
 const FOLDER: &str =
     "For another folder or file: press cmd+shift+g, type its full path, press return.\n";
 /// The same in a window of the file manager.
 const GO: &str = if MAC {
-    "To go to any folder, or open any file: open_app with its full path as the name, e.g. ~/Downloads. To make a new document: open_app the app for it, e.g. TextEdit. To make a new folder here: click File > New Folder.\n"
+    "To go to any folder, or open any file: open_app with its full path as the name, e.g. ~/Downloads. To make a new document: open_app the app for it, e.g. TextEdit. To make a new folder here: click File > New Folder. To rename, copy, compress or delete something here: click it with how \"right\".\n"
 } else {
     "To go to any folder, or open any file: open_app with its full path as the name, e.g. C:\\Users. To make a new document: open_app the app for it, e.g. Notepad. To make a new folder here: press_key ctrl+shift+n.\n"
 };
 /// What one click on a file is good for.
 const ITEM: &str = if MAC {
-    " If that only selected it: to open it, click it with button double. To rename it, press_key return, then type_text the new name (without a control) with enter true. To copy it: press_key cmd+d, then rename the copy. To move it: drag from its name to the name of a folder."
+    " If that only selected it: to open it, click it with how \"double\". To rename it, press_key return, then type_text the new name (without a control) with enter true. To copy it: press_key cmd+d, then rename the copy. To move it: drag from its name to the name of a folder. For anything else, like Compress: click it with how \"right\"."
 } else {
-    " If that only selected it: to open it, click it with button double. To rename it, press_key f2, then type_text the new name (without a control) with enter true. To copy it: press_key ctrl+c, press_key ctrl+v, then rename the copy. To move it: drag from its name to the name of a folder."
+    " If that only selected it: to open it, click it with how \"double\". To rename it, press_key f2, then type_text the new name (without a control) with enter true. To copy it: press_key ctrl+c, press_key ctrl+v, then rename the copy. To move it: drag from its name to the name of a folder. For anything else, like Compress: click it with how \"right\"."
 };
 /// Where a file is saved. On a Mac only the name goes in there, and Zoop goes to the folder first.
 fn to_save(folder: &str) -> String {
@@ -119,6 +130,86 @@ fn unsaved(app: &str, title: &str) -> bool {
     let name = name.trim_end_matches(|c: char| c.is_ascii_digit() || c == ' ');
     writes(app) && matches!(name, "untitled" | "document" | "book" | "presentation")
         || app.eq_ignore_ascii_case("notepad.exe") && title.starts_with('*') && !title.contains('.')
+}
+/// A short window is shown whole after a step, and what the step did in it is easily missed.
+fn came_with_it(was: &str, now: &str) -> Option<String> {
+    // Numbers are given anew each time, and the cursor comes with every click.
+    let bare = |l: &str| -> String {
+        let l = l.replace(" focused", "");
+        let words = l.split(' ').filter(|w| {
+            !w.strip_prefix('#')
+                .is_some_and(|n| n.parse::<u64>().is_ok())
+        });
+        words.collect::<Vec<_>>().join(" ")
+    };
+    let mut had: Vec<String> = was.lines().skip(1).map(bare).collect();
+    let mut new = vec![];
+    for l in now.lines().skip(1).map(bare) {
+        match had.iter().position(|h| *h == l) {
+            Some(at) => drop(had.swap_remove(at)),
+            None => new.push(l),
+        }
+    }
+    let few = (1..4).contains(&new.len()) && new.iter().map(String::len).sum::<usize>() < 240;
+    few.then(|| format!(" New here now: {}.", new.join("; ")))
+}
+#[test]
+fn a_short_window_says_what_a_step_did() {
+    let was = "Window w-1: A (B)\nbutton \"Turn\" #1\ncheckbox \"Dark\" off";
+    let now = "Window w-1: A (B)\nbutton \"Turn\" #4 focused\ncheckbox \"Dark\" on\ntext: Edited";
+    assert_eq!(
+        came_with_it(was, now).unwrap(),
+        " New here now: checkbox \"Dark\" on; text: Edited."
+    );
+    assert_eq!(came_with_it(was, was), None);
+}
+/// What a key changed in a text of several lines.
+fn text_news(had: &str, has: &str) -> Option<String> {
+    if had == has || !had.trim().contains('\n') {
+        return None;
+    }
+    let without = |a: &'_ str, b: &str| -> Vec<String> {
+        let mut left: Vec<&str> = b.lines().map(str::trim).collect();
+        let mut out: Vec<&str> = a.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+        out.retain(|l| match left.iter().position(|o| o == l) {
+            Some(at) => {
+                left.remove(at);
+                false
+            }
+            None => true,
+        });
+        out.into_iter().map(str::to_owned).collect()
+    };
+    let (gone, come) = (without(had, has), without(has, had));
+    let say = |all: &[String]| -> String {
+        let all: Vec<_> = all
+            .iter()
+            .map(|l| format!("\"{}\"", short(l, 60)))
+            .collect();
+        all.join(" and ")
+    };
+    match (gone.as_slice(), come.as_slice()) {
+        ([_], [_]) => Some(format!(
+            " In the text {} became {}.",
+            say(&gone),
+            say(&come)
+        )),
+        ([_, ..], []) if gone.len() < 4 => {
+            Some(format!(" That deleted {} from the text.", say(&gone)))
+        }
+        _ => None,
+    }
+}
+#[test]
+fn a_small_change_in_a_text_is_said() {
+    let had = "Ana\nBen\nCarla\n";
+    let news = |has| text_news(had, has).unwrap_or_default();
+    assert_eq!(
+        news("An\nBen\nCarla\n"),
+        " In the text \"Ana\" became \"An\"."
+    );
+    assert_eq!(news("Ana\nBen\n"), " That deleted \"Carla\" from the text.");
+    assert_eq!(news(had), "");
 }
 /// Saving a document that is a file already only writes that file again.
 fn same_file(app: &str, title: &str) -> Option<String> {
@@ -356,7 +447,7 @@ pub fn tools(vision: bool) -> Vec<V> {
                 "Click a button, link, checkbox, tab or menu."
             },
             schema(
-                json!({"control":control(),"button":{"type":"string","enum":["left","right","double"],"description":"Default left. right opens its context menu. double opens a file or folder."}}),
+                json!({"control":control(),"how":{"type":"string","enum":["left","right","double"],"description":"Leave out for a normal click. double opens a file or folder. right opens the menu of a file or a text, e.g. to rename or compress it"}}),
                 &["control"],
             ),
         ),
@@ -364,7 +455,7 @@ pub fn tools(vision: bool) -> Vec<V> {
             "type_text",
             "Type text into a text box. Replaces what is in it.",
             schema(
-                json!({"text":text("Text to type. A table goes in at once: a tab between cells, a new line for each row"),"control":text("Name of the text box, e.g. Email. Or old words in a long text, to replace only them. Leave out to type where the cursor is."),"enter":{"type":"boolean","description":"Press Enter afterwards, e.g. to search or send"}}),
+                json!({"text":text("Text to type. A table goes in at once: a tab between cells, a new line for each row"),"control":text("Name of the text box, e.g. Email. Or old words in a long text: only they are replaced, or deleted with an empty text. Leave out to type where the cursor is."),"enter":{"type":"boolean","description":"Press Enter afterwards, e.g. to search or send"}}),
                 &["text"],
             ),
         ),
@@ -620,6 +711,10 @@ pub struct Simple {
     came: Option<std::time::Instant>,
     /// The question of the page that is in front of it.
     question: bool,
+    /// So has a menu, and what is behind it was not listed.
+    menu: bool,
+    /// The window as it was before the menu, and what the model has seen in it.
+    behind: Option<Behind>,
     /// The app of the window used last.
     app: String,
     /// And its title.
@@ -712,6 +807,23 @@ fn arg(args: &V, names: &[&str]) -> String {
         .unwrap_or_default()
 }
 /// The window a call names. Words like "current" mean the last one.
+/// How a click is made, and not what is clicked.
+fn click_kind(said: &str) -> bool {
+    let said = said.to_lowercase().replace('-', " ");
+    let said = said.trim_end_matches("click").trim();
+    let kinds = [
+        "",
+        "left",
+        "right",
+        "double",
+        "middle",
+        "primary",
+        "secondary",
+        "single",
+        "once",
+    ];
+    kinds.contains(&said)
+}
 fn window_of(args: &V) -> String {
     let w = arg(args, &["window", "window_id", "windowId", "app", "title"]);
     let filler = [
@@ -1220,6 +1332,72 @@ fn has(text: &str, words: &str) -> bool {
             .any(|w| MONEY.contains(&w))
             && amount(text)
 }
+/// A word that is in the window, for words that are not: one of them, or one spelt almost like it.
+fn nearly(v: &V, find: &str) -> Option<String> {
+    let words = |s: &str| -> Vec<String> {
+        let all = s.split(|c: char| !c.is_alphabetic());
+        all.filter(|w| w.chars().count() > 3)
+            .map(str::to_lowercase)
+            .collect()
+    };
+    let mut wanted = words(find);
+    wanted.sort_by_key(|w| std::cmp::Reverse(w.chars().count()));
+    let mut there = std::collections::HashSet::new();
+    for c in v["controls"].as_array()? {
+        for k in ["name", "value", "description"] {
+            // An address says a lot that nobody can see.
+            let said = string(&c[k]);
+            if !said.contains("://") {
+                there.extend(words(said));
+            }
+        }
+    }
+    let whole = wanted.iter().find(|w| there.contains(*w)).cloned();
+    whole.filter(|_| wanted.len() > 1).or_else(|| {
+        wanted.iter().find_map(|w| {
+            let far = match w.chars().count() {
+                ..5 => return None,
+                5..8 => 1,
+                _ => 2,
+            };
+            let near = there
+                .iter()
+                .filter(|t| t.chars().next() == w.chars().next())
+                .map(|t| (letters_apart(t, w), t))
+                .min()?;
+            (near.0 <= far).then(|| near.1.clone())
+        })
+    })
+}
+/// How many letters have to be put in, taken out or changed.
+fn letters_apart(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, x) in a.chars().enumerate() {
+        let mut before = row[0];
+        row[0] = i + 1;
+        for (j, y) in b.iter().enumerate() {
+            let change = before + usize::from(x != *y);
+            before = row[j + 1];
+            row[j + 1] = change.min(before + 1).min(row[j] + 1);
+        }
+    }
+    row[b.len()]
+}
+#[test]
+fn a_word_spelt_almost_like_it_is_found() {
+    let page = json!({"controls":[{"role":"link","name":"MIT license"},{"role":"statictext","value":"Due amounts and totals"},
+        {"role":"link","name":"Home","value":"https://a.com/colour"}]});
+    let found = |s| nearly(&page, s).unwrap_or_default();
+    assert_eq!(found("licence"), "license");
+    assert_eq!(found("the amounts to pay"), "amounts");
+    assert_eq!(found("color"), "");
+    assert_eq!(found("lake"), "");
+    assert_eq!(
+        (letters_apart("licence", "license"), letters_apart("ab", "")),
+        (1, 2)
+    );
+}
 /// The list of a window says that something in it is still on its way: "Loading...".
 fn loads(list: &str) -> bool {
     const WAIT: [&str; 8] = [
@@ -1335,6 +1513,86 @@ fn top_sheet(all: &[V], dialogs: bool) -> Option<(String, Vec<V>)> {
             (name, own.to_vec())
         })
     })
+}
+type Behind = ((String, String), std::collections::HashSet<String>);
+/// What is in the menu that is open over a window. A Mac tells of it inside of the window.
+fn open_menu(all: &[V]) -> Option<Vec<V>> {
+    let inside = |c: &V| c["inside"].as_u64().unwrap_or(0) as usize;
+    let off = |c: &V| {
+        let states = c["states"].as_array();
+        states.is_some_and(|a| a.iter().any(|s| s == "offscreen"))
+    };
+    let page = page_at(all).map(|p| p..=p + inside(&all[p]));
+    let depth = |c: &V| c["depth"].as_u64().unwrap_or(0);
+    let item = |i: usize| all[i]["role"] == "menuitem" && !off(&all[i]);
+    // The menu itself is only in the list when it has a name.
+    (0..all.len()).rev().find_map(|i| {
+        if !item(i) || page.as_ref().is_some_and(|p| p.contains(&i)) {
+            return None;
+        }
+        let around = (0..i).rev().find(|j| j + inside(&all[*j]) >= i)?;
+        // The list of a dropdown has a tool of its own, and the bar of an app is always there.
+        let role = string(&all[around]["role"]);
+        if matches!(role, "menubar" | "menuitem") || kind_of(role) == "dropdown" {
+            return None;
+        }
+        let deep = depth(&all[i]);
+        let first = (around + 1..=i).find(|j| item(*j) && depth(&all[*j]) == deep)?;
+        let mut own: Vec<V> = vec![];
+        for c in all[first..].iter().take_while(|c| depth(c) >= deep) {
+            let name = string(&c["name"]).trim();
+            // The menus inside of it are not open. With the option key some items are others, and
+            // those can have the same name.
+            if off(c) || name.is_empty() || own.last().is_some_and(|l| l["name"] == name) {
+                continue;
+            }
+            let mut one = c.clone();
+            if c["role"] == "menuitem" && inside(c) > 0 {
+                one["description"] = json!("opens more");
+            }
+            own.push(one);
+        }
+        (own.iter().filter(|c| c["ref"].is_string()).count() > 1).then_some(own)
+    })
+}
+#[test]
+fn an_open_menu_is_all_there_is() {
+    let item = |name: &str, off: bool| {
+        let states: &[&str] = if off { &["offscreen"] } else { &[] };
+        let depth = if off { 4 } else { 2 };
+        json!({"role":"menuitem","name":name,"ref":format!("@a:{name}"),"states":states,"depth":depth})
+    };
+    let mut more = item("Open With", false);
+    more["inside"] = json!(3);
+    let all = vec![
+        json!({"role":"window","name":"Papers","inside":12,"depth":0}),
+        json!({"role":"item","name":"a.txt","ref":"@a:1","depth":1}),
+        json!({"role":"menu","name":"list view","inside":9,"depth":1}),
+        item("Open", false),
+        more,
+        json!({"role":"menu","name":"Open With","inside":2,"states":["offscreen"],"depth":3}),
+        item("Notes", true),
+        item("Pages", true),
+        item("", false),
+        item("Compress", false),
+        item("Compress", false),
+        item("Rename", false),
+    ];
+    let names = |all: &[V]| -> Vec<String> {
+        let own = open_menu(all).unwrap_or_default();
+        own.iter().map(|c| string(&c["name"]).to_owned()).collect()
+    };
+    assert_eq!(names(&all), ["Open", "Open With", "Compress", "Rename"]);
+    // One without a name is not in the list itself, only what is in it.
+    let mut text = all.clone();
+    text[2] = json!({"role":"textfield","name":"text","ref":"@a:2","inside":9,"depth":1});
+    assert_eq!(names(&text), ["Open", "Open With", "Compress", "Rename"]);
+    // One of a page, the bar of an app, and the list of a dropdown.
+    for around in ["webarea", "menubar", "popupbutton"] {
+        let mut of = all.clone();
+        of[2]["role"] = json!(around);
+        assert!(open_menu(&of).is_none(), "{around}");
+    }
 }
 /// A window of a browser that has no page in it, and no message in front of it either.
 fn pageless(v: &V) -> bool {
@@ -1574,6 +1832,8 @@ impl Simple {
             failed: None,
             came: None,
             question: false,
+            menu: false,
+            behind: None,
             app: String::new(),
             title: String::new(),
             written: Default::default(),
@@ -1702,8 +1962,19 @@ impl Simple {
                     .any(|c| raw.contains(c));
                 // A failed step shows the window too, so the next one has fresh numbers.
                 if !blocked && !text.contains("Window w-") && !text.contains("Open windows:") {
-                    let now = match self.window.clone() {
-                        Some(w) => self.read(&w, "", 1).await,
+                    let gone = |e: &anyhow::Error| e.to_string().contains("Window unavailable");
+                    let mut now = None;
+                    if let Some(w) = self.window.clone() {
+                        match self.read(&w, "", 1).await {
+                            Err(e) if gone(&e) => self.leave(),
+                            shown => now = Some(shown),
+                        }
+                    }
+                    if now.is_none() && text.contains("Window unavailable") {
+                        text = "The window you worked in is closed now. Call read_window with one of these window ids, or open_app.".into();
+                    }
+                    let now = match now {
+                        Some(now) => now,
                         None => self.windows().await.map(|w| listing(&w)),
                     };
                     if let Ok(now) = now {
@@ -2152,6 +2423,15 @@ impl Simple {
                 string(&v["app"])
             ));
         }
+        // "licence" where the page says "license", or "due amount" where it says "due".
+        if let Ok(v) = &whole
+            && let Some(word) = nearly(v, find)
+        {
+            let part = self.show(v, id, &word, page);
+            return Ok(format!(
+                "Nothing says \"{find}\". This has \"{word}\":\n{part}"
+            ));
+        }
         let now = self.read_all(id).await?;
         // A site or an app has more than it shows, and a box to look for it.
         let look = self.search_box(id).map_or(String::new(), |name| {
@@ -2327,6 +2607,9 @@ impl Simple {
         };
         let new = words::unlisted(&now, &words::text(&old)).0;
         let gone = words::unlisted(&old, &words::text(&now)).0;
+        let shown = if self.full.0 == id { &*self.full.1 } else { "" };
+        let listed = shown.split(DRAWN).next().unwrap_or_default();
+        let (new, gone) = words::without_cuts(new, gone, listed);
         if new.is_empty() && gone.is_empty() {
             let moved = words::moved(&old, &now)?;
             return Some(format!(
@@ -2469,6 +2752,12 @@ impl Simple {
             save = MAC && name == "The panel \"save\"";
             filing = save || MAC && name == "The panel \"open\"";
         }
+        self.menu = false;
+        if MAC && let Some(on_top) = open_menu(&all) {
+            (panel, self.menu) = (true, true);
+            out += "A menu is open on top. click one of its items, or go on in the window: then it closes.\n";
+            all = on_top;
+        }
         self.saving = save.then(|| {
             let value = |c: &V| string(&c["value"]).to_owned();
             let is =
@@ -2498,7 +2787,15 @@ impl Simple {
                 out += &format!("{}\n", fresh().trim_start());
             }
         } else if files && !panel && find.is_empty() && page <= 1 {
-            out += GO;
+            out += if no_folder(title) { NO_FOLDER } else { GO };
+        }
+        let taken = |c: &V| {
+            let said = [&c["value"], &c["name"]].map(|s| string(s).to_lowercase());
+            said.iter()
+                .any(|s| s.contains("already exists") && s.contains("replace"))
+        };
+        if all.len() < 30 && all.iter().any(taken) {
+            out += TAKEN;
         }
         if v["filesLeftOut"] == true {
             out += "This folder has too many files to list them here.\n";
@@ -3511,7 +3808,8 @@ impl Simple {
             };
             self.remember(&wins);
             let before = std::mem::take(&mut self.seen);
-            let (full, told) = (std::mem::take(&mut self.full), self.told(&next));
+            let (mut full, mut told) = (std::mem::take(&mut self.full), self.told(&next));
+            let had_menu = self.menu;
             let mut now = self.read(&next, "", 1).await;
             // Finder's box for a new name is a window too, with nothing to read in it. So is the
             // one of a panel that asks for a folder: what is typed goes there from the panel.
@@ -3563,12 +3861,25 @@ impl Simple {
                     break;
                 }
             }
-            let news = self.news(&full, &next, &now);
+            // A menu came or went, and the window behind it is still the one the model knows.
+            if self.menu && !had_menu {
+                self.behind = Some((full.clone(), told.clone()));
+            } else if had_menu
+                && !self.menu
+                && let Some(b) = self.behind.take().filter(|b| b.0.0 == next)
+            {
+                (full, told) = b;
+            }
+            let news = self.news(&full, &next, &now).filter(|_| !self.menu);
             if news.is_some() {
                 self.tell(&next, &told);
             }
-            let now = news.unwrap_or(now);
             let mut note = note.to_owned();
+            let plain = !self.menu && !done.starts_with("Typed");
+            if news.is_none() && full.0 == next && note.is_empty() && plain {
+                note = came_with_it(&full.1, &now).unwrap_or_default();
+            }
+            let now = news.unwrap_or(now);
             if let Some(saved) = saving
                 .filter(|_| self.saving.is_none() && !self.typing.panel)
                 .and_then(|s| s.done(&self.title))
@@ -3590,6 +3901,24 @@ impl Simple {
         // The action itself went through: say so, whatever the look afterwards says.
         Ok(shown
             .unwrap_or_else(|e| format!("{done} The window could not be shown: {}", explain(&e))))
+    }
+    /// Closes the menu that is open. What is behind it was in the list before.
+    async fn leave_menu(&mut self) -> Result<()> {
+        let window = self.looked.0.clone();
+        let close = json!({"op":"press","windowId":window,"key":"escape"});
+        self.engine(close).await?;
+        // It fades away.
+        for _ in 0..5 {
+            self.read(&window, "", 1).await?;
+            if !self.menu {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(120)).await;
+        }
+        if let Some((_, told)) = self.behind.take() {
+            self.tell(&window, &told);
+        }
+        Ok(())
     }
     /// The one control a call names, in the window as it was shown last.
     async fn control(&mut self, args: &V, kind: Kind) -> Result<Control> {
@@ -3630,6 +3959,15 @@ impl Simple {
                 found.len(),
                 which.join(" or ")
             )
+        }
+        // A click beside a menu closes it, and what is behind it was in the list before.
+        if self.menu && self.looked.0 == window {
+            self.leave_menu().await?;
+            if let [one] = self.named(&window, &name, kind).as_slice()
+                && one.shown
+            {
+                return Ok(one.clone());
+            }
         }
         let mut now = self.read(&window, "", 1).await?;
         // Only what the model has seen is used: it may be another thing with this name.
@@ -3681,7 +4019,7 @@ impl Simple {
             );
         }
         if kind == Kind::Field && self.typing.fields == 0 && !self.typing.page {
-            bail!("{NO_TEXT_BOX} {}\n{now}", self.openers(&window));
+            bail!("{NO_TEXT_BOX} {}\n{now}", self.openers(&window, ""));
         }
         // Words that were read are named as if they were a button.
         let words = plain(
@@ -3851,7 +4189,7 @@ impl Simple {
                     "decimal separator",
                     "decimal",
                 ],
-                "%" => &["%", "per cent", "percent"],
+                "%" => &["%", "per cent", "percent", "percentage"],
                 "(" => &["(", "open parenthesis", "left parenthesis"],
                 ")" => &[")", "close parenthesis", "right parenthesis"],
                 other => return button(&[other]),
@@ -3869,7 +4207,14 @@ impl Simple {
         let keys: Option<Vec<_>> = typed.map(key).collect();
         Some(clear.into_iter().chain(keys?).cloned().collect())
     }
-    fn openers(&self, window: &str) -> String {
+    fn openers(&self, window: &str, text: &str) -> String {
+        // Numbers for a calculator, with a sign it has no button for.
+        let none = |c: &char| !c.is_whitespace() && self.keypad(window, &c.to_string()).is_none();
+        if self.keypad(window, "1").is_some()
+            && let Some(sign) = text.chars().find(none)
+        {
+            return format!("Its buttons can be pressed this way, but it has none for \"{sign}\".");
+        }
         let names: Vec<String> = self
             .controls
             .iter()
@@ -4001,6 +4346,9 @@ impl Simple {
             (self.refused, self.ended) = (None, None);
         }
         self.typed |= matches!(name, "select_option" | "drag");
+        if self.menu && matches!(name, "type_text" | "select_option" | "drag" | "scroll") {
+            self.leave_menu().await?;
+        }
         let text = match name {
             "list_windows" => {
                 let wins = self.windows().await?;
@@ -4057,15 +4405,26 @@ impl Simple {
                 self.look_for(&id, &find, part).await?
             }
             "click" => {
+                let mut named = args.clone();
+                let said = [arg(args, &["how"]), arg(args, &["button"])];
+                let kind = said.iter().find(|s| click_kind(s) && !s.is_empty());
+                let kind = kind.map_or(String::new(), |k| k.to_lowercase());
                 // Small models give the name of a button as "button".
-                let (button, mut named) = (arg(args, &["button"]), args.clone());
-                let side = matches!(
-                    button.to_lowercase().as_str(),
-                    "" | "left" | "right" | "double" | "middle" | "primary" | "secondary"
-                );
-                if !side && (wanted(args).is_empty() || wanted(args) == button) {
-                    named["control"] = json!(button);
-                    named["button"] = V::Null;
+                if let Some(name) = said.iter().find(|s| !click_kind(s)) {
+                    let other = wanted(args);
+                    let mut take = other.is_empty();
+                    if !take && plain(&other) != plain(name) {
+                        let window = self.target(&window_of(args)).await?;
+                        let has = |n: &str| !self.named(&window, n, Kind::Any).is_empty();
+                        take = has(name);
+                        ensure!(
+                            !(take && has(&other)),
+                            "Is it \"{name}\" or \"{other}\"? Nothing was clicked. Give only control, with the name of the one to click."
+                        );
+                    }
+                    if take {
+                        named["control"] = json!(name);
+                    }
                 }
                 let args = &named;
                 // File > Save is the menu bar, unless something here has that very name.
@@ -4077,9 +4436,10 @@ impl Simple {
                     }
                 }
                 let c = self.control(args, Kind::Any).await?;
-                let button = arg(args, &["button"]).to_lowercase();
-                let right = button == "right";
-                let double = button.contains("double") || c.role == TEMPLATE && !right;
+                // In a menu every click only picks.
+                let pick = c.role == "menuitem";
+                let right = !pick && (kind.contains("right") || kind == "secondary");
+                let double = !pick && (kind.contains("double") || c.role == TEMPLATE && !right);
                 let mut ask = json!({"op":"click","ref":c.reference});
                 if let Some(spot) = &c.spot {
                     ask = point(&c, spot);
@@ -4123,7 +4483,11 @@ impl Simple {
                 } else {
                     450
                 };
-                let done = if double { "Double-clicked" } else { "Clicked" };
+                let done = match (double, right) {
+                    (true, _) => "Double-clicked",
+                    (_, true) => "Right-clicked",
+                    _ => "Clicked",
+                };
                 let mut done = format!("{done} {}.", c.called());
                 if kind_of(&c.role) == "dropdown" && c.role != TYPED && !right {
                     done += " To choose from it, call select_option with one of its options.";
@@ -4133,7 +4497,16 @@ impl Simple {
                 if file && !double && !right {
                     done += ITEM;
                 }
-                self.after(&done, wait).await?
+                let shown = self.after(&done, wait).await?;
+                let named = |o: &Control| o.window == c.window && o.label == RENAMED;
+                if right && !self.menu && MAC {
+                    let none = format!("{done}{NO_MENU}");
+                    return Ok((shown.replacen(&done, &none, 1), None));
+                }
+                match pick && self.controls.iter().any(named) {
+                    true => shown.replacen(&done, &format!("{done}{NEW_NAME}"), 1),
+                    false => shown,
+                }
             }
             "type_text" => {
                 let shown = self.type_text(args).await?;
@@ -4265,13 +4638,22 @@ impl Simple {
                         press["into"] = json!(one.reference);
                     }
                 }
+                let folder = match MAC {
+                    true => key == "cmd+shift+n" && app == "finder",
+                    false => key == "ctrl+shift+n" && app == "explorer.exe",
+                };
+                ensure!(
+                    !(folder && no_folder(&self.title)),
+                    "Nothing was pressed. {}",
+                    NO_FOLDER.trim_end()
+                );
                 self.boxed = None;
+                let had = self.text_in_use(&id);
                 let pressed = self.engine(press).await?;
                 self.typed |= matches!(key.as_str(), "cmd+v" | "ctrl+v" | "cmd+s" | "ctrl+s");
                 // Finder names a file with return, where one may expect it to open.
                 let panel = self.typing.panel && self.typing.window == id;
                 let naming = MAC && key == "return" && app == "finder" && !typing && !panel;
-                let folder = MAC && key == "cmd+shift+n" && app == "finder";
                 // Select all, copy, paste and the like leave the cursor where it is.
                 let stays = key.rsplit('+').next().is_some_and(|k| {
                     matches!(
@@ -4292,7 +4674,7 @@ impl Simple {
                 });
                 // Where the cursor went after this, only the window itself can say.
                 if key == "tab" || naming || folder || key == "f2" {
-                    self.cursor = Some(id);
+                    self.cursor = Some(id.clone());
                 } else if key == "escape" || key.contains('+') && !stays {
                     self.cursor = None;
                 }
@@ -4314,7 +4696,13 @@ impl Simple {
                 } else if folder {
                     done += NEW_FOLDER;
                 }
-                let shown = self.after(&done, wait).await?;
+                let mut shown = self.after(&done, wait).await?;
+                // One letter less in a long text is easily missed.
+                if let (Some(had), Some(has)) = (had, self.text_in_use(&id))
+                    && let Some(note) = text_news(&had, &has)
+                {
+                    shown = shown.replacen(&done, &format!("{done}{note}"), 1);
+                }
                 if naming {
                     return Ok((shown.replacen(SAME, "", 1), None));
                 }
@@ -4785,6 +5173,11 @@ impl Simple {
                     tokio::time::sleep(Duration::from_millis(300)).await;
                     now = self.read(&id, "", 1).await;
                 }
+                // An app can show one for a moment that makes way for the real one.
+                let wins = self.windows().await?;
+                if now.is_err() && wins.iter().all(|w| w["windowId"] != id.as_str()) {
+                    continue;
+                }
                 return Ok(self.of_file(format!("{done}\n{}", now?)));
             }
             // Its window has another name.
@@ -4809,7 +5202,10 @@ impl Simple {
     /// Small models put the folder of the task before the name of an app too.
     async fn app_named(&mut self, path: &str, name: &str, none: String) -> Result<String> {
         ensure!(installed(name).is_ok() && place(name).is_none(), none);
-        let shown = Box::pin(self.open_app(name)).await?;
+        // On Windows only the attempt tells whether there is such an app.
+        let Ok(shown) = Box::pin(self.open_app(name)).await else {
+            bail!(none);
+        };
         Ok(format!(
             "There is no file {path}, but an app has that name. {shown}"
         ))
@@ -5457,8 +5853,23 @@ impl Simple {
                     self.act(key, press).await?;
                 }
                 let done = format!("Pressed the buttons for \"{}\".", short(&text, 60));
-                return self.after(&done, 400).await;
+                let shown = self.after(&done, 400).await?;
+                // The same sum once more changes nothing, and that must not read like a failure.
+                let mut own = self.full.1.lines().filter_map(|l| l.strip_prefix("text: "));
+                return Ok(match (own.next(), shown.split_once('\n')) {
+                    (Some(says), Some((_, rest))) => {
+                        format!("{done} It shows now: {}.\n{rest}", short(says, 200))
+                    }
+                    _ => shown,
+                });
             }
+        }
+        // The address bar of Windows' file manager goes nowhere when it is only written to.
+        if self.app == "explorer.exe"
+            && loose(&wanted(args)) == "address bar"
+            && let Some(path) = place(&text)
+        {
+            return Box::pin(self.open_app(&path)).await;
         }
         let place = text.trim();
         let full = place.starts_with('/') || place.starts_with("~/");
@@ -5527,9 +5938,8 @@ impl Simple {
             let at = c.inner.as_ref().unwrap_or(&c.reference);
             let had = self.texts.iter().find(|(r, _)| r == at);
             let had = had.map_or(String::new(), |(_, all)| all.clone());
-            if self.refused.take().as_ref() == Some(&key)
-                && let Some(new_line) = self.ended.take()
-            {
+            let again = self.refused.take().as_ref() == Some(&key);
+            if again && let Some(new_line) = self.ended.take() {
                 // They went to the end of it, and name the box all the same: it is to be added.
                 let window = json!(c.window);
                 let whole_line = had.trim().contains('\n') && !had.ends_with(['\n', '\r']);
@@ -5607,9 +6017,16 @@ impl Simple {
                     true => format!("control=\"the words that are there now\" text=\"{new}\""),
                     false => format!("control=\"{line}\" text=\"the new words\""),
                 };
+                // Said the first time, small models do that, and the text of the user is gone.
+                let none = match again {
+                    true => format!(
+                        "\nOnly if the user asked for all of it to be deleted: click {}, press_key {all}, press_key delete.",
+                        c.called()
+                    ),
+                    false => String::new(),
+                };
                 bail!(
-                    "Not typed: it would delete {gone}, and that was there before you. The text is still as it was.{fresh}\nIf it is one more line here: press_key {end}, then type_text without control.\nIf it takes the place of some words here: type_text {words}.\nOnly if the user wants all of it deleted: click {}, press_key {all}, press_key delete.",
-                    c.called()
+                    "Not typed: it would delete {gone}, and that was there before you. The text is still as it was.{fresh}\nIf it is one more line here: press_key {end}, then type_text without control.\nIf it takes the place of some words here: type_text {words}.{none}"
                 );
             }
         }
@@ -5713,7 +6130,7 @@ impl Simple {
             ensure!(
                 ready || t.page || t.fields > 0,
                 "{NO_TEXT_BOX} {}",
-                self.openers(&window)
+                self.openers(&window, &text)
             );
             ensure!(ready || t.fields == 0, "{}", self.which_box(&window));
             let again = self.box_again(&window);
@@ -5838,6 +6255,18 @@ impl Simple {
         );
         Ok(hits.pop())
     }
+    /// The whole text of the box with the cursor.
+    fn text_in_use(&self, window: &str) -> Option<String> {
+        let on = |c: &&Control| c.window == window && c.state.contains(" focused");
+        let c = self
+            .controls
+            .iter()
+            .filter(on)
+            .find(|c| is_field(&c.role))?;
+        let at = c.inner.as_ref().unwrap_or(&c.reference);
+        let text = self.texts.iter().find(|(r, _)| r == at)?;
+        Some(text.1.clone())
+    }
     /// Other words take the place of these. The rest of the text stays, with how it looks.
     async fn change_part(
         &mut self,
@@ -5856,11 +6285,21 @@ impl Simple {
         } else {
             press["text"] = json!(new);
         }
+        // A line that goes leaves no empty one behind.
+        let had = self.texts.iter().find(|(r, _)| *r == at);
+        let line = had.is_some_and(|(_, all)| all.lines().skip(1).any(|l| l.trim() == old));
         self.act(c, press).await?;
+        if new.is_empty() && line {
+            let press = json!({"op":"press","windowId":c.window,"key":"backspace"});
+            self.engine(press).await?;
+        }
         self.boxed = None;
         self.on(&c.window.clone());
         self.cursor = Some(c.window.clone());
         let mut done = format!("Changed \"{}\" to \"{}\".", short(old, 80), short(new, 80));
+        if new.is_empty() {
+            done = format!("Deleted \"{}\".", short(old, 80));
+        }
         if MAC && !validation::browser(&self.app) && writes(&self.app) {
             done += " To save it: press_key cmd+s.";
         } else if writes(&self.app) {
@@ -6579,7 +7018,10 @@ mod tests {
                     "click" if r["ref"] == "@a:1" && wins.lock().unwrap()[0]["over"] == "w-1" => {
                         json!({"ok":false,"error":{"message":"Nothing was done (MESSAGE_FIRST)"}})
                     }
-                    _ => {
+                    op => {
+                        if op == "press" && r["key"] == "escape" {
+                            view.lock().unwrap().retain(|c| c["role"] != "menuitem");
+                        }
                         log.lock().unwrap().push(r);
                         json!({"ok":true})
                     }
@@ -6835,6 +7277,34 @@ mod tests {
         let (text, _, failed) = s.call("click", &json!({"control":"Delete"})).await;
         assert!(!failed, "{text}");
         assert_eq!(log.lock().unwrap()[0]["ref"], "@a:2");
+    }
+    #[cfg(target_os = "macos")]
+    #[tokio::test(start_paused = true)]
+    async fn a_menu_is_all_there_is_until_it_is_left() {
+        let file = |name: &str| json!({"role":"treeitem","name":name,"ref":format!("@a:{name}"),"depth":1});
+        let (mut s, view, _, log) = scene(json!([
+            {"role":"window","name":"T","inside":4,"depth":0}, file("a.txt"), file("b.txt")]));
+        s.call("read_window", &json!({})).await;
+        let item = |name: &str| json!({"role":"menuitem","name":name,"ref":format!("@m:{name}"),"depth":2});
+        let menu = [item("Open"), item("Rename")];
+        view.lock().unwrap().extend(menu.clone());
+        let right = json!({"control":"a.txt","how":"right"});
+        let (text, _, failed) = s.call("click", &right).await;
+        assert!(!failed && text.starts_with("Right-clicked"), "{text}");
+        assert!(
+            text.contains("menu item \"Rename\"") && !text.contains("b.txt"),
+            "{text}"
+        );
+        // In a menu every click only picks.
+        s.call("click", &json!({"control":"Rename","how":"right"}))
+            .await;
+        assert_eq!(log.lock().unwrap().last().unwrap()["op"], "click");
+        // What is behind it was seen before it came, so this is done at once.
+        let (text, _, failed) = s.call("click", &json!({"control":"b.txt"})).await;
+        assert!(!failed, "{text}");
+        let log = log.lock().unwrap();
+        assert_eq!(log[log.len() - 2]["key"], "escape");
+        assert_eq!(log[log.len() - 1]["ref"], "@a:b.txt");
     }
     #[tokio::test(start_paused = true)]
     async fn twins_are_named_by_their_row() {
@@ -8002,7 +8472,8 @@ mod tests {
                 json!({"part":"Tuesday","text":"Friday"}),
             ),
             ("Ana", "Eva", json!({"part":"Ana","text":"Eva"})),
-            ("Time: 10", "", json!({"part":"Time: 10","key":"backspace"})),
+            // Its empty line goes with it.
+            ("Time: 10", "", json!({"key":"backspace"})),
             (
                 "Time: 10",
                 "Time: 9\nEnd: 12",
@@ -8011,10 +8482,16 @@ mod tests {
         ] {
             let call = json!({"control":control,"text":new,"enter":true});
             let (text, _, failed) = s.call("type_text", &call).await;
-            assert!(!failed && text.contains("Changed"), "{control}: {text}");
             let sent = log.lock().unwrap();
             let press = sent.iter().rfind(|r| r["op"] == "press").unwrap();
-            assert_eq!(press["into"], "@a:1");
+            if new.is_empty() {
+                assert!(!failed && text.contains("Deleted"), "{control}: {text}");
+                let before = sent.iter().rfind(|r| r["part"] == control).unwrap();
+                assert!(before["into"] == "@a:1" && press["part"].is_null());
+            } else {
+                assert!(!failed && text.contains("Changed"), "{control}: {text}");
+                assert_eq!(press["into"], "@a:1");
+            }
             for (k, v) in want.as_object().unwrap() {
                 assert_eq!(&press[k], v, "{control}");
             }

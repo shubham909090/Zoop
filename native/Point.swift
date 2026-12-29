@@ -44,7 +44,7 @@ if CommandLine.arguments.dropFirst().first == "--words" {
           let picture = picture(of: id, size: bounds.size) else { exit(2) }
     guard let lines = read(picture) else { exit(3) }
     var found: [[String:Any]] = []
-    for line in lines.prefix(600) {
+    for (line, place) in lines.prefix(600) {
         guard let best = line.topCandidates(1).first, best.confidence >= 0.3 else { continue }
         // What stands apart in one line is not one thing: columns, or buttons next to each other.
         var part: [(String,CGRect)] = []
@@ -58,7 +58,8 @@ if CommandLine.arguments.dropFirst().first == "--words" {
         }
         for word in best.string.split(separator:" ") {
             guard let at = (try? best.boundingBox(for: word.startIndex..<word.endIndex))?.boundingBox else { continue }
-            let box = CGRect(x:at.minX*bounds.width,y:(1-at.maxY)*bounds.height,width:at.width*bounds.width,height:at.height*bounds.height)
+            let (wide, high) = (bounds.width * place.width, bounds.height * place.height)
+            let box = CGRect(x:place.minX*bounds.width+at.minX*wide,y:place.minY*bounds.height+(1-at.maxY)*high,width:at.width*wide,height:at.height*high)
             if let last = part.last, box.minX - last.1.maxX > box.height * 0.9 { end() }
             part.append((String(word),box))
         }
@@ -82,7 +83,24 @@ if CommandLine.arguments.dropFirst().first == "--words-ready" {
     guard let image = page.makeImage(), let lines = read(image), !lines.isEmpty else { exit(3) }
     exit(0)
 }
-func read(_ picture: CGImage) -> [VNRecognizedTextObservation]? {
+/// The lines of a picture, each with the part of it that it was read in.
+func read(_ picture: CGImage) -> [(VNRecognizedTextObservation, CGRect)]? {
+    let whole = CGRect(x: 0, y: 0, width: 1, height: 1)
+    guard let all = lines(in: picture) else { return nil }
+    // Now and then the reader takes a picture for one that is upside down, and reads nonsense.
+    func turned(_ line: VNRecognizedTextObservation) -> Bool { line.topLeft.x > line.topRight.x }
+    let wrong = all.filter(turned).count
+    guard wrong * 2 > all.count else { return all.filter { !turned($0) }.map { ($0, whole) } }
+    let half = CGFloat(picture.height / 2)
+    let parts = [CGRect(x: 0, y: 0, width: CGFloat(picture.width), height: half),
+        CGRect(x: 0, y: half, width: CGFloat(picture.width), height: CGFloat(picture.height) - half)]
+    return parts.flatMap { part -> [(VNRecognizedTextObservation, CGRect)] in
+        let at = CGRect(x: 0, y: part.minY / CGFloat(picture.height), width: 1, height: part.height / CGFloat(picture.height))
+        let found = picture.cropping(to: part).flatMap { lines(in: $0) } ?? []
+        return found.filter { !turned($0) }.map { ($0, at) }
+    }
+}
+func lines(in picture: CGImage) -> [VNRecognizedTextObservation]? {
     let request = VNRecognizeTextRequest()
     request.recognitionLevel = .accurate
     // Names, codes and numbers stay as they are.

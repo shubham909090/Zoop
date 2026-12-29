@@ -256,6 +256,50 @@ pub fn text(seen: &V) -> String {
     let all: Vec<_> = items(seen).map(|i| string(&i["text"])).collect();
     all.join(" ")
 }
+/// A cursor or a selection makes the reader lose a letter: "arla" for "Carla". Takes out what is
+/// only part of a word that the list of the window still has, and that word where it seems gone.
+pub fn without_cuts(
+    mut new: Vec<Vec<Spot>>,
+    mut gone: Vec<Vec<Spot>>,
+    listed: &str,
+) -> (Vec<Vec<Spot>>, Vec<Vec<Spot>>) {
+    let listed = split(listed);
+    let mut whole = std::collections::HashSet::new();
+    let mut cut = |s: &Spot| {
+        let own = split(&s.text);
+        let full: Option<Vec<_>> = own
+            .iter()
+            .map(|w| {
+                let letters = w.chars().count() > 1 && w.chars().all(char::is_alphabetic);
+                let part = |l: &&String| {
+                    let more = l.chars().count() - w.chars().count().min(l.chars().count());
+                    more <= 1 && (l.starts_with(w.as_str()) || l.ends_with(w.as_str()))
+                };
+                listed.iter().filter(|_| letters).find(part)
+            })
+            .collect();
+        let cut = full.as_ref().is_some_and(|f| !f.is_empty());
+        whole.extend(full.into_iter().flatten().cloned());
+        cut
+    };
+    let drop = |rows: &mut Vec<Vec<Spot>>, out: &mut dyn FnMut(&Spot) -> bool| {
+        rows.iter_mut().for_each(|r| r.retain(|s| !out(s)));
+        rows.retain(|r| !r.is_empty());
+    };
+    drop(&mut new, &mut cut);
+    drop(&mut gone, &mut |s| {
+        split(&s.text).iter().all(|w| whole.contains(w))
+    });
+    // Something can cover a name for a moment, or be drawn next to it: "Plan.txt v".
+    if new.is_empty() {
+        drop(&mut gone, &mut |s| {
+            let own = split(&s.text);
+            own.iter()
+                .all(|w| w.chars().count() == 1 || listed.contains(w))
+        });
+    }
+    (new, gone)
+}
 /// The rows that are in another order now, as they are now.
 pub fn moved(old: &V, now: &V) -> Option<String> {
     let lines = |v: &V| -> Vec<String> { rows(v).iter().map(|r| line(r)).collect() };
@@ -465,6 +509,30 @@ fn what_the_list_has_is_left_out() {
     let icon = json!({"items":[{"text":"E Text Box","words":[],"x":1,"y":1,"w":40,"h":14}]});
     assert_eq!(unlisted(&icon, "link Text Box").1, 0);
     assert_eq!(unlisted(&icon, "link Text").1, 1);
+}
+#[test]
+fn a_word_the_reader_cut_is_no_news() {
+    let seen = |all: &[&str]| {
+        let line =
+            |(i, t): (usize, &&str)| json!({"text":t,"words":[],"x":1,"y":i * 20,"w":40,"h":14});
+        let items: Vec<V> = all.iter().enumerate().map(line).collect();
+        json!({ "items": items })
+    };
+    let news = |old: &[&str], now: &[&str]| {
+        let (old, now) = (seen(old), seen(now));
+        let new = unlisted(&now, &text(&old)).0;
+        let gone = unlisted(&old, &text(&now)).0;
+        let (new, gone) = without_cuts(new, gone, "Ana Ben Carla Gita Saved");
+        (new.len(), gone.len())
+    };
+    assert_eq!(
+        news(&["Ana", "Carla", "Gita"], &["na", "arla", "ita"]),
+        (0, 0)
+    );
+    assert_eq!(news(&["Ana", "Carla"], &["Ana", "Carla", "Copied"]), (1, 0));
+    assert_eq!(news(&["Ana v", "Ben"], &["Ben"]), (0, 0));
+    // A word that really left, and a number that changed.
+    assert_eq!(news(&["Ana", "Ben", "10"], &["Ana", "100"]), (1, 2));
 }
 #[test]
 fn another_order_is_told() {

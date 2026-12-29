@@ -97,6 +97,7 @@ const pages = {
   // Its message comes when the next step is on its way.
   '/late': `<title>Late shop</title><h1>Late shop</h1><button onclick="setTimeout(()=>alert('Lamp added'),4000)">Add lamp</button> <button onclick="did('cart');document.querySelector('p').textContent='Total 45'">Open cart</button><p>Closed</p>`,
   '/ask': `<title>Cart</title><h1>Cart</h1><button onclick="say(confirm('Empty the cart?')?'Emptied':'Kept')">Empty</button> <button onclick="say('List '+prompt('Name of the list?'))">Name it</button><p>Three things</p><script>const say=(t)=>{document.querySelector('p').textContent=t;did(t)}</script>`,
+  '/twins': `<title>Shelf</title><h1>Shelf</h1><p><label>Pieces <input type=number value=1 min=1></label><p>${[1, 2, 3].map((n) => `<button onclick="did('put ${n} x'+document.querySelector('input').value)">Put</button>`).join(' ')}`,
   '/theirs': `<title>Of the person</title><h1>Of the person</h1>`,
   '/slow': `<title>Report</title><h1>Report</h1><button onclick="setTimeout(()=>{document.querySelector('p').textContent='Report ready: 42 pages'},2500)">Make report</button><p>Nothing yet</p>`,
 };
@@ -295,6 +296,17 @@ await job('a double click, and Enter after typing', async () => {
   await pause(1500);
 });
 
+await job('a number box, and one of three equal buttons', async () => {
+  let r = await call('open_website', { url: `${site}/twins` });
+  r = await call('type_text', { control: 'Pieces', text: '4' });
+  need(!r.failed, 'the number was not typed');
+  r = await call('click', { control: 'Put' });
+  const all = [...r.text.matchAll(/^button "Put" (#\d+)/gm)].map((m) => m[1]);
+  need(r.failed && all.length === 3, 'it did not ask which one');
+  r = await call('click', { control: `Put ${all[1]}` });
+  need(!r.failed && await has('put 2 x4'), `the page got: ${done.at(-1)}`);
+});
+
 await job('an app that is already open', async () => {
   let r = await call('open_app', { name: win ? 'Notepad' : 'TextEdit' });
   need(!r.failed && /window of your own/.test(r.text) && /in-front/.test(r.text), 'no window of its own, or the one of the person is not named');
@@ -348,6 +360,12 @@ await job('calculator', async () => {
     need(!r.failed, `no ${key}`);
   }
   need(/\b12\b/.test(r.text), '7 + 5 is not 12 here');
+  // All of a sum at once, and the same one again.
+  for (let i = 0; i < 2; i++) {
+    r = await call('type_text', { text: '240*15%=' });
+    need(!r.failed && /It shows now: .*\b36\b/.test(r.text), '15 % of 240 is not 36 here');
+  }
+  await call('type_text', { text: '7+5=' });
   // A Store app sleeps while it is minimized.
   r = await call('click', { control: r.text.match(/button "(Minimize[^"]*)"/)?.[1] ?? 'minimize' });
   await pause(6000);
@@ -378,6 +396,23 @@ await job('go to a folder and rename a file', async () => {
   await call('press_key', { key: win ? 'f2' : 'enter' });
   await call('type_text', { text: file.replace('bills', 'January bills'), enter: true });
   need(await until(() => existsSync(join(place, 'January bills.txt'))), 'the file has not got its new name');
+});
+
+await job('the menu of a file', async () => {
+  const place = join(folder, 'Papers');
+  writeFileSync(join(place, 'notes.txt'), 'Milk');
+  let r = await call('open_app', { name: place });
+  const file = /notes\.txt/.test(r.text) ? 'notes.txt' : 'notes';
+  r = await call('click', { control: file, how: 'right' });
+  need(!r.failed && /Rename/.test(r.text), 'its menu is not shown');
+  r = await call('click', { control: 'Rename' });
+  need(!r.failed, 'the menu took no click');
+  r = await call('type_text', { text: file.replace('notes', 'old notes'), enter: true });
+  need(await until(() => existsSync(join(place, 'old notes.txt'))), 'the file has not got its new name');
+  // One that nobody used goes away with the next step.
+  await call('click', { control: file.replace('notes', 'old notes'), how: 'right' });
+  r = await call('open_app', { name: place });
+  need(!r.failed && /old notes/.test(r.text), 'the menu is in the way');
 });
 
 await job('read a long file to its end, change one line, save it', async () => {
@@ -413,7 +448,7 @@ await job('open a file by its path, and one that is not there', async () => {
 await job('make a folder', async () => {
   const papers = join(folder, 'Papers');
   let r = await call('open_app', { name: papers });
-  const way = r.text.match(/To make a new folder here: (click|press_key) ([^\n]+?)\.(?:\n|$)/);
+  const way = r.text.match(/To make a new folder here: (click|press_key) ([^\n]+?)\.(?:\s|$)/);
   need(way, 'the way is not told');
   r = way[1] === 'click' ? await call('click', { control: way[2] }) : await call('press_key', { key: way[2] });
   need(!r.failed, 'no new folder came');

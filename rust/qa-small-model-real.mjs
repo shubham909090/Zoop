@@ -194,7 +194,11 @@ async function run([name, task, want]) {
     if (res.error) { row.stopped = res.error; break; }
     row.tokens = Math.max(row.tokens, res.prompt_eval_count ?? 0);
     messages.push(res.message);
-    if (!res.message.tool_calls?.length) { answer = res.message.content; break; }
+    if (!res.message.tool_calls?.length) {
+      answer = res.message.content;
+      if (!answer.trim()) console.log(`NO ANSWER ${JSON.stringify({ ...res, context: undefined })}`);
+      break;
+    }
     for (const { function: f } of res.message.tool_calls) {
       const t = Date.now(), { result, error } = await rpc('tools/call', { name: f.name, arguments: f.arguments });
       const said = result?.content?.[0]?.text ?? 'Error: ' + error?.message;
@@ -207,11 +211,11 @@ async function run([name, task, want]) {
   if (row.steps >= most) row.stopped = 'too many steps';
   row.seconds = Math.round((Date.now() - start) / 1000);
   row.model = Math.round(row.model / 1000);
-  await rpc('tools/call', { name: 'clean_up', arguments: {} });
+  const tidied = (await rpc('tools/call', { name: 'clean_up', arguments: {} })).result?.content?.[0]?.text;
   // Nothing that this job opened may stay.
   const stays = (await windows()).filter((l) => !before.includes(id(l)));
   row.left = stays.length;
-  if (stays.length) console.log(`STILL OPEN\n${stays.join('\n')}`);
+  if (stays.length) console.log(`STILL OPEN\n${stays.join('\n')}\n${tidied}`);
   p.kill();
   try { row.ok = want instanceof RegExp ? want.test(answer) : !!want(answer); } catch {}
   console.log(`${row.ok ? 'ok ' : 'NOT'} ${answer.slice(0, 400)}\n${JSON.stringify(row)}`);
