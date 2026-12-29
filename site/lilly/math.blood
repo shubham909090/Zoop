@@ -1,0 +1,111 @@
+namespace lilly
+
+@derive(Copy)
+pub struct V3 { x: f32, y: f32, z: f32 }
+
+pub fn v3(x: f32, y: f32, z: f32) -> V3 { V3 { x: x, y: y, z: z } }
+pub fn add(a: V3, b: V3) -> V3 { v3(a.x + b.x, a.y + b.y, a.z + b.z) }
+pub fn sub(a: V3, b: V3) -> V3 { v3(a.x - b.x, a.y - b.y, a.z - b.z) }
+pub fn mul(a: V3, k: f32) -> V3 { v3(a.x * k, a.y * k, a.z * k) }
+pub fn dot(a: V3, b: V3) -> f32 { a.x * b.x + a.y * b.y + a.z * b.z }
+pub fn cross(a: V3, b: V3) -> V3 {
+    v3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)
+}
+pub fn length(a: V3) -> f32 { std.f32.sqrt(dot(a, a)) }
+pub fn unit(a: V3) -> V3 {
+    let l: f32 = length(a)
+    if l < 0.000001 { v3(0.0, 0.0, 1.0) } else { mul(a, 1.0 / l) }
+}
+pub fn mix(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+pub fn mix3(a: V3, b: V3, t: f32) -> V3 { v3(mix(a.x, b.x, t), mix(a.y, b.y, t), mix(a.z, b.z, t)) }
+pub fn clamp01(x: f32) -> f32 { std.f32.max(0.0, std.f32.min(1.0, x)) }
+/// From 0 at `a` to 1 at `b`, starting and ending softly.
+pub fn ramp(a: f32, b: f32, x: f32) -> f32 {
+    let t: f32 = clamp01((x - a) / (b - a))
+    t * t * (3.0 - 2.0 * t)
+}
+/// The same, but a little too far and back again: for things that land.
+pub fn land(a: f32, b: f32, x: f32) -> f32 {
+    let t: f32 = clamp01((x - a) / (b - a)) - 1.0
+    1.0 + t * t * (2.4 * t + 1.4)
+}
+pub fn part(x: f32) -> f32 { x - std.f32.floor(x) }
+/// A number that looks random, always the same for the same `n`.
+pub fn dice(n: f32) -> f32 { part(std.f32.sin(n * 12.9898 + 4.137) * 4375.85) }
+
+@derive(Copy)
+pub struct Quat { x: f32, y: f32, z: f32, w: f32 }
+
+pub fn turn(axis: V3, angle: f32) -> Quat {
+    let (s, c) = std.f32.sin_cos(angle * 0.5)
+    Quat { x: axis.x * s, y: axis.y * s, z: axis.z * s, w: c }
+}
+pub fn yaw(angle: f32) -> Quat { turn(v3(0.0, 1.0, 0.0), angle) }
+pub fn tilt(angle: f32) -> Quat { turn(v3(1.0, 0.0, 0.0), angle) }
+pub fn qmul(a: Quat, b: Quat) -> Quat {
+    Quat {
+        x: a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+        y: a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+        z: a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
+        w: a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z,
+    }
+}
+pub fn rotate(q: Quat, v: V3) -> V3 {
+    let u: V3 = v3(q.x, q.y, q.z)
+    let t: V3 = mul(cross(u, v), 2.0)
+    add(add(v, mul(t, q.w)), cross(u, t))
+}
+/// Turns the z axis towards `d`.
+pub fn along(d: V3) -> Quat {
+    let u: V3 = unit(d)
+    if u.z < -0.9999 { return Quat { x: 1.0, y: 0.0, z: 0.0, w: 0.0 } }
+    let k: f32 = std.f32.sqrt(2.0 * (1.0 + u.z))
+    Quat { x: -u.y / k, y: u.x / k, z: 0.0, w: k * 0.5 }
+}
+
+test "along turns z to where it should go" {
+    let r: V3 = rotate(along(v3(0.0, 2.0, 0.0)), v3(0.0, 0.0, 1.0))
+    assert r.y > 0.9999
+}
+test "tilting back by a quarter puts z upright" {
+    let r: V3 = rotate(tilt(-std.f32.HALF_PI), v3(0.0, 0.0, 1.0))
+    assert r.y > 0.9999
+}
+test "ramps stay between 0 and 1" {
+    assert ramp(1.0, 2.0, 0.0) == 0.0 && ramp(1.0, 2.0, 9.0) == 1.0
+}
+
+/// The shortest turn from direction `a` to direction `b`.
+pub fn between(a: V3, b: V3) -> Quat {
+    let u: V3 = unit(a)
+    let v: V3 = unit(b)
+    let d: f32 = dot(u, v)
+    if d < -0.9995 { return turn(unit(cross(v3(0.13, 0.1, 1.0), u)), std.f32.PI) }
+    let c: V3 = cross(u, v)
+    let k: f32 = std.f32.sqrt(2.0 * (1.0 + d))
+    Quat { x: c.x / k, y: c.y / k, z: c.z / k, w: k * 0.5 }
+}
+pub fn blend(a: Quat, b: Quat, t: f32) -> Quat {
+    let k: f32 = if a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w < 0.0 { -t } else { t }
+    let x: f32 = a.x * (1.0 - t) + b.x * k
+    let y: f32 = a.y * (1.0 - t) + b.y * k
+    let z: f32 = a.z * (1.0 - t) + b.z * k
+    let w: f32 = a.w * (1.0 - t) + b.w * k
+    let l: f32 = std.f32.sqrt(x * x + y * y + z * z + w * w)
+    Quat { x: x / l, y: y / l, z: z / l, w: w / l }
+}
+pub fn undo(q: Quat) -> Quat { Quat { x: -q.x, y: -q.y, z: -q.z, w: q.w } }
+
+/// Where the elbow is, when the shoulder is at `a` and the hand should be at `b`. It bends towards `side`.
+pub fn elbow(a: V3, b: V3, upper: f32, lower: f32, side: V3) -> V3 {
+    let d: V3 = sub(b, a)
+    let l: f32 = std.f32.min(std.f32.max(length(d), std.f32.abs(upper - lower) + 0.002), (upper + lower) * 0.999)
+    let u: V3 = unit(d)
+    let s: V3 = unit(sub(side, mul(u, dot(side, u))))
+    let x: f32 = (upper * upper - lower * lower + l * l) / (2.0 * l)
+    add(a, add(mul(u, x), mul(s, std.f32.sqrt(std.f32.max(0.0, upper * upper - x * x)))))
+}
+test "an elbow keeps the length of the arm" {
+    let e: V3 = elbow(v3(0.0, 0.0, 0.0), v3(0.0, 0.0, 0.4), 0.28, 0.25, v3(0.0, -1.0, 0.0))
+    assert std.f32.abs(length(e) - 0.28) < 0.001 && e.y < 0.0
+}

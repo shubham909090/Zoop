@@ -1,6 +1,6 @@
 # Testing Pairkite across networks
 
-Use [current Zoop clients](../README.md#downloads) on both computers. Leave the Mac on Wi-Fi and connect the Windows laptop to a phone hotspot. Create an invite on Windows, paste it on the Mac and press **Join**. Compare the six digits on a trusted call and start with **View** only. End the session when finished.
+Use [current Zoop clients](../README.md#start-in-a-minute) on both computers. Leave the Mac on Wi-Fi and connect the Windows laptop to a phone hotspot. Create an invite on Windows, paste it on the Mac and press **Join**. Compare the six digits on a trusted call and start with **View** only. End the session when finished.
 
 Try the default [automatic fallback](guide.md#networking) on both devices first. The following procedures are for testing a specific TURN service or running your own infrastructure. Configuring a private network disables the public iroh fallback on that computer. The relay operator sees connection metadata and traffic volume. Pairing and access still need approval.
 

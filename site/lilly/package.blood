@@ -1,0 +1,9 @@
+/// Lilly the cat on the Zoop website: her shape, her bones and her tricks. No imports, no unsafe.
+Package {
+    name: "lilly"
+    src: "."
+    entry: "lilly.root"
+    caps: []
+    test_caps: []
+    ffi: Ffi { symbols: ["z_*"] }
+}

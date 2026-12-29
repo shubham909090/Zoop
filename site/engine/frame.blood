@@ -199,10 +199,12 @@ fn pose(inp: [f32], fin: [f32], mut parts: [f32], mut st: [f32], mut inst: [f32]
         let q: Quat = Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }
         if moves > 0.0 {
             let d: f32 = s - st[MARKS + parts[o + 13].to_u64()]
-            let past: f32 = if d > 0.0 { 1.0 } else { 0.0 }
+            // The cat can hold a switch down that the ball has turned on.
+            let held: bool = (moves == SLIDE || moves == LIGHT) && fin[12] > 0.0 && parts[o + 13] == fin[12]
+            let past: f32 = if d > 0.0 && !held { 1.0 } else { 0.0 }
             let aim: f32 = past
             if moves == PRESS { aim = if d < near && d > -near * 0.4 { 1.0 } else { 0.0 } }
-            if moves == LINK { aim = if fin[7] == parts[o + 15] { 0.35 + 0.65 * fin[8] } else { 0.0 } }
+            if moves == LINK { aim = if fin[11] > 0.0 && fin[11] == parts[o + 15] { 1.0 } else if fin[7] == parts[o + 15] { 0.35 + 0.65 * fin[8] } else { 0.0 } }
             if moves == FALL || moves == TYPED {
                 let speed: f32 = if moves == TYPED { 3.2 } else if past > 0.5 { 1.15 } else { 3.0 }
                 let to: f32 = if aim > p { std.f32.min(aim, p + speed * dt) } else { std.f32.max(aim, p - speed * dt) }

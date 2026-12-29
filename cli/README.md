@@ -1,8 +1,8 @@
-# Zoop: computer use for any AI model
+# Zoop
 
-**Your model can already think. Zoop gives it hands.** It opens, reads, clicks and types in the real apps on your Mac or Windows PC. No vision and no computer-use training needed: if a model can call a tool, it can use Zoop, including small open models running on your own machine.
+**Computer use for small local models.** The AI on your laptop gets hands: it opens, reads, clicks and types in the real apps on your Mac or Windows PC. It needs no vision and no special training. Claude Code, Codex and other big agents can use it too.
 
-An 8B open model on a laptop did 18 of 18 jobs on our simulated desktop ([the test, and how to run it](https://github.com/shubham909090/Zoop/blob/main/docs/small-models.md)).
+An 8B open model did 42 of 48 everyday jobs in real apps and websites on a 16 GB MacBook ([the test, and how to run it](https://github.com/shubham909090/Zoop/blob/main/docs/small-models.md)).
 
 Instead of a screenshot, the model gets a short list:
 
@@ -18,7 +18,7 @@ It answers with a name, like `click "Submit"`. Zoop finds that button, clicks it
 
 ## Start
 
-1. Install the free [Zoop app for Mac or Windows](https://github.com/shubham909090/Zoop/releases/latest). It works quietly in the background.
+1. Install the free [Zoop app for Mac or Windows](https://github.com/shubham909090/Zoop/releases/latest). It works behind the window you are using.
 2. Connect your AI app:
 
 **LM Studio, Cline, Goose, Jan, Cursor, Claude Desktop and other MCP apps**
@@ -38,15 +38,16 @@ npm i -g https://github.com/shubham909090/Zoop/releases/latest/download/zoop-cli
 zoop skill install claude     # or: codex
 ```
 
-3. Ask for something: *"Open Notes and write down my shopping list"*. The first time, Zoop asks you once. Choose **Always allow**.
+3. Ask for something: *"Open Notes and write down my shopping list"*. The first time, Zoop asks you once. Choose **Always allow**, and it never asks again.
 
 ## Why it suits small models
 
-- **Ten plain tools**, about 900 tokens in total, so they fit in a short context.
+- **Fourteen plain tools**, about 1,300 tokens in total, so they fit in a short context.
 - **Controls go by name.** Nothing to count, no coordinates. Several buttons called "Delete" say which row they belong to, and Zoop never guesses between them.
 - **Every action shows the result**, and says so when nothing changed.
 - **Mistakes explain themselves**: "There is nothing named New here. Did you mean "New Note"?"
-- **Light**: the client uses about 10 MB of memory.
+- **Pictures as words**: what an app only draws is read on your computer, and can be clicked by name too.
+- **Tidy**: it closes what it opened, also when the model forgets to, and nothing of yours.
 
 ## What to use it for
 

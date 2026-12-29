@@ -64,7 +64,7 @@ If **Copy for agent** specifies `--user-data-dir`, use its exact CLI commands fo
 | `remote_snapshot` | `snapshot <windowId>` | View |
 | `remote_click` | `click <ref>` | Interact |
 | `remote_set_value` | `set-value <ref> <text>` | Interact |
-| `remote_launch` | `launch "Gaurav POS Hub"` | Interact |
+| `remote_launch` | `launch "Notes"` | Interact |
 | `remote_visual` | `photo`, `clip 5`, `point <frame> <x> <y> [text]` | Owner enables Share screens for all displays. Point also needs Use your apps and a focused window. |
 | `remote_shell` | `shell open`, `shell line <id> <text>`, `shell read <id>`, `shell interrupt <id>`, `shell close <id>` | Run commands for this session |
 | `remote_surface` | `surface start-menu` | Interact |

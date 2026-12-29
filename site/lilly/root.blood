@@ -1,0 +1,10 @@
+namespace lilly
+
+/// What the page calls. All memory is the page's, so nothing here keeps state.
+@export("z_carve")
+pub fn z_carve(rough: f32, mut verts: [f32], mut order: [u32]) -> u32 { carve(rough, mut verts, mut order) }
+
+@export("z_lilly")
+pub fn z_lilly(inp: [f32], mut figs: [f32], mut ends: [f32]) -> u32 { act(inp, mut figs, mut ends) }
+
+pub fn root() -> u32 { 1 }

@@ -244,7 +244,8 @@ fn deletes(inp: [f32], mut raw: [f32], mut pen: Pen, mut parts: [f32], mut n: u6
         })
         place(mut parts, mut n, Part {
             at: v3(r.x + r.w * 0.82, y, deep * 2.4), half: v3(r.w * 0.14, hh * 0.56, deep * 0.9), corner: hh * 0.24, edge: deep * 0.45,
-            color: TOMATO, moves: kind, mark: 5.0, amount: 0.7, pivot: at, label: 12.0, size: hh * 0.46, cream: 1.0,
+            color: TOMATO, moves: if k == 0 { LINK } else { kind }, mark: 5.0, amount: if k == 0 { deep * 1.2 } else { 0.7 },
+            link: if k == 0 { 50.0 } else { 0.0 }, pivot: at, label: 12.0, size: hh * 0.46, cream: 1.0,
         })
     }
     let y1: f32 = r.y + pitch * 1.5
