@@ -20,6 +20,8 @@ use std::{
     time::Duration,
 };
 
+#[path = "chores.rs"]
+mod chores;
 const LINES: usize = 60;
 const CHARS: usize = 4500;
 const MAC: bool = cfg!(target_os = "macos");
@@ -42,30 +44,20 @@ fn no_folder(title: &str) -> bool {
 }
 const RENAMED: &str = "(being renamed)";
 const NO_MENU: &str = " Zoop cannot read a menu here. If one opened, the next step closes it. The menu bar works by name, e.g. click File > Print.";
-const NO_RIGHT: &str = "Menus of the right mouse button cannot be used on Windows, so nothing was clicked. What they do has a key too. For a file: click it first. Then press_key f2 and type_text the new name (without a control, with enter true) to rename it, press_key ctrl+c and ctrl+v to copy it, press_key delete to delete it.";
+const NO_RIGHT: &str = "Menus of the right mouse button cannot be used on Windows, so nothing was clicked. What they do has a key too. To rename, copy, move, zip or delete a file: files.";
 const NEW_NAME: &str = " Now type_text the new name, without a control and with enter true.";
 /// The way to any folder in a Mac's Save and Open panels.
 const FOLDER: &str =
     "For another folder or file: press cmd+shift+g, type its full path, press return.\n";
 /// The same in a window of the file manager.
 const GO: &str = if MAC {
-    "To go to any folder, or open any file: open_app with its full path as the name, e.g. ~/Downloads. To make a new document: open_app the app for it, e.g. TextEdit. To make a new folder here: click File > New Folder. To rename, copy, move or compress something here: click its name first.\n"
+    "To go to any folder, or open any file: open_app with its full path as the name, e.g. ~/Downloads. To make a new document: open_app the app for it, e.g. TextEdit. For a new folder, and to rename, copy, move, zip or delete something: files.\n"
 } else {
-    "To go to any folder, or open any file: open_app with its full path as the name, e.g. C:\\Users. To make a new document: open_app the app for it, e.g. Notepad. To make a new folder here: press_key ctrl+shift+n. To rename, copy or move something here: click its name first.\n"
-};
-const MOVES: &str = " To move it into another folder: drag its name to the name of that folder.";
-/// Small models take this for a way to move a file into a folder.
-const BINNED: &str = if MAC {
-    " That deletes it: it is in the Bin now, and in no other folder. If that was not the task, press_key cmd+z brings it back."
-} else {
-    " That deletes it: it is in the Recycle Bin now, and in no other folder. If that was not the task, press_key ctrl+z brings it back."
+    "To go to any folder, or open any file: open_app with its full path as the name, e.g. C:\\Users. To make a new document: open_app the app for it, e.g. Notepad. For a new folder, and to rename, copy, move, zip or delete something: files.\n"
 };
 /// What one click on a file is good for.
-const ITEM: &str = if MAC {
-    " If that only selected it: to open it, click it with button \"double\". To rename it, press_key return, then type_text the new name (without a control) with enter true. To copy it: press_key cmd+d, then rename the copy. To move it: drag from its name to the name of a folder. For anything else, like Compress: click it with button \"right\"."
-} else {
-    " If that only selected it: to open it, click it with button \"double\". To rename it, press_key f2, then type_text the new name (without a control) with enter true. To copy it: press_key ctrl+c, press_key ctrl+v, then rename the copy. To move it: drag from its name to the name of a folder."
-};
+const ITEM: &str =
+    " To open it, click it with button \"double\". To rename, copy, move, zip or delete it: files.";
 /// Where a file is saved. On a Mac only the name goes in there, and Zoop goes to the folder first.
 fn to_save(folder: &str) -> String {
     let (name, path) = match MAC {
@@ -226,7 +218,7 @@ fn same_file(app: &str, title: &str) -> Option<String> {
     let named = writes(app) && (1..6).contains(&end.len()) && !end.contains(' ');
     named.then(|| {
         format!(
-            " This only saves \"{file}\" itself, and makes no other file. To copy, rename or move it: open_app the folder it is in, and do it there."
+            " This only saves \"{file}\" itself, and makes no other file. To copy, rename or move it: files."
         )
     })
 }
@@ -466,10 +458,18 @@ pub fn tools(vision: bool) -> Vec<V> {
         ),
         (
             "type_text",
-            "Type text into a text box. Replaces what is in it.",
+            "Type text into a text box. Replaces all that is in it.",
             schema(
-                json!({"text":text("Text to type. A table goes in at once: a tab between cells, a new line for each row"),"control":text("Name of the text box, e.g. Email. Or old words in a long text: only they are replaced, or deleted with an empty text. Leave out to type where the cursor is."),"enter":{"type":"boolean","description":"Press Enter afterwards, e.g. to search or send"}}),
+                json!({"text":text("Text to type. A table goes in at once: a tab between cells, a new line for each row"),"control":text("Name of the text box, e.g. Email. Leave out to type where the cursor is."),"enter":{"type":"boolean","description":"Press Enter afterwards, e.g. to search or send"}}),
                 &["text"],
+            ),
+        ),
+        (
+            "change_text",
+            "Change some words of a text that is there already, or add a line to it. The rest stays.",
+            schema(
+                json!({"old":text("The words that go, exactly as shown. Leave out to add a line at the end."),"new":text("What comes in their place. Empty deletes them.")}),
+                &["new"],
             ),
         ),
         (
@@ -499,10 +499,18 @@ pub fn tools(vision: bool) -> Vec<V> {
         ),
         (
             "drag",
-            "Drag one thing onto another with the mouse, e.g. to reorder a list or to put a file into a folder.",
+            "Drag one thing onto another with the mouse, e.g. to reorder a list.",
             schema(
                 json!({"from":text("Name of the thing to drag, as shown"),"to":text("Name of the thing to drop it on, as shown"),"place":{"type":"string","enum":["on","before","after"],"description":"Default on"}}),
                 &["from", "to"],
+            ),
+        ),
+        (
+            "files",
+            "Rename, copy, move, zip or delete a file or folder, or make a new folder. Does all of it in one step.",
+            schema(
+                json!({"action":{"type":"string","enum":chores::ACTIONS},"path":text("Full path of the file or folder it is about"),"to":text("rename or copy: the new name. move: the full path of the folder it goes to")}),
+                &["action", "path"],
             ),
         ),
         (
@@ -4558,6 +4566,12 @@ impl Simple {
                 self.open_app(&arg(args, &["name", "app", "app_name", "application"]))
                     .await?
             }
+            "files" => self.chore(args).await?,
+            "change_text" => {
+                let shown = self.change_text(args).await?;
+                self.typed = true;
+                shown
+            }
             "clean_up" => {
                 let keep = match flag(args, "leave_open") {
                     true => "*".to_owned(),
@@ -4704,11 +4718,8 @@ impl Simple {
                 if kind_of(&c.role) == "dropdown" && c.role != TYPED && !right {
                     done += " To choose from it, call select_option with one of its options.";
                 }
-                if self.is_file(&c) && !double {
-                    done += if right { MOVES } else { ITEM };
-                }
-                if pick && ["Move to Bin", "Move to Trash"].contains(&c.label.as_str()) {
-                    done += BINNED;
+                if self.is_file(&c) && !double && !right {
+                    done += ITEM;
                 }
                 let shown = self.after(&done, wait).await?;
                 // Something changed. It can be what the page does after a no.
@@ -4897,12 +4908,6 @@ impl Simple {
                         self.naming = Some((id.clone(), one.called()));
                     }
                 }
-                let binned = match MAC {
-                    true => app == "finder" && matches!(&*key, "cmd+delete" | "cmd+backspace"),
-                    false => app == "explorer.exe" && key == "delete",
-                };
-                let picked = |c: &Control| self.is_file(c) && c.state.contains(" selected");
-                let binned = binned && !typing && self.controls.iter().any(picked);
                 let pressed = self.engine(press).await?;
                 self.typed |= matches!(key.as_str(), "cmd+v" | "ctrl+v" | "cmd+s" | "ctrl+s");
                 // Finder names a file with return, where one may expect it to open.
@@ -4958,9 +4963,6 @@ impl Simple {
                         done += &format!(" Selected now: \"{t}\".");
                     }
                     None => {}
-                }
-                if binned {
-                    done += BINNED;
                 }
                 if naming {
                     done += NAMING;
@@ -5310,49 +5312,13 @@ impl Simple {
             if MAC { "TextEdit" } else { "Notepad" }
         );
         let mut shown = if MAC {
-            let wins = self.windows().await?;
-            self.remember(&wins);
-            let own = |w: &&V| w["app"] == "Finder" && w["own"] == true && w["accessible"] != false;
-            let mut there = wins.iter().find(own).cloned();
-            for ask in [
-                json!({"op":"launch","app":"Finder","own":true}),
-                json!({"op":"launch","app":"Finder"}),
-            ] {
-                if there.is_none() {
-                    let v = self.engine(ask).await?;
-                    there = v["windows"].get(0).cloned();
+            match self.in_finder(path).await? {
+                Some(shown) => shown,
+                None => {
+                    let last = path.trim_end_matches('/').rsplit('/').next();
+                    return self.app_named(path, last.unwrap_or_default(), none).await;
                 }
             }
-            let there = there.context("Finder has no window now. Try again in a moment.")?;
-            // Another folder in a window of the user would lose their place in it.
-            let theirs = |w: &V| w["windowId"] == there["windowId"] && w["own"] != true;
-            ensure!(
-                !wins.iter().any(theirs),
-                "Finder gave you no window of your own just now, so nothing was opened. The user has this one open: {}. Use read_window with its id only if the task is about it, or try again in a moment.",
-                window_line(&there)
-            );
-            let id = string(&there["windowId"]).to_owned();
-            let wins = self.windows().await?;
-            self.remember(&wins);
-            self.leave();
-            self.on(&id);
-            self.go_to(&id, path).await?;
-            let start = tokio::time::Instant::now();
-            let mut shown = self.after(&format!("Opened {path}."), 350).await?;
-            // The box for the path goes away, and then the folder is there with the file selected.
-            let last = path.trim_end_matches('/').rsplit('/').next();
-            let last = last.unwrap_or_default().to_owned();
-            while start.elapsed() < Duration::from_millis(1800)
-                && (self.asks_path(path)
-                    || self.title != last && !self.controls.iter().any(|c| is_file(c, &last)))
-            {
-                tokio::time::sleep(Duration::from_millis(200)).await;
-                shown = self.read(&id, "", 1).await?;
-            }
-            if self.went_nowhere(&id, path).await {
-                return self.app_named(path, &last, none).await;
-            }
-            shown
         } else {
             let wins = self.windows().await?;
             self.remember(&wins);
@@ -5463,6 +5429,53 @@ impl Simple {
             Some(shown) => Ok(shown),
             None => self.after(&done, 0).await,
         }
+    }
+    /// Finder shows this folder, or this file in its folder, in a window of the agent's. None when
+    /// there is no such place.
+    async fn in_finder(&mut self, path: &str) -> Result<Option<String>> {
+        let wins = self.windows().await?;
+        self.remember(&wins);
+        let own = |w: &&V| w["app"] == "Finder" && w["own"] == true && w["accessible"] != false;
+        let mut there = wins.iter().find(own).cloned();
+        for ask in [
+            json!({"op":"launch","app":"Finder","own":true}),
+            json!({"op":"launch","app":"Finder"}),
+        ] {
+            if there.is_none() {
+                let v = self.engine(ask).await?;
+                there = v["windows"].get(0).cloned();
+            }
+        }
+        let there = there.context("Finder has no window now. Try again in a moment.")?;
+        // Another folder in a window of the user would lose their place in it.
+        let theirs = |w: &V| w["windowId"] == there["windowId"] && w["own"] != true;
+        ensure!(
+            !wins.iter().any(theirs),
+            "Finder gave you no window of your own just now, so nothing was opened. The user has this one open: {}. Use read_window with its id only if the task is about it, or try again in a moment.",
+            window_line(&there)
+        );
+        let id = string(&there["windowId"]).to_owned();
+        let wins = self.windows().await?;
+        self.remember(&wins);
+        self.leave();
+        self.on(&id);
+        self.go_to(&id, path).await?;
+        let start = tokio::time::Instant::now();
+        let mut shown = self.after(&format!("Opened {path}."), 350).await?;
+        // The box for the path goes away, and then the folder is there with the file selected.
+        let last = path.trim_end_matches('/').rsplit('/').next();
+        let last = last.unwrap_or_default().to_owned();
+        while start.elapsed() < Duration::from_millis(1800)
+            && (self.asks_path(path)
+                || self.title != last && !self.controls.iter().any(|c| is_file(c, &last)))
+        {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            shown = self.read(&id, "", 1).await?;
+        }
+        if self.went_nowhere(&id, path).await {
+            return Ok(None);
+        }
+        Ok(Some(shown))
     }
     /// What is typed into an open file is in the file, and a new document is another one.
     fn of_file(&self, shown: String) -> String {
@@ -6271,9 +6284,9 @@ impl Simple {
                     return self.change_part(c, line, text.trim(), enter).await;
                 }
                 self.refused = Some(key);
-                let (end, more, all) = match MAC {
-                    true => ("cmd+down", "cmd+n", "cmd+a"),
-                    false => ("ctrl+end", "ctrl+n", "ctrl+a"),
+                let (more, all) = match MAC {
+                    true => ("cmd+n", "cmd+a"),
+                    false => ("ctrl+n", "ctrl+a"),
                 };
                 let gone = match going(&had, &text).0.as_slice() {
                     some if some.len() < 4 && had.trim().contains('\n') => {
@@ -6301,7 +6314,7 @@ impl Simple {
                 let itself = file.contains('.') && text.to_lowercase().contains(&file);
                 let fresh = match itself {
                     true => format!(
-                        "\nTo copy, rename or move the file \"{}\" itself: open_app the folder it is in, and do it there.{fresh}",
+                        "\nTo copy, rename or move the file \"{}\" itself: files.{fresh}",
                         self.title
                     ),
                     false => fresh,
@@ -6322,8 +6335,8 @@ impl Simple {
                     .filter(|w| w.chars().count() > 2)
                     .any(|w| known.contains(&w));
                 let words = match few && !alike && had.trim().contains('\n') {
-                    true => format!("control=\"the words that are there now\" text=\"{new}\""),
-                    false => format!("control=\"{line}\" text=\"the new words\""),
+                    true => format!("old=\"the words that go\" new=\"{new}\""),
+                    false => format!("old=\"{line}\" new=\"the new words\""),
                 };
                 // Said the first time, small models do that, and the text of the user is gone.
                 let none = match again {
@@ -6339,11 +6352,11 @@ impl Simple {
                     .unwrap_or_default();
                 ensure!(
                     !text.trim().is_empty(),
-                    "Not typed: it would delete {gone}, and that was there before you. The text is still as it was.{none}\nTo delete one line or some words of it: type_text with those words as control and an empty text, e.g. for its last line control=\"{}\" text=\"\".",
+                    "Not typed: it would delete {gone}, and that was there before you. The text is still as it was.{none}\nTo delete one line or some words of it: change_text with those words as old and an empty new, e.g. for its last line old=\"{}\" new=\"\".",
                     short(last, 60)
                 );
                 bail!(
-                    "Not typed: it would delete {gone}, and that was there before you. The text is still as it was.{fresh}\nIf it is one more line here: press_key {end}, then type_text without control.\nIf it takes the place of some words here: type_text {words}.{none}"
+                    "Not typed: it would delete {gone}, and that was there before you. The text is still as it was.{fresh}\nTo add it as a new line at the end: change_text with only new.\nTo change some words: change_text {words}.{none}"
                 );
             }
         }
@@ -6524,13 +6537,76 @@ impl Simple {
             self.read(&window, "", 1).await?;
         }
         let said = wanted(args);
-        if !self.named(&window, &said, Kind::Any).is_empty() {
-            return Ok(None);
-        }
         // A number is that of a control from a list before.
-        if number_name(&plain(&said)) {
+        if !self.named(&window, &said, Kind::Any).is_empty() || number_name(&plain(&said)) {
             return Ok(None);
         }
+        self.words_of_text(&window, &said)
+    }
+    /// The words that go have others in their place. Or one more line comes after all of it.
+    async fn change_text(&mut self, args: &V) -> Result<String> {
+        let new = match &args["new"] {
+            V::String(s) => s.replace("\r\n", "\n"),
+            V::Null => arg(args, &["text", "to", "with"]),
+            other => other.to_string(),
+        };
+        let window = self.target(&window_of(args)).await?;
+        self.read(&window, "", 1).await?;
+        let old = arg(args, &["old", "from", "find"]);
+        if !old.is_empty() {
+            let there = self.words_of_text(&window, &old)?;
+            let (c, words) = there.with_context(|| {
+                format!("There is no \"{}\" in a text box here, so nothing was changed. Give the words exactly as they are shown.", short(&old, 80))
+            })?;
+            return self
+                .change_part(&c, &words, &new, flag(args, "enter"))
+                .await;
+        }
+        let new = new.trim_matches('\n');
+        ensure!(
+            !new.trim().is_empty(),
+            "Nothing was changed: give new, and old if it takes the place of some words."
+        );
+        let on = |c: &&Control| c.window == window && is_field(&c.role) && c.cell.is_empty();
+        let has = |c: &&Control| {
+            let at = c.inner.as_ref().unwrap_or(&c.reference);
+            self.texts.iter().any(|(r, _)| r == at)
+        };
+        let here: Vec<_> = self.controls.iter().filter(on).filter(has).collect();
+        let one = match here.as_slice() {
+            [one] => Some(*one),
+            all => all.iter().copied().find(|c| c.state.contains(" focused")),
+        };
+        let c = one
+            .context("Nothing was changed: click the text box it goes into first.")?
+            .clone();
+        let at = c.inner.as_ref().unwrap_or(&c.reference).clone();
+        let had = self.texts.iter().find(|(r, _)| *r == at);
+        let had = had.map_or(String::new(), |(_, all)| all.clone());
+        let end = if MAC { "cmd+down" } else { "ctrl+end" };
+        self.act(
+            &c,
+            json!({"op":"press","windowId":window,"key":end,"into":at}),
+        )
+        .await?;
+        let lines = had.contains('\n')
+            || c.role.contains("area")
+            || c.role == "document"
+            || writes(&self.app);
+        let text = match had.trim().is_empty() || had.ends_with('\n') || !lines {
+            true => new.to_owned(),
+            false => format!("\n{new}"),
+        };
+        if text.contains('\n') {
+            return self.type_more(&window, None, &text, false).await;
+        }
+        self.engine(json!({"op":"press","windowId":window,"text":text}))
+            .await?;
+        self.cursor = Some(window.clone());
+        self.after("Added it at the end.", 300).await
+    }
+    /// The text box with these words, and how they are written there.
+    fn words_of_text(&self, window: &str, said: &str) -> Result<Option<(Control, String)>> {
         let said = said.trim_start_matches("| ").trim();
         let bare = said.trim_matches(['"', '“', '”']);
         let mut hits = vec![];
@@ -6556,7 +6632,7 @@ impl Simple {
                     (_, n, _) => {
                         let all: Vec<_> = within.take(6).map(|l| format!("\"{l}\"")).collect();
                         bail!(
-                            "\"{words}\" is there {n} times, so nothing was changed. Set control to the whole line: {}.",
+                            "\"{words}\" is there {n} times, so nothing was changed. Say which one with more of its line: {}.",
                             all.join(" or ")
                         );
                     }
@@ -6568,7 +6644,7 @@ impl Simple {
         }
         ensure!(
             hits.len() < 2,
-            "\"{said}\" is in more than one text box, so nothing was changed. Set control to the name of the box."
+            "\"{said}\" is in more than one text box, so nothing was changed. Say more of the text around it."
         );
         Ok(hits.pop())
     }
@@ -8813,7 +8889,7 @@ mod tests {
         let all = json!({"control":"text","text":"Day is Friday"});
         let (text, _, failed) = s.call("type_text", &all).await;
         assert!(
-            failed && text.contains("control=\"Day: Tuesday\" text="),
+            failed && text.contains("change_text old=\"Day: Tuesday\" new="),
             "{text}"
         );
         assert_eq!(same_label("Day: 1\nDay: 2", "Day: 3"), None);
@@ -8873,6 +8949,31 @@ mod tests {
         let call = json!({"control":"Plan","text":"b"});
         s.call("type_text", &call).await;
         assert!(log.lock().unwrap()[n..].iter().all(|r| r["op"] != "press"));
+        // The same with a tool of its own, where the text is no name of a control.
+        let ask = json!({"old":"Tuesday","new":"Friday"});
+        let (text, _, failed) = s.call("change_text", &ask).await;
+        assert!(
+            !failed && text.contains("Changed \"Tuesday\" to \"Friday\"."),
+            "{text}"
+        );
+        let ask = json!({"old":"Plan","new":"Trip"});
+        assert!(!s.call("change_text", &ask).await.2);
+        assert_eq!(log.lock().unwrap().last().unwrap()["part"], "Plan");
+        let ask = json!({"old":"Monday","new":"Friday"});
+        let (text, _, failed) = s.call("change_text", &ask).await;
+        assert!(failed && text.contains("There is no \"Monday\""), "{text}");
+        let n = log.lock().unwrap().len();
+        let (text, _, failed) = s
+            .call("change_text", &json!({"old":"","new":"Bus: 5"}))
+            .await;
+        assert!(!failed, "{text}");
+        let sent = log.lock().unwrap()[n..].to_vec();
+        let press: Vec<_> = sent.iter().filter(|r| r["op"] == "press").collect();
+        assert_eq!((press.len(), &press[0]["into"]), (2, &json!("@a:1")));
+        assert_eq!(
+            (&press[1]["block"], &press[1]["as"]),
+            (&json!("\nBus: 5"), &json!("lines"))
+        );
         assert_eq!(like(plan, "Room: 7"), "Room: 4");
         assert_eq!(like("a\nb", "zz"), "a");
     }
@@ -9713,6 +9814,6 @@ mod tests {
     #[test]
     fn small_enough_for_a_small_model() {
         let size = serde_json::to_string(&tools(true)).unwrap().len() + instructions().len();
-        assert!(size < 6000, "{size} characters");
+        assert!(size < 6600, "{size} characters");
     }
 }
