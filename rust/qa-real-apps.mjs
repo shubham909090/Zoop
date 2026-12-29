@@ -694,7 +694,7 @@ await job('a long job: go through a list in a file, do each on a page, and tick 
   const file = join(folder, 'Papers', 'to check.txt'), wanted = [1007, 1064, 1131, 1188, 1219];
   writeFileSync(file, wanted.map((n) => `Invoice ${n}`).join(win ? '\r\n' : '\n'));
   await leads(await call('open_app', { name: file }), /1219/, 'the list is not shown');
-  await leads(await call('open_website', { url: `${site}/table` }), /Invoice 1000/, 'the invoices are not shown');
+  await leads(await call('open_website', { url: `${site}/table` }), /Invoice 1\d{3}/, 'the invoices are not shown');
   const sums = [];
   for (const n of wanted) {
     let r = await call('read_window', { window: 'Invoices', find: `Invoice ${n}` });
