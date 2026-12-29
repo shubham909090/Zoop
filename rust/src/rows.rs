@@ -224,17 +224,18 @@ pub fn words_in(item: &V) -> Option<(String, Option<(i64, i64)>)> {
     }
     let (mut all, name) = (vec![], says(item).to_lowercase());
     texts(item, &mut all);
-    // A cell of a row can do something else than the row. So the words that the row is named by.
-    let mut own = all
-        .iter()
-        .filter(|t| name.contains(&says(t).to_lowercase()));
-    // Nor the dot in front of it.
     let word = |t: &&&V| says(t).contains(char::is_alphanumeric);
+    // A cell of a row can do something else than the row. So the words that the row is named by.
+    // The longest of them: "Invoice 17", not "Delete".
+    let size = |t: &&&V| says(t).chars().count();
+    let own = all.iter().rev();
+    let own = own.filter(|t| name.contains(&says(t).to_lowercase()));
+    let own = own.filter(|t| word(t) && size(t) <= 60).max_by_key(size);
     let any = all.iter().find(word);
     let any = any.filter(|_| name.is_empty() || item["role"] != "row");
     let bare = item["children"].as_array().is_none_or(Vec::is_empty);
     let itself = (bare && !name.is_empty()).then_some(item);
-    let words = own.next().or(any).copied().or(itself)?;
+    let words = own.or(any).copied().or(itself)?;
     let at = ["x", "y", "width", "height"].map(|k| words["bounds"][k].as_f64().unwrap_or(0.));
     let [x, y, wide, high] = at;
     // What is outside gets a place at the edge, with no size.
@@ -812,6 +813,7 @@ mod tests {
             row("Invoice 17"),
             Some(("Invoice 17".to_owned(), Some((100, 48))))
         );
+        assert_eq!(row("Delete Invoice 17"), row("Invoice 17"));
         assert_eq!(row("Bill of May"), None);
         // A cell of a program says its words itself.
         let cell = can("cell", "Total", "@9", &press, vec![]);

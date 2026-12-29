@@ -800,7 +800,7 @@ pub struct Simple {
     /// A question of the page would have been answered by the browser, at the last step.
     unasked: bool,
     /// A text that would have replaced one of somebody: the box, and the text. Not done yet.
-    refused: Option<(String, String)>,
+    refused: Option<Boxed>,
     /// The cursor was sent to the end of a document since then, and maybe on to a new line.
     ended: Option<bool>,
     /// How many parts the last list had.
@@ -840,13 +840,13 @@ pub struct Simple {
     warned: std::collections::HashSet<String>,
     /// The box for the name of this file was opened with the last key.
     naming: Option<(String, String)>,
-    /// This window asks whether a file may be replaced, and whether a yes was held back already.
-    taken: Option<(String, bool)>,
+    /// This window asks whether a file may be replaced, and the yes to it that was held back.
+    taken: Option<(String, String)>,
     /// The full path that was given to save a document, and that path when a file has it already.
     goal: Option<String>,
     over: Option<String>,
     /// A text that was about to be replaced as a whole, held back once: its box, it, and the new one.
-    emptied: Option<((String, String), String, String)>,
+    emptied: Option<(Boxed, String, String)>,
     /// The files whose deletion was held back once.
     doomed: Vec<String>,
     /// The folder that a chore was done in, and its window.
@@ -862,6 +862,7 @@ pub struct Simple {
     #[cfg(target_os = "macos")]
     place: (String, String),
 }
+#[derive(Clone, PartialEq)]
 struct Boxed {
     window: String,
     called: (String, String),
@@ -1117,7 +1118,8 @@ fn tick_labels(lines: &mut [Line]) {
         at += 1;
         let first = all[0].checked_sub(1).and_then(|i| plain_text(lines.get(i)));
         let last = plain_text(lines.get(at));
-        // "Choose two:" is over all of them. In "Email: [] SMS: []" each has its own before it.
+        // "Choose two:" is over all of them. In "Email: [] SMS: []" each has its own before it, and
+        // with one more text after that nobody can tell.
         let colon = |t: &Option<String>| t.as_ref().is_some_and(|t| t.ends_with(':'));
         let over = colon(&first);
         let each = over
@@ -1127,7 +1129,7 @@ fn tick_labels(lines: &mut [Line]) {
                 .all(|i| colon(&plain_text(lines.get(i - 1))));
         let before = first.is_some() && (!over || each);
         let clear = match () {
-            _ if each => !colon(&last),
+            _ if each => last.is_none(),
             // "Email: []", and then something else.
             _ if over && all.len() == 1 => false,
             _ => before != last.is_some(),
@@ -3061,7 +3063,7 @@ impl Simple {
         }
         // Neither another window nor a part of this one says that the question is gone.
         if asked && !same {
-            self.taken = Some((id.to_owned(), false));
+            self.taken = Some((id.to_owned(), String::new()));
         } else if !asked && same && find.is_empty() && page <= 1 {
             self.taken = None;
         }
@@ -4680,6 +4682,13 @@ impl Simple {
         if !matches!(name, "files" | "read_window" | "list_windows" | "look") {
             self.doomed.clear();
         }
+        // Another text can be in the same place after anything else.
+        if !matches!(
+            name,
+            "change_text" | "type_text" | "read_window" | "list_windows" | "look"
+        ) {
+            self.emptied = None;
+        }
         // Anything else done to a window can move its cursor.
         if matches!(
             name,
@@ -4825,10 +4834,12 @@ impl Simple {
                     );
                     c = now;
                 }
+                // Only the very same yes once more is one.
+                let call = format!("click {}", c.name);
                 if let Some((window, held)) = &mut self.taken
                     && yes
                     && *window == c.window
-                    && !std::mem::replace(held, true)
+                    && std::mem::replace(held, call.clone()) != call
                 {
                     bail!("Nothing was clicked yet{REPLACES}");
                 }
@@ -5066,16 +5077,27 @@ impl Simple {
                 );
                 self.boxed = None;
                 // A letter can be the yes to "replace the file?", and return is it on that button.
-                let no = ["escape", "tab", "shift+tab", "left", "right", "up", "down"];
+                let no = [
+                    "escape",
+                    "n",
+                    "alt+n",
+                    "tab",
+                    "shift+tab",
+                    "left",
+                    "right",
+                    "up",
+                    "down",
+                ];
                 let mut here = self.controls.iter().filter(|c| c.window == id);
                 let on_yes = here.any(|c| c.is("focused") && YES.contains(&c.name.as_str()));
                 let yes = !no.contains(&key.as_str()) && (key != "return" || on_yes);
+                let call = format!("press {key}");
                 if let Some((window, held)) = &mut self.taken
                     && yes
                     && *window == id
                 {
                     ensure!(
-                        std::mem::replace(held, true),
+                        std::mem::replace(held, call.clone()) == call,
                         "Nothing was pressed yet{REPLACES}"
                     );
                     (self.goal, self.over) = (None, None);
@@ -5087,13 +5109,10 @@ impl Simple {
                 };
                 self.naming = None;
                 if names && !typing && !self.typing.panel {
-                    let mut chosen = self.controls.iter().filter(|c| {
-                        c.window == id && self.is_file(c) && c.is("selected") && !c.label.is_empty()
-                    });
-                    if let (Some(one), None) = (chosen.next(), chosen.next()) {
-                        self.naming = Some((id.clone(), one.called()));
-                    }
+                    self.naming = self.chosen_file(&id).map(|c| (id.clone(), c.called()));
                 }
+                let files = self.controls.iter().filter(|c| c.window == id);
+                let files: Vec<_> = files.map(|c| c.label.clone()).collect();
                 let pressed = self.engine(press).await?;
                 self.typed |= matches!(key.as_str(), "cmd+v" | "ctrl+v" | "cmd+s" | "ctrl+s");
                 // Finder names a file with return, where one may expect it to open.
@@ -5156,6 +5175,12 @@ impl Simple {
                     done += NEW_FOLDER;
                 }
                 let mut shown = self.after(&done, wait).await?;
+                // Only the new one: what was chosen before is a file of the user.
+                if folder
+                    && let Some(new) = self.chosen_file(&id).filter(|c| !files.contains(&c.label))
+                {
+                    self.naming = Some((id.clone(), new.called()));
+                }
                 // One letter less in a long text is easily missed.
                 if let (Some((was, had)), Some((is, has))) = (had, self.text_in_use(&id))
                     && was == is
@@ -6488,7 +6513,7 @@ impl Simple {
             let at = c.inner.as_ref().unwrap_or(&c.reference);
             let had = self.texts.iter().find(|(r, _)| r == at);
             let had = had.map_or(String::new(), |(_, all)| all.clone());
-            let again = self.refused.take().as_ref() == Some(&key);
+            let again = self.refused.take() == Some(self.place_of(c));
             // Nothing to write goes nowhere: a line or a word is meant to go.
             if again
                 && !text.trim().is_empty()
@@ -6520,7 +6545,7 @@ impl Simple {
                 if let Some(line) = same_label(&had, &text) {
                     return self.change_part(c, line, text.trim(), enter).await;
                 }
-                self.refused = Some(key);
+                self.refused = Some(self.place_of(c));
                 let (more, all) = match MAC {
                     true => ("cmd+n", "cmd+a"),
                     false => ("ctrl+n", "ctrl+a"),
@@ -6856,11 +6881,9 @@ impl Simple {
             all => {
                 // "To add it: change_text" was just said about one of them.
                 let told = self.refused.take();
-                let mut told = all.iter().filter(|c| Some(box_key(c)) == told);
-                match (told.next(), told.next()) {
-                    (Some(one), None) => Some(one.clone()),
-                    _ => all.iter().find(|c| c.is("focused")).cloned(),
-                }
+                let told = all.iter().find(|c| Some(self.place_of(c)) == told);
+                told.or_else(|| all.iter().find(|c| c.is("focused")))
+                    .cloned()
             }
         };
         let c = one.context("Nothing was changed: click the text box it goes into first.")?;
@@ -6994,14 +7017,24 @@ impl Simple {
         let text = self.texts.iter().find(|(r, _)| r == at)?;
         Some((c.called(), text.1.clone()))
     }
-    /// What is in this box now came from this agent. Another page can have a box of that name too.
+    /// The one file that is chosen in this window.
+    fn chosen_file(&self, window: &str) -> Option<&Control> {
+        let mut all = self.controls.iter().filter(|c| {
+            c.window == window && self.is_file(c) && c.is("selected") && !c.label.is_empty()
+        });
+        all.next().filter(|_| all.next().is_none())
+    }
+    /// The most of what is in this box now came from this agent. Another page can have a box of that
+    /// name too, and one line of it can be the same.
     fn own_text(&self, key: &(String, String), had: &str) -> bool {
         let long = |s: &str| s.chars().count() > 3;
         let same =
             |l: &str, t: &str| l == t || long(t) && l.contains(t) || long(l) && t.contains(l);
         self.written.get(key).is_some_and(|wrote| {
-            let mut lines = had.lines().map(plain).filter(|l| !l.is_empty());
-            lines.any(|l| wrote.iter().any(|t| same(&l, t)))
+            let lines = had.lines().map(plain).filter(|l| !l.is_empty());
+            let (own, other): (Vec<_>, Vec<_>) =
+                lines.partition(|l| wrote.iter().any(|t| same(l, t)));
+            own.len() > other.len()
         })
     }
     fn wrote(&mut self, key: (String, String), text: &str) {
@@ -7020,9 +7053,9 @@ impl Simple {
         let at = c.inner.as_ref().unwrap_or(&c.reference);
         let had = self.texts.iter().find(|(r, _)| r == at);
         let had = had.map_or(String::new(), |(_, all)| all.clone());
-        let all = words.contains('\n') && had.trim() == words.trim() && losing(&had, new);
+        let all = had.trim() == words.trim() && losing(&had, new);
         let own = self.own_text(&key, &had);
-        let ask = Some((key.clone(), words.to_owned(), new.to_owned()));
+        let ask = Some((self.place_of(c), words.to_owned(), new.to_owned()));
         if all && !own && self.emptied != ask {
             self.emptied = ask;
             bail!(
@@ -8966,10 +8999,13 @@ mod tests {
         view.lock().unwrap()[0]["value"] = json!("");
         s.call("read_window", &json!({})).await;
         assert!(!s.call("type_text", &call("Total 3")).await.2);
-        view.lock().unwrap()[0]["value"] = json!("Total 3\nb\nc");
+        view.lock().unwrap()[0]["value"] = json!("Total 3\nTotal 3 again\nc");
         s.call("read_window", &json!({})).await;
         assert!(!s.call("type_text", &call("Total 4")).await.2);
-        // The same box on another page is not.
+        // The same box on another page is not, also when one line of it is the same.
+        view.lock().unwrap()[0]["value"] = json!("Total 4\nRent 900\nPower 60");
+        s.call("read_window", &json!({})).await;
+        assert!(s.call("type_text", &call("Total 5")).await.2);
         view.lock().unwrap()[0]["value"] = json!("Rent 900\nPower 60");
         s.call("read_window", &json!({})).await;
         assert!(s.call("type_text", &call("Total 5")).await.2);
@@ -9093,7 +9129,8 @@ mod tests {
     #[tokio::test]
     async fn all_of_a_text_is_not_replaced_by_one_call() {
         let (mut s, _, _, log) = scene(json!([
-            {"role":"textarea","name":"text","ref":"@a:1","value":"Rent 900\nPower 60\n","states":["focused"]}]));
+            {"role":"textarea","name":"text","ref":"@a:1","value":"Rent 900\nPower 60\n","states":["focused"]},
+            {"role":"button","name":"Next","ref":"@a:2"}]));
         s.call("read_window", &json!({"window":"w-1"})).await;
         let pressed = || {
             let sent = log.lock().unwrap();
@@ -9108,6 +9145,9 @@ mod tests {
         let typed = json!({"control":"| Rent 900\n| Power 60","text":"970"});
         let (text, _, failed) = s.call("type_text", &typed).await;
         assert!(failed && text.contains("new document"), "{text}");
+        assert!(s.call("change_text", &ask).await.2);
+        // Another text can be there after a click.
+        s.call("click", &json!({"control":"Next"})).await;
         assert!(s.call("change_text", &ask).await.2);
         assert_eq!(pressed(), 0);
         let (text, _, failed) = s.call("change_text", &ask).await;
@@ -9135,10 +9175,11 @@ mod tests {
     #[tokio::test]
     async fn a_new_line_goes_into_the_box_it_was_refused_for() {
         let (mut s, _, _, log) = scene(json!([
-            {"role":"textfield","name":"Name","ref":"@a:1","value":"Ana","states":["focused"]},
+            {"role":"textarea","name":"Notes","ref":"@a:1","value":"Ana\nBen\nCarla","states":["focused"]},
             {"role":"textarea","name":"Notes","ref":"@a:2","value":"Ring twice\nBack door\nBefore noon"}]));
-        s.call("read_window", &json!({})).await;
-        let ask = json!({"control":"Notes","text":"Call tomorrow"});
+        let (list, ..) = s.call("read_window", &json!({})).await;
+        assert!(list.contains("\"Notes\" #2"), "{list}");
+        let ask = json!({"control":"#2","text":"Call tomorrow"});
         let (text, _, failed) = s.call("type_text", &ask).await;
         let call = "change_text with new=\"Call tomorrow\" and no old";
         assert!(failed && text.contains(call), "{text}");
@@ -9146,6 +9187,37 @@ mod tests {
         let sent = log.lock().unwrap();
         let end = sent.iter().find(|r| r["op"] == "press").unwrap();
         assert_eq!(end["into"], "@a:2");
+    }
+    #[tokio::test(start_paused = true)]
+    async fn only_a_new_folder_waits_for_a_name() {
+        let (app, role, key) = match MAC {
+            true => ("Finder", "image", "cmd+shift+n"),
+            false => ("explorer.exe", "option", "ctrl+shift+n"),
+        };
+        let file = |name: &str, r: &str, on: bool| {
+            let states = if on { json!(["selected"]) } else { json!([]) };
+            json!({"role":role,"name":name,"ref":r,"states":states})
+        };
+        for made in [true, false] {
+            let (mut s, view, wins, _) = scene(json!([file("Plan", "@a:1", true)]));
+            wins.lock().unwrap()[0]["app"] = json!(app);
+            wins.lock().unwrap()[0]["title"] = json!("Papers");
+            s.call("read_window", &json!({})).await;
+            if made {
+                *view.lock().unwrap() = vec![
+                    file("Plan", "@a:1", false),
+                    file("New folder", "@a:2", true),
+                ];
+            }
+            let (text, ..) = s.call("press_key", &json!({"key":key})).await;
+            let name = s.naming.as_ref().map(|(_, name)| name.as_str());
+            assert_eq!(
+                name.is_some_and(|n| n.contains("New folder")),
+                made,
+                "{text}"
+            );
+            assert_eq!(name.is_some(), made, "{text}");
+        }
     }
     #[tokio::test(start_paused = true)]
     async fn a_key_can_be_the_yes_to_replace_a_file() {
@@ -9162,9 +9234,13 @@ mod tests {
         s.call("read_window", &json!({})).await;
         assert!(s.over.is_some());
         s.call("press_key", &json!({"key":"tab"})).await;
+        // A no goes through, and is no yes to what comes next.
+        assert!(!s.call("press_key", &json!({"key":"n"})).await.2);
+        assert!(s.call("click", &json!({"control":"Yes"})).await.2);
+        assert!(s.call("press_key", &json!({"key":"enter"})).await.2);
         let n = log.lock().unwrap().len();
         for key in ["y", "enter"] {
-            s.taken = Some(("w-1".into(), false));
+            s.taken = Some(("w-1".into(), String::new()));
             let (text, _, failed) = s.call("press_key", &json!({"key":key})).await;
             assert!(failed && text.contains("Nothing was pressed yet"), "{text}");
         }
@@ -9867,14 +9943,18 @@ mod tests {
             ),
             // Each has its own name before it.
             (
+                json!([text("Milk:"), tick("@a:1"), text("Ana:"), tick("@a:2")]),
+                "@a:2",
+            ),
+            (
                 json!([
                     text("Milk:"),
                     tick("@a:1"),
                     text("Ana:"),
                     tick("@a:2"),
-                    text("Saved at once")
+                    text("Tea")
                 ]),
-                "@a:2",
+                "",
             ),
             (json!([text("Milk:"), tick("@a:1"), text("Ana")]), ""),
         ] {
