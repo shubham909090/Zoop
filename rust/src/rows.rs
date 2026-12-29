@@ -443,8 +443,9 @@ pub fn label(tree: &V, controls: &mut [V], hidden: &dyn Fn(&V) -> bool) -> HashM
 }
 
 /// Each twin sits in a part of the window of its own: a table row, a card, a list item. The
-/// smallest one with text in it is the row, and nothing outside it is ever said. Only where two of
-/// these say the same, the heading over it comes first: the day of "Start Date" or of "End Date".
+/// smallest one with text in it is the row, and nothing outside it is ever said. Where two of these
+/// say the same, or each has a heading of its own, that comes first: the day of "Start Date" or of
+/// "End Date", and the "Add to basket" of a book and not of a price.
 fn by_part(all: &[Node], members: &[usize], name: &str) -> Vec<Vec<String>> {
     // The parts around a twin with no other twin in them, the smallest first.
     let around = |k: usize| -> Vec<std::ops::Range<usize>> {
@@ -498,9 +499,14 @@ fn by_part(all: &[Node], members: &[usize], name: &str) -> Vec<Vec<String>> {
         .iter()
         .map(|r| !r.is_empty() && rows.iter().filter(|o| *o == r).count() > 1)
         .collect();
-    if same.contains(&true) {
-        let over: Vec<_> = (0..members.len()).map(heading).collect();
-        for k in (0..members.len()).filter(|k| same[*k]) {
+    let over: Vec<_> = (0..members.len()).map(heading).collect();
+    let titles: std::collections::HashSet<_> = over.iter().flatten().collect();
+    let each = titles.len() == members.len();
+    if each || same.contains(&true) {
+        for k in 0..members.len() {
+            if !same[k] && (!each || rows[k].is_empty()) {
+                continue;
+            }
             if let Some(text) = &over[k]
                 && over.iter().filter(|o| *o == &over[k]).count() == 1
                 && rows[k].iter().all(|(_, t)| t != text)

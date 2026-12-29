@@ -1045,8 +1045,10 @@ impl Engine {
                 }),
             What::App(_) => Some(String::new()),
         };
+        // Everything, as the user asked for that.
+        let all = keep == "*";
         let kept = |wins: &[V], o: &Opened| {
-            !keep.is_empty()
+            all || !keep.is_empty()
                 && (o.app.to_lowercase().contains(&keep)
                     || title(wins, o).is_some_and(|t| {
                         !t.is_empty()
@@ -1097,7 +1099,7 @@ impl Engine {
                     .iter()
                     .any(|t| string(t).to_lowercase().contains(&keep))
             };
-            if !keep.is_empty() && wins.iter().any(|w| pid_of(w) == o.pid && stays(w)) {
+            if all || !keep.is_empty() && wins.iter().any(|w| pid_of(w) == o.pid && stays(w)) {
                 continue;
             }
             let own = STARTED.lock().unwrap().get(&o.pid) == Some(&who);

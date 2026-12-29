@@ -80,7 +80,7 @@ impl Saving {
             || match self.name.contains(['/', '\\']) || self.folder.is_empty() {
                 true => format!(" It is saved as \"{}\".", self.name.trim()),
                 false => format!(
-                    " It is saved as \"{last}\" in the folder \"{}\".",
+                    " It is saved as \"{last}\" in the folder \"{}\". Check that the task wants it there.",
                     self.folder
                 ),
             },
@@ -328,7 +328,7 @@ pub fn tools(vision: bool) -> Vec<V> {
             "clean_up",
             "The last step of a task: closes the windows, tabs and apps you opened. What was open before stays.",
             schema(
-                json!({"user_wants_open":text("Leave out: saved work is safe. Only if the user asked to leave a window open: its title.")}),
+                json!({"leave_open":{"type":"boolean","description":"True only if the user asked for a window to stay open. Saved work is safe."}}),
                 &[],
             ),
         ),
@@ -555,6 +555,10 @@ pub struct Simple {
     found: Option<(String, String, String)>,
     /// A window with a private field in it.
     private: Option<String>,
+    /// Something was typed since the last time it tidied up.
+    typed: bool,
+    /// Folders and files that were opened by their path.
+    places: std::collections::HashSet<String>,
     /// The window as read last, to say when an action changed nothing.
     seen: (String, u64),
     /// The first page of a window as the model was told it last.
@@ -786,6 +790,84 @@ fn tick_labels(lines: &mut [Line]) {
         }
     }
 }
+/// "A Light in the ..." is short for "A Light in the Attic".
+fn short_for(a: &str, b: &str) -> bool {
+    let a = a.trim_matches(['"', '“', '”', ' ']);
+    // A full stop is not a name cut short.
+    let Some(start) = a.strip_suffix("...").or_else(|| a.strip_suffix('…')) else {
+        return false;
+    };
+    start.trim().chars().count() > 5 && loose(b).starts_with(&loose(start))
+}
+/// A shop or a newspaper names one thing up to four times in a row: the link on its picture, the
+/// picture, the heading and the link on that. It is listed once, so more of the page fits.
+fn once(lines: &mut Vec<Line>) {
+    let link = |l: &Line| -> Option<String> {
+        let c = l.control.as_ref()?;
+        (c.role == "link" && c.cell.is_empty() && l.text.is_empty() && !l.aside)
+            .then(|| c.label.clone())
+            .filter(|n| n.chars().filter(|c| c.is_alphabetic()).count() > 1)
+    };
+    let same = |a: &str, b: &str| plain(a) == plain(b) || short_for(a, b) || short_for(b, a);
+    let fuller = |on: &mut Control, name: &str| {
+        if short_for(&on.label, name) {
+            (on.name, on.label) = (plain(name), name.to_owned());
+        }
+    };
+    let mut kept: Vec<Line> = vec![];
+    // Where the link is that this part is about, and whether a text or heading said it again.
+    let mut about: Option<(usize, bool)> = None;
+    for mut line in lines.drain(..) {
+        if let Some(name) = link(&line) {
+            if let Some((at, again)) = about
+                && let Some(on) = kept[at].control.as_mut()
+                && same(&on.label, &name)
+                // Two links "Read more" next to each other can lead to two places.
+                && (again || on.label != name || name.split_whitespace().count() > 3)
+            {
+                fuller(on, &name);
+                continue;
+            }
+            // The text or heading right before it, or the last piece of a text.
+            let mut again = false;
+            if let Some(before) = kept.last_mut().filter(|l| l.control.is_none() && !l.aside) {
+                let (rest, end) = before.text.rsplit_once(" · ").unwrap_or(("", &before.text));
+                if same(end, &name) {
+                    again = true;
+                    line.control.iter_mut().for_each(|c| fuller(c, end));
+                    before.text = rest.to_owned();
+                }
+            }
+            if kept
+                .last()
+                .is_some_and(|l| l.control.is_none() && l.text.is_empty())
+            {
+                kept.pop();
+            }
+            about = Some((kept.len(), again));
+            kept.push(line);
+            continue;
+        }
+        if let Some((at, again)) = about.as_mut()
+            && line.control.is_none()
+            && !line.aside
+            && let Some(on) = kept[*at].control.as_mut()
+        {
+            let (start, rest) = line.text.split_once(" · ").unwrap_or((&line.text, ""));
+            if same(start, &on.label) {
+                *again = true;
+                fuller(on, start);
+                line.text = rest.to_owned();
+            }
+            if line.text.is_empty() {
+                continue;
+            }
+        }
+        about = None;
+        kept.push(line);
+    }
+    *lines = kept;
+}
 fn ticks(role: &str) -> bool {
     ["checkbox", "switch", "radio", "toggle"]
         .iter()
@@ -974,6 +1056,11 @@ fn grown(now: &str, was: &str) -> bool {
 fn number_name(name: &str) -> bool {
     name.strip_prefix('#')
         .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+/// This file is selected in its folder, where its ending can be hidden.
+fn is_file(c: &Control, file: &str) -> bool {
+    let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
+    c.state.contains(" selected") && [file, stem].iter().any(|n| c.name == plain(n))
 }
 /// The text has these words, given in small letters. Shops write "£23.21" and not "price".
 fn has(text: &str, words: &str) -> bool {
@@ -1297,6 +1384,8 @@ impl Simple {
             parts: 1,
             found: None,
             private: None,
+            typed: false,
+            places: Default::default(),
             seen: Default::default(),
             tries: Default::default(),
             past: vec![],
@@ -2036,7 +2125,8 @@ impl Simple {
             let value = |c: &V| string(&c["value"]).to_owned();
             let is =
                 |c: &&V, names: [&str; 2]| names.contains(&string(&c["name"]).trim_matches(':'));
-            let at = all.iter().find(|c| is(c, ["Where", "Where:"]));
+            let menu = |c: &&V| kind_of(string(&c["role"])) == "dropdown";
+            let at = all.iter().filter(menu).find(|c| is(c, ["Where", "Where:"]));
             let bar = |c: &V| Some(string(&c["name"]).strip_prefix("Address: ")?.to_owned());
             Saving {
                 title: title.to_owned(),
@@ -2699,6 +2789,7 @@ impl Simple {
             });
         }
         tick_labels(&mut lines);
+        once(&mut lines);
         spread(&mut lines, &long);
         // A name settles a control when nothing else has it.
         let mut seen: HashMap<String, usize> = HashMap::new();
@@ -2800,10 +2891,16 @@ impl Simple {
                 })
                 .collect();
             if !hits.is_empty() {
-                let near = |i: &usize| hits.iter().any(|h| *i + 2 >= *h && *i <= *h + 3);
+                let near = |i: usize, l: &Line| match l.aside {
+                    // What the browser has around the page is no neighbour of it.
+                    true => hits.contains(&i),
+                    false => hits.iter().any(|h| i + 2 >= *h && i <= *h + 3),
+                };
                 // Names further off still work; they are only not shown.
-                let (kept, rest): (Vec<_>, Vec<_>) =
-                    lines.into_iter().enumerate().partition(|(i, _)| near(i));
+                let (kept, rest): (Vec<_>, Vec<_>) = lines
+                    .into_iter()
+                    .enumerate()
+                    .partition(|(i, l)| near(*i, l));
                 self.controls
                     .extend(rest.into_iter().filter_map(|(_, l)| l.control));
                 lines = kept.into_iter().map(|(_, l)| l).collect();
@@ -3373,9 +3470,20 @@ impl Simple {
             if all.is_empty()
                 && let Some((name, row)) = raw.rsplit_once(" in row ")
             {
-                let (name, row) = (loose(name), loose(row));
-                let in_it = |c: &&Control| c.row.split('·').any(|part| loose(part) == row);
-                all = pick(&name).into_iter().filter(in_it).collect();
+                let in_it = |c: &&Control| {
+                    let mut parts = c.row.split('·');
+                    parts.any(|part| loose(part) == loose(row) || short_for(part, row))
+                };
+                all = pick(&loose(name)).into_iter().filter(in_it).collect();
+            }
+            // The start of a long name, with dots after it.
+            if all.is_empty() {
+                all = here()
+                    .filter(|c| {
+                        let kind = kind_of(&c.role);
+                        short_for(raw, &c.label) || short_for(raw, &format!("{kind} {}", c.label))
+                    })
+                    .collect();
             }
             // "The dropdown", where there is only one.
             let word = said.trim_start_matches("the ");
@@ -3437,8 +3545,11 @@ impl Simple {
                     .await?
             }
             "clean_up" => {
-                self.clean_up(&arg(args, &["user_wants_open", "keep", "except"]))
-                    .await?
+                let keep = match flag(args, "leave_open") {
+                    true => "*".to_owned(),
+                    false => arg(args, &["keep", "except"]),
+                };
+                self.clean_up(&keep).await?
             }
             "open_website" => {
                 self.open_website(
@@ -3541,7 +3652,11 @@ impl Simple {
                 }
                 self.after(&done, wait).await?
             }
-            "type_text" => self.type_text(args).await?,
+            "type_text" => {
+                let shown = self.type_text(args).await?;
+                self.typed = true;
+                shown
+            }
             "drag" => {
                 let mut one = async |keys: &[&str]| {
                     let name = arg(args, keys);
@@ -3872,10 +3987,16 @@ impl Simple {
             );
         }
         let Some(ask) = v["asks"].get(0) else {
-            // Small models tidy up in the middle of a task and stop there.
-            return Ok(
-                out + " If a part of the task is not done yet, call the tool for it now, before you answer. If all is done, tell the user the result."
-            );
+            // Small models tidy up in the middle of a task, say what they will do next, and stop.
+            let next = match std::mem::take(&mut self.typed) {
+                true => {
+                    " If a part of the task is not done yet, call the tool for it now, before you answer. If all is done, tell the user the result."
+                }
+                false => {
+                    " So far you only looked: nothing was typed or saved. If the task asks for that, do not answer yet, your next message has to be a tool call, like open_app. If looking was all, tell the user the result."
+                }
+            };
+            return Ok(out + next);
         };
         let id = string(&ask["windowId"]).to_owned();
         let wins = self.windows().await?;
@@ -4062,7 +4183,18 @@ impl Simple {
             self.leave();
             self.on(&id);
             self.go_to(&id, path).await?;
-            let shown = self.after(&format!("Opened {path}."), 900).await?;
+            let start = tokio::time::Instant::now();
+            let mut shown = self.after(&format!("Opened {path}."), 350).await?;
+            // The box for the path goes away, and then the folder is there with the file selected.
+            let last = path.trim_end_matches('/').rsplit('/').next();
+            let last = last.unwrap_or_default().to_owned();
+            while start.elapsed() < Duration::from_millis(1800)
+                && (self.asks_path(path)
+                    || self.title != last && !self.controls.iter().any(|c| is_file(c, &last)))
+            {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                shown = self.read(&id, "", 1).await?;
+            }
             if self.went_nowhere(&id, path).await {
                 bail!(none);
             }
@@ -4080,18 +4212,22 @@ impl Simple {
             }
             self.opened(path, "explorer", &v).await?
         };
+        // Small models close what they read, and open it again to remember it.
+        let again = match self.places.insert(path.to_owned()) {
+            true => "",
+            false => {
+                " You opened this before: if you only wanted to read it, go on with the next step of the task."
+            }
+        };
         if let Some(at) = shown.find("Window w-") {
-            shown = format!("Opened {path}.\n{}", &shown[at..]);
+            shown = format!("Opened {path}.{again}\n{}", &shown[at..]);
         }
         // A file is selected in its folder now. Its ending can be hidden there.
         let file = path.rsplit(['/', '\\']).next().unwrap_or_default();
         let Some((stem, _)) = file.rsplit_once('.') else {
             return Ok(shown);
         };
-        let it = |c: &Control| {
-            c.state.contains(" selected") && [file, stem].iter().any(|n| c.name == plain(n))
-        };
-        if !self.controls.iter().any(it) {
+        if !self.controls.iter().any(|c| is_file(c, file)) {
             return Ok(shown);
         }
         if !validation::document(path) {
@@ -4104,22 +4240,33 @@ impl Simple {
         let folder = self.target("").await?;
         let known = self.known.clone();
         let key = if MAC { "cmd+o" } else { "return" };
+        let wins = self.windows().await?;
+        let title = |w: &V| (string(&w["windowId"]).to_owned(), w["title"].clone());
+        let titles: HashMap<String, V> = wins.iter().map(title).collect();
         self.engine(json!({"op":"press","windowId":folder,"key":key}))
             .await?;
-        let done = format!("Opened \"{file}\".");
-        let shown = self.after(&done, 1200).await?;
-        for round in 0..12 {
+        let done = format!("Opened \"{file}\".{again}");
+        let start = tokio::time::Instant::now();
+        let mut other = None;
+        while start.elapsed() < Duration::from_secs(9) {
+            tokio::time::sleep(Duration::from_millis(200)).await;
             let wins = self.windows().await?;
             let of_it = |w: &&V| {
                 w["windowId"] != folder.as_str()
                     && w["accessible"] != false
                     && string(&w["title"]).contains(stem)
             };
-            let open = |w: &&V| of_it(w) && validation::shows_file(string(&w["title"]), file);
             let new = |w: &&V| !known.contains_key(string(&w["windowId"]));
-            // It can be open already: then its app only shows that window.
+            // It can be open already: then its app only shows that window. A browser shows it in
+            // one that was there, as one more page.
+            let open = |w: &&V| {
+                of_it(w)
+                    && (validation::shows_file(string(&w["title"]), file)
+                        || titles.get(string(&w["windowId"])) != Some(&w["title"]))
+            };
             let there = wins.iter().filter(of_it).find(new);
-            let there = there.or_else(|| wins.iter().find(open).filter(|_| round > 2));
+            let late = start.elapsed() > Duration::from_millis(1500);
+            let there = there.or_else(|| wins.iter().find(open).filter(|_| late));
             if let Some(w) = there {
                 let id = string(&w["windowId"]).to_owned();
                 if new(&w) {
@@ -4128,12 +4275,26 @@ impl Simple {
                 }
                 self.remember(&wins);
                 self.on(&id);
-                let shown = format!("{done}\n{}", self.read(&id, "", 1).await?);
-                return Ok(self.of_file(shown));
+                // A window is there a moment before what is in it.
+                let mut now = self.read(&id, "", 1).await;
+                for _ in 0..4 {
+                    if now.as_ref().is_ok_and(|n| !n.ends_with(NOTHING)) {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                    now = self.read(&id, "", 1).await;
+                }
+                return Ok(self.of_file(format!("{done}\n{}", now?)));
             }
-            tokio::time::sleep(Duration::from_millis(500)).await;
+            // Its window has another name.
+            if other.is_none() && start.elapsed() > Duration::from_secs(3) {
+                other = Some(self.after(&done, 0).await?);
+            }
         }
-        Ok(shown)
+        match other {
+            Some(shown) => Ok(shown),
+            None => self.after(&done, 0).await,
+        }
     }
     /// What is typed into an open file is in the file, and a new document is another one.
     fn of_file(&self, shown: String) -> String {
@@ -4160,10 +4321,13 @@ impl Simple {
         self.engine(press("key", "return")).await?;
         Ok(())
     }
+    fn asks_path(&self, path: &str) -> bool {
+        let still = |c: &Control| is_field(&c.role) && c.state.contains(path);
+        self.controls.iter().any(still)
+    }
     /// The box for that path is still there: there is no such place.
     async fn went_nowhere(&mut self, id: &str, path: &str) -> bool {
-        let still = |c: &Control| is_field(&c.role) && c.state.contains(path);
-        let there = self.controls.iter().any(still);
+        let there = self.asks_path(path);
         if there {
             let close = json!({"op":"press","windowId":id,"key":"escape"});
             let _ = self.engine(close).await;
@@ -5874,6 +6038,68 @@ mod tests {
         assert!(text.contains("\nbutton \"Back\"\n"), "{text}");
     }
     #[tokio::test]
+    async fn a_shop_names_each_of_its_things_once() {
+        let book = |at: usize, name: &str, short: &str, price: &str| {
+            json!([
+                {"role":"link","name":name,"ref":format!("@a:{at}"),"inside":1},
+                {"role":"image","name":name},
+                {"role":"heading","name":short},
+                {"role":"link","name":short,"ref":format!("@a:{}", at + 1)},
+                {"role":"statictext","name":price},
+                {"role":"button","name":"Add to basket","ref":format!("@a:{}", at + 2),"row":format!("{short} · {price}")}])
+        };
+        let mut all = vec![
+            json!({"role":"textfield","name":"Address","value":"shop.example","ref":"@a:1"}),
+            json!({"role":"combobox","name":"Tab search","ref":"@a:2"}),
+            json!({"role":"webarea","name":"Shop","ref":"@a:3","inside":16}),
+        ];
+        let one = book(
+            10,
+            "A Light in the Attic",
+            "A Light in the ...",
+            "\u{a3}51.77",
+        );
+        let two = book(20, "Soumission", "Soumission", "\u{a3}50.10");
+        all.extend(one.as_array().unwrap().clone());
+        all.extend(two.as_array().unwrap().clone());
+        // Two that say the same and lead to different places both stay.
+        all.push(json!({"role":"link","name":"Read more","ref":"@a:30"}));
+        all.push(json!({"role":"link","name":"Read more","ref":"@a:31"}));
+        // A heading with its link in it, and the text of a picture before it.
+        all.push(json!({"role":"statictext","name":"By Ana · Two cats"}));
+        all.push(json!({"role":"link","name":"Two cats","ref":"@a:32"}));
+        let (mut s, _, wins, log) = scene(V::Array(all));
+        wins.lock().unwrap()[0]["app"] = json!("Google Chrome");
+        let (text, ..) = s.call("read_window", &json!({})).await;
+        assert_eq!(
+            text.split_once("\"Shop\"\n").unwrap().1,
+            "link \"A Light in the Attic\"\ntext: £51.77\n\
+             button \"Add to basket\" in row \"A Light in the ... · £51.77\"\n\
+             link \"Soumission\"\ntext: £50.10\n\
+             button \"Add to basket\" in row \"Soumission · £50.10\"\n\
+             link \"Read more\" #1\nlink \"Read more\" #2\ntext: By Ana\nlink \"Two cats\""
+        );
+        // Looking for prices does not bring in what the browser has around the page.
+        let (text, ..) = s.call("read_window", &json!({"find":"price"})).await;
+        assert!(
+            text.contains("50.10") && !text.contains("Tab search"),
+            "{text}"
+        );
+        for control in [
+            "Add to basket in row A Light in the Attic",
+            "A Light in the ...",
+        ] {
+            let (text, _, failed) = s.call("click", &json!({"control":control})).await;
+            assert!(!failed, "{text}");
+        }
+        let did = log.lock().unwrap().clone();
+        assert_eq!(
+            (&did[0]["ref"], &did[1]["ref"]),
+            (&json!("@a:12"), &json!("@a:10")),
+            "{did:?}"
+        );
+    }
+    #[tokio::test]
     async fn an_open_dropdown_of_a_page_has_each_option_once() {
         let (mut s, view, wins, log) = scene(json!([
             {"role":"textfield","name":"Address","value":"shop.example","ref":"@a:1"},
@@ -6885,7 +7111,8 @@ mod tests {
         };
         let (mut s, view, wins, _) = scene(json!([
             {"role":"textarea","name":"text","ref":"@a:1","value":"7"},
-            {"role":"sheet","name":"save","inside":3},
+            {"role":"sheet","name":"save","inside":4},
+            {"role":"statictext","name":"Where:","value":"Where:"},
             where_to,
             {"role":"textfield","name":name,"value":"Untitled","ref":"@a:4"},
             {"role":"button","name":"Save","ref":"@a:5"}]));
@@ -6905,7 +7132,7 @@ mod tests {
             to.done(title)
         };
         let done = saved("Count.rtf", "Count").unwrap();
-        assert_eq!(done, " It is saved as \"Count\" in the folder \"Papers\".");
+        assert!(done.starts_with(" It is saved as \"Count\" in the folder \"Papers\"."));
         assert!(
             saved("Count", "~/Files/Count")
                 .unwrap()
