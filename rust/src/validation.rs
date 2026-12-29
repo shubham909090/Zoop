@@ -38,8 +38,26 @@ pub fn document(path: &str) -> bool {
     let kind = file.rsplit_once('.').map(|(_, kind)| kind.to_lowercase());
     kind.is_some_and(|k| KINDS.contains(&k.as_str()))
 }
+/// The endings of files that are nothing but text, so that any editor shows them.
+pub fn plain_text(kind: &str) -> bool {
+    const KINDS: [&str; 10] = [
+        "txt", "md", "csv", "tsv", "json", "xml", "log", "yaml", "yml", "ini",
+    ];
+    KINDS.contains(&kind)
+}
+/// A file with words in it that can be changed, by its ending.
+pub fn written(path: &str) -> bool {
+    const KINDS: [&str; 14] = [
+        "rtf", "html", "htm", "doc", "docx", "odt", "pages", "xls", "xlsx", "ods", "numbers",
+        "ppt", "pptx", "odp",
+    ];
+    let kind = path.rsplit('.').next().unwrap_or_default().to_lowercase();
+    document(path) && (plain_text(&kind) || KINDS.contains(&kind.as_str()))
+}
 #[test]
 fn only_plain_windows_paths() {
+    assert!(written(r"C:\P\guests.TXT") && written("/P/Budget.xlsx"));
+    assert!(!written("/P/photo.png") && !written("/P/txt") && !written("/P/old.zip"));
     assert!(document(r"C:\a.b\My list.TXT") && document("/a/b.pdf"));
     for program in [
         "/a.txt/run",

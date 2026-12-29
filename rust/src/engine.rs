@@ -3125,7 +3125,9 @@ impl Engine {
                 // Only these words of the box are changed.
                 let part = string(&r["part"]).to_owned();
                 ensure!(
-                    part.is_empty() || !into.is_empty() && crate::validation::valid_text(&part),
+                    part.is_empty()
+                        || !into.is_empty()
+                            && crate::validation::valid_text(&part.replace('\n', " ")),
                     "Name the text box with these words"
                 );
                 let found = |p: system::Part| match p {

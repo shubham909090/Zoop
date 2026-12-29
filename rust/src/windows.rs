@@ -110,7 +110,41 @@ pub fn open_document(path: &str) -> Result<()> {
     if !std::path::Path::new(path).is_file() {
         return show_path(path);
     }
-    open(path, "").or_else(|_| show_path(path))
+    let kind = path.rsplit('.').next().unwrap_or_default().to_lowercase();
+    if has_app(&kind) {
+        return open(path, "").or_else(|_| show_path(path));
+    }
+    anyhow::ensure!(
+        crate::validation::plain_text(&kind),
+        "No app on this computer opens .{kind} files, so nothing was opened. Tell the user."
+    );
+    open("notepad.exe", &format!("\"{path}\""))
+}
+/// Whether an app here opens files with this ending. Without one Windows puts up its box "Pick an
+/// app". That box is in no list of windows, and while it is there no other window gets any keys.
+pub fn has_app(kind: &str) -> bool {
+    use ::windows::{
+        Win32::UI::Shell::*,
+        core::{HSTRING, PWSTR, w},
+    };
+    const PICKS: [&str; 2] = ["openwith.exe", "{e44e9428-bdbc-4987-a099-40dc8fd255e7}"];
+    let kind = HSTRING::from(format!(".{kind}"));
+    // An app from the Store has no program to name, only one of the others.
+    [
+        ASSOCSTR_EXECUTABLE,
+        ASSOCSTR_DELEGATEEXECUTE,
+        ASSOCSTR_APPID,
+    ]
+    .into_iter()
+    .any(|what| {
+        let (mut found, mut n) = ([0u16; 1000], 1000u32);
+        let buf = Some(PWSTR(found.as_mut_ptr()));
+        let flags = ASSOCF_INIT_IGNOREUNKNOWN;
+        let asked = unsafe { AssocQueryStringW(flags, what, &kind, w!("open"), buf, &mut n) };
+        let end = found.iter().position(|c| *c == 0).unwrap_or(0);
+        let found = String::from_utf16_lossy(&found[..end]).to_lowercase();
+        asked.is_ok() && !found.is_empty() && !PICKS.iter().any(|p| found.ends_with(p))
+    })
 }
 /// Shows a folder, or a file selected in its folder. Nothing is run.
 pub fn show_path(path: &str) -> Result<()> {
@@ -1877,8 +1911,15 @@ pub mod beside {
             let page = matches!(page.as_str(), "Chrome" | "Gecko");
             at.set("search");
             let (mut all, mut lines) = (vec![], vec![]);
-            let look = ::windows::core::BSTR::from(words);
-            while all.len() < 500
+            // Each app ends its lines in its own way.
+            let look = ["\n", "\r", "\r\n"].map(|end| words.replace('\n', end));
+            let look = look.iter().map(|w| ::windows::core::BSTR::from(w.as_str()));
+            let look = look
+                .into_iter()
+                .find(|w| rest.FindText(w, false, false).is_ok())
+                .unwrap_or_default();
+            while !look.is_empty()
+                && all.len() < 500
                 && let Ok(one) = rest.FindText(&look, false, false)
             {
                 if page {
@@ -1920,7 +1961,7 @@ pub mod beside {
             (0..20)
                 .any(|_| {
                     std::thread::sleep(std::time::Duration::from_millis(30));
-                    chosen(&text).is_some_and(|is| is == mark.replace('\u{a0}', " "))
+                    chosen(&text).is_some_and(|is| is == same(mark))
                 })
                 .then_some(match mark == words {
                     true => Part::Done,
@@ -1933,11 +1974,11 @@ pub mod beside {
     /// far: one for each paragraph before it. Back until it reads as the words, and no longer.
     fn put_right(one: &IUIAutomationTextRange, words: &str) -> Option<()> {
         let (start, end) = (TextPatternRangeEndpoint_Start, TextPatternRangeEndpoint_End);
-        let words = words.replace('\u{a0}', " ");
+        let words = same(words);
         let most = i32::try_from(words.encode_utf16().count()).ok()? + 1000;
         for _ in 0..1000 {
             let is = unsafe { one.GetText(most) }.ok()?.to_string();
-            let is = is.replace('\u{a0}', " ");
+            let is = same(&is);
             if is == words {
                 return Some(());
             }
@@ -1994,8 +2035,13 @@ pub mod beside {
     fn chosen(text: &IUIAutomationTextPattern) -> Option<String> {
         unsafe {
             let is = text.GetSelection().ok()?.GetElement(0).ok()?;
-            Some(is.GetText(4000).ok()?.to_string().replace('\u{a0}', " "))
+            Some(same(&is.GetText(4000).ok()?.to_string()))
         }
+    }
+    /// A text, whatever kind of space and of line end its app has.
+    fn same(text: &str) -> String {
+        let text = text.replace("\r\n", "\n").replace('\r', "\n");
+        text.replace('\u{a0}', " ")
     }
     /// These words are what is selected in the box in use.
     pub fn selected(words: &str) -> bool {
@@ -2005,7 +2051,7 @@ pub mod beside {
                 let e = ui.GetFocusedElement().ok()?;
                 let text: IUIAutomationTextPattern =
                     e.GetCurrentPatternAs(UIA_TextPatternId).ok()?;
-                chosen(&text).map(|is| is == words.replace('\u{a0}', " "))
+                chosen(&text).map(|is| is == same(words))
             })
             .unwrap_or(false)
         })

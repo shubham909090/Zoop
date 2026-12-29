@@ -286,6 +286,11 @@ impl Plan {
         }
     }
 }
+fn whole_file(path: &str) -> String {
+    format!(
+        "Nothing was deleted yet, because this deletes the whole file with all that is in it. To delete only a line or some words: open_app \"{path}\", then change_text with old = those words and new = \"\", and save. Only if the user wants the file itself gone: send the same call again."
+    )
+}
 impl Simple {
     pub(super) async fn chore(&mut self, args: &V) -> Result<String> {
         let path = arg(args, &["path", "file", "from", "source", "name"]);
@@ -309,6 +314,14 @@ impl Simple {
                 string(&w["windowId"])
             );
         }
+        // This is how a small model loses a file of the user in which only a line had to go.
+        if plan.what == What::Delete
+            && validation::written(&plan.from)
+            && self.doomed.replace(plan.from.clone()).as_ref() != Some(&plan.from)
+        {
+            bail!(whole_file(&plan.from));
+        }
+        self.doomed = None;
         let now = self.do_chore(&plan).await?;
         self.typed = true;
         // In columns another folder can be shown after it.

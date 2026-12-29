@@ -468,6 +468,24 @@ await job('open a file by its path, and one that is not there', async () => {
   need(r.failed && /no folder or file/.test(r.text), 'it does not say that it is not there');
 });
 
+if (win) await job('a file that no app here opens', async () => {
+  // Windows asks for an app in a box that is in no list, and then no other window gets any keys.
+  const file = join(folder, 'Papers', 'Costs.csv');
+  writeFileSync(file, 'What,Price\r\nTent,80');
+  let r = await call('open_app', { name: file });
+  need(!r.failed && /Tent/.test(r.text), 'the table is not shown');
+  writeFileSync(join(folder, 'Papers', 'Plan.odt'), 'x');
+  r = await call('open_app', { name: join(folder, 'Papers', 'Plan.odt') });
+  need(!r.failed || /No app on this computer opens \.odt/.test(r.text), 'it does not say why');
+  const box = execFileSync('powershell', ['-NoProfile', '-Command', '@(Get-Process OpenWith -ErrorAction SilentlyContinue).Count'], { encoding: 'utf8' }).trim();
+  need(box === '0', 'Windows asks for an app');
+  writeFileSync(join(folder, 'Papers', 'Leaf.png'), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64'));
+  r = await call('open_app', { name: join(folder, 'Papers', 'Leaf.png') });
+  need(!r.failed, 'a picture is not opened');
+  r = await call('open_app', { name: join(folder, 'Papers', 'Dear Ana.txt') });
+  need(!(await call('press_key', { key: 'ctrl+end' })).failed, 'no key arrives any more');
+});
+
 await job('make a folder', async () => {
   const papers = join(folder, 'Papers');
   let r = await call('open_app', { name: papers });
@@ -494,6 +512,8 @@ await job('file chores, each in one step', async () => {
   await right(await files('move', 'order.txt', at('Archive')), () => existsSync(at('Archive', 'order.txt')) && !existsSync(at('order.txt')), 'not moved');
   await right(await files('copy', 'friends.txt', at('Archive')), () => existsSync(at('Archive', 'friends.txt')) && existsSync(at('friends.txt')), 'no copy in the other folder');
   await right(await files('zip', 'party.txt'), () => readdirSync(place).some((n) => /party.*\.zip$/.test(n)), 'no zip file');
+  // Only a line of it may have been meant, so the first time it is asked back.
+  need((await files('delete', 'party.txt')).failed && existsSync(at('party.txt')), 'the whole file went at the first call');
   await right(await files('delete', 'party.txt'), () => !existsSync(at('party.txt')), 'not deleted');
   // Letters with an accent are one name, however the computer writes them.
   await right(await files('rename', 'friends.txt', 'Übung é.txt'), () => readdirSync(place).some((n) => n.normalize('NFC') === 'Übung é.txt'), 'no accents');
@@ -523,7 +543,11 @@ await job('change words of a text, and add a line', async () => {
   r = await call('change_text', { new: 'P.S. Bring a key' });
   need(!r.failed, 'the line was not added');
   await call('press_key', { key: `${mod}+s` });
-  const right = 'Dear Ana\nthe electrician comes on Thursday\nBye\nP.S. Bring a key';
+  // Two lines at once, as a model copies them from what it was shown.
+  r = await call('change_text', { old: 'comes on Thursday\nBye', new: 'comes on Friday\nSee you' });
+  need(!r.failed, 'two lines were not changed');
+  await call('press_key', { key: `${mod}+s` });
+  const right = 'Dear Ana\nthe electrician comes on Friday\nSee you\nP.S. Bring a key';
   need(await until(() => readFileSync(file, 'utf8').replace(/\r\n?/g, '\n').trim() === right), `the file says: ${readFileSync(file, 'utf8')}`);
 });
 

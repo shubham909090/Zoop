@@ -822,6 +822,8 @@ pub struct Simple {
     naming: Option<(String, String)>,
     /// This window asks whether a file may be replaced, and whether a yes was held back already.
     taken: Option<(String, bool)>,
+    /// The file whose deletion was held back once.
+    doomed: Option<String>,
     /// The folder that a chore was done in, and its window.
     #[cfg(target_os = "macos")]
     folder: Option<chores::Folder>,
@@ -1548,9 +1550,16 @@ fn amount(text: &str) -> bool {
             || digit(w) && (code(i + 1) || i > 0 && code(i - 1))
     })
 }
+/// Windows ends its lines in other ways than a Mac, and a model.
+fn lines_of(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\r', "\n")
+}
 /// The same words with or without quotes, "in row" and the colon after a label.
 fn loose(s: &str) -> String {
-    let s = format!(" {} ", plain(&s.replace(['"', '“', '”', '(', ')'], " ")));
+    let s = format!(" {} ", s.replace(['"', '“', '”', '(', ')'], " "));
+    // Quotes of the other kind: not the one in "Ana's list".
+    let s = s.replace(" '", " ").replace("' ", " ");
+    let s = format!(" {} ", plain(&s));
     s.replace(" in row ", " ")
         .replace(": ", " ")
         .trim()
@@ -2014,6 +2023,7 @@ impl Simple {
             boxed: None,
             naming: None,
             taken: None,
+            doomed: None,
             #[cfg(target_os = "macos")]
             folder: None,
             #[cfg(target_os = "macos")]
@@ -3566,8 +3576,8 @@ impl Simple {
             }
             let raw = string(&c["value"]).trim();
             if field && cell.is_empty() && !raw.is_empty() {
-                let whole = string(&c["value"]).to_owned();
-                self.texts.push((reference.to_owned(), whole));
+                self.texts
+                    .push((reference.to_owned(), lines_of(string(&c["value"]))));
             }
             let area = role.contains("area") || role == "document";
             let wide = area && raw.chars().count() > 300;
@@ -6735,7 +6745,11 @@ impl Simple {
         said: &str,
         only: Option<&str>,
     ) -> Result<Option<(Control, String)>> {
-        let said = said.trim_start_matches("| ").trim();
+        // Several lines as they were shown, each with its "| ".
+        let said = lines_of(said);
+        let said: Vec<&str> = said.lines().map(|l| l.trim_start_matches("| ")).collect();
+        let said = said.join("\n");
+        let said = said.trim();
         let bare = said.trim_matches(['"', '“', '”']);
         let mut hits = vec![];
         for words in [said, bare] {
@@ -7888,6 +7902,7 @@ mod tests {
             "Delete in row \"Pay rent\"",
             "\"Delete\" (Pay rent)",
             "button Delete Pay rent",
+            "button 'Delete' in row 'Pay rent'",
         ] {
             let (text, _, failed) = s.call("click", &json!({"control":control})).await;
             assert!(
@@ -7895,7 +7910,7 @@ mod tests {
                 "{control}: {text}"
             );
         }
-        assert_eq!(refs(), ["@a:2"; 3]);
+        assert_eq!(refs(), ["@a:2"; 4]);
         // #1 is no longer a number of ours, and never the link of that name.
         // A box and a button called Search are not guessed between either.
         // An old number does not fall back to the row, and a row is not a control by itself.
@@ -7912,7 +7927,7 @@ mod tests {
         }
         s.call("type_text", &json!({"control":"Search","text":"a"}))
             .await;
-        assert_eq!(refs(), ["@a:2", "@a:2", "@a:2", "@a:3"]);
+        assert_eq!(refs(), ["@a:2", "@a:2", "@a:2", "@a:2", "@a:3"]);
         // Asked which one, each of them has a number too, and its row still counts.
         for one in [0, 1, 2] {
             let (text, _, failed) = s.call("click", &json!({"control":"Delete"})).await;
@@ -7930,7 +7945,7 @@ mod tests {
             let (text, _, failed) = s.call("click", &json!({"control":control})).await;
             assert!(!failed, "{control}: {text}");
         }
-        assert_eq!(refs()[4..], ["@a:2"; 3]);
+        assert_eq!(refs()[5..], ["@a:2"; 3]);
     }
     #[tokio::test]
     async fn the_only_dropdown_and_the_box_of_a_question() {
@@ -8756,6 +8771,22 @@ mod tests {
         assert!(failed && text.contains("Only if the user asked"), "{text}");
     }
     #[tokio::test]
+    async fn a_whole_file_is_not_deleted_by_one_call() {
+        let (mut s, _, _, _) = scene(json!([{"role":"textfield","name":"Name","ref":"@a:1"}]));
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name).to_string_lossy().into_owned();
+        let ask = |name: &str| json!({"action":"delete","path":at(name)});
+        let held = |text: &str| text.contains("whole file") && text.contains("change_text");
+        let (text, _, failed) = s.call("files", &ask("guests.txt")).await;
+        assert!(failed && held(&text), "{text}");
+        // Another file is another question. The same one again is a yes.
+        assert!(held(&s.call("files", &ask("order.docx")).await.0));
+        assert!(!held(&s.call("files", &ask("order.docx")).await.0));
+        // And it was a yes for that one time. In a picture there is no line to delete.
+        assert!(held(&s.call("files", &ask("order.docx")).await.0));
+        assert!(!held(&s.call("files", &ask("photo.png")).await.0));
+    }
+    #[tokio::test]
     async fn a_line_goes_into_the_box_in_use_also_when_it_is_empty() {
         let (mut s, _, _, log) = scene(json!([
             {"role":"textfield","name":"Name","ref":"@a:1","value":"Ana"},
@@ -9112,6 +9143,11 @@ mod tests {
                 json!({"part":"Tuesday","text":"Friday"}),
             ),
             ("Ana", "Eva", json!({"part":"Ana","text":"Eva"})),
+            (
+                "| Room: 4\n| Day: Tuesday",
+                "Room: 5",
+                json!({"part":"Room: 4\nDay: Tuesday","text":"Room: 5"}),
+            ),
             // Its empty line goes with it.
             ("Time: 10", "", json!({"key":"backspace"})),
             (
