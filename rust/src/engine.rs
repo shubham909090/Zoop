@@ -4132,8 +4132,13 @@ impl Engine {
             _ => vec![],
         };
         let mut done = Ok(V::Null);
-        for step in steps.iter().chain([r]) {
+        for (n, step) in steps.iter().chain([r]).enumerate() {
             done = self.one(step).await;
+            // The Explorer puts the cursor back into its list a moment after it came to the front,
+            // and that closes the box again.
+            if n == 0 && !steps.is_empty() && !failed(&done) && !Self::box_stays().await? {
+                done = self.one(step).await;
+            }
             if failed(&done) {
                 break;
             }
@@ -4146,6 +4151,19 @@ impl Engine {
             self.way.lock().unwrap().insert(id, way);
         }
         done
+    }
+    /// The cursor is in a text box, and stays there.
+    async fn box_stays() -> Result<bool> {
+        let mut there = 0;
+        for _ in 0..8 {
+            let on = tokio::task::spawn_blocking(system::focused_input).await?;
+            there = if on.is_some() { there + 1 } else { 0 };
+            if there == 3 {
+                return Ok(true);
+            }
+            tokio::time::sleep(Duration::from_millis(70)).await;
+        }
+        Ok(false)
     }
     /// The window that a step is for. A click names only what it saw there.
     fn window_meant(&self, r: &V) -> String {

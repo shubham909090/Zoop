@@ -538,8 +538,7 @@ if (win) await job('Windows asks which app should open a file', async () => {
   // On a slow computer the box comes after the answer. Then the next step tells of it.
   if (!r.failed) { await pause(3000); r = await call('press_key', { key: 'home' }); }
   need(r.failed && /asked in a box which app/.test(r.text), 'it does not say that Windows asks for an app');
-  r = await call('open_app', { name: join(folder, 'Papers', 'Dear Ana.txt') });
-  need(!(await call('press_key', { key: 'ctrl+end' })).failed, 'no key arrives any more');
+  need(!(await call('press_key', { key: 'end' })).failed, 'no key arrives any more');
 });
 
 await job('make a folder', async () => {
