@@ -52,6 +52,8 @@ fn full(said: &str) -> Option<String> {
     for part in path.trim_end_matches(SEP).split(SEP) {
         match part {
             "." => {}
+            // "Archive//../list.txt" is not in Archive.
+            "" if parts.iter().any(|p| !p.is_empty()) => {}
             ".." if parts.len() > 1 => drop(parts.pop()),
             _ => parts.push(part),
         }
@@ -734,9 +736,13 @@ mod here {
         }
         let (dir, name) = split(path).context("Path")?;
         // guests for guests.txt. Neither for guests.txt.bak, nor for a folder.
+        // A date at the end is no ending: "Invoice 2026.12.29" can be a PDF.
+        let whole = name
+            .rsplit_once('.')
+            .is_none_or(|(_, end)| !end.is_empty() && end.chars().all(|c| c.is_ascii_digit()));
         let mut like = list(dir);
         like.retain(|n| {
-            !name.contains('.')
+            whole
                 && ending(n).is_some()
                 && stem(n).to_lowercase() == name.to_lowercase()
                 && Path::new(dir).join(n).is_file()
@@ -1059,6 +1065,7 @@ fn a_path_means_this_file_and_no_other() {
         &p("/a/P/Report  final.txt")
     ));
     assert_eq!(full(&p("/a/./P/../Q/list.txt")), Some(p("/a/Q/list.txt")));
+    assert_eq!(full(&p("/a/P//../list.txt")), Some(p("/a/list.txt")));
     // Said to be a folder, it is one, also with a dot in its name and not made yet.
     let to = |to: &str| plan("move", &p("/a/P/order.txt"), to, |_| None).unwrap();
     assert_eq!(

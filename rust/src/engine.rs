@@ -301,7 +301,7 @@ pub struct Engine {
     /// When a request came or ended last, and whether the front is on its way back.
     pub last: Mutex<Instant>,
     /// What the step that is on now does in the page of a browser window.
-    did: Mutex<Option<(String, crate::tidy::Did)>>,
+    did: Mutex<Option<(String, crate::tidy::Did, String)>>,
     returning: AtomicBool,
     arrivals: Mutex<Arrivals>,
     /// The small windows of browsers: since when they are there, and the page of a message.
@@ -1787,8 +1787,8 @@ impl Engine {
         let done = Box::pin(self.one_inner(r)).await;
         if !matches!(string(&r["op"]), "status" | "windows" | "snapshot" | "look") {
             let did = self.did.lock().unwrap().take();
-            if let Some((id, did)) = did.filter(|_| done.is_ok()) {
-                crate::tidy::on_page(&id, did);
+            if let Some((id, did, title)) = did.filter(|_| done.is_ok()) {
+                crate::tidy::on_page(&id, did, &title);
             }
         }
         done
@@ -2367,7 +2367,9 @@ impl Engine {
         }
         if browser(&owner.1) {
             let sends = w.sends.contains(string(&r["ref"]));
-            *self.did.lock().unwrap() = crate::tidy::Did::of(r, sends).map(|did| (id.clone(), did));
+            let title = string(&win["title"]).to_owned();
+            let did = crate::tidy::Did::of(r, sends);
+            *self.did.lock().unwrap() = did.map(|did| (id.clone(), did, title));
         }
         // Right before the step: until then, a window can still come to the front or go from it.
         #[cfg(any(windows, target_os = "macos"))]
@@ -2654,6 +2656,11 @@ impl Engine {
                         again["pid"] == owner.0 && again["app"] == owner.1,
                         "Window changed while reading"
                     );
+                    if browser(&owner.1) && !menu && !popover {
+                        let title = string(&again["title"]);
+                        let whole = d["complete"] == true;
+                        crate::tidy::page_now(&id, title, Some(&d["tree"]), whole);
+                    }
                 }
                 if !observe {
                     w.page = browser(&owner.1) || rows::has_document(&d["tree"]);

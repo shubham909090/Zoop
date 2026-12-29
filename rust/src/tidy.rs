@@ -300,9 +300,10 @@ fn shown(has: &[Opened], busy: bool) -> Option<String> {
     })
 }
 /// What a step did with what is filled in on a page.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Did {
-    Wrote,
+    Wrote(Option<String>),
+    /// It can have been sent. The page tells: it is another one then, or the text is gone from it.
     Sent,
     /// Another page is there now. What was filled in stays behind as it is.
     Left,
@@ -312,9 +313,14 @@ impl Did {
     pub fn of(r: &V, sends: bool) -> Option<Self> {
         let key = string(&r["key"]);
         let last = key.rsplit('+').next().unwrap_or_default();
+        // A long text goes in as one block. Without its words only another page tells that it is sent.
+        let wrote = || {
+            let text = ["text", "block"].iter().find_map(|k| r[k].as_str());
+            Some(Self::Wrote(text.map(tight)))
+        };
         match string(&r["op"]) {
-            "setValue" => Some(Self::Wrote),
-            "press" if key.is_empty() => Some(Self::Wrote),
+            "setValue" => wrote(),
+            "press" if key.is_empty() => wrote(),
             "press" if last == "return" => Some(Self::Sent),
             "press" if key == last => None,
             "press" if matches!(last, "t" | "tab" | "[" | "]") => Some(Self::Left),
@@ -324,43 +330,123 @@ impl Did {
         }
     }
 }
+/// The first words of a text without its spaces: a page can show those in its own way.
+fn tight(s: &str) -> String {
+    s.split_whitespace().flat_map(str::chars).take(40).collect()
+}
+#[derive(Default)]
+struct Draft {
+    wrote: Vec<String>,
+    /// Another page is in front of it.
+    left: bool,
+    /// The title of the page when it can have been sent.
+    sent: Option<String>,
+}
 /// Browser windows with something an agent filled in and did not send. The user can have asked for
-/// just that, and no browser asks before it is gone. True: another page is in front of it.
-static DRAFTS: LazyLock<Mutex<HashMap<String, bool>>> = LazyLock::new(Default::default);
-pub fn on_page(id: &str, did: Did) {
+/// just that, and no browser asks before it is gone.
+static DRAFTS: LazyLock<Mutex<HashMap<String, Draft>>> = LazyLock::new(Default::default);
+pub fn on_page(id: &str, did: Did, title: &str) {
     let mut all = DRAFTS.lock().unwrap();
-    let left = all.get(id).copied();
-    match (did, left) {
-        (Did::Wrote, None) => drop(all.insert(id.to_owned(), false)),
-        (Did::Sent, Some(false)) => drop(all.remove(id)),
-        (Did::Left, Some(_)) => drop(all.insert(id.to_owned(), true)),
-        _ => {}
+    match did {
+        // It only made a box empty.
+        Did::Wrote(Some(text)) if text.is_empty() => {}
+        Did::Wrote(text) => {
+            let draft = all.entry(id.to_owned()).or_default();
+            draft.sent = None;
+            let text = text.unwrap_or_default();
+            if !draft.wrote.contains(&text) {
+                draft.wrote.push(text);
+            }
+        }
+        Did::Sent => {
+            if let Some(draft) = all.get_mut(id).filter(|d| !d.left) {
+                draft.sent = Some(title.to_owned());
+            }
+        }
+        Did::Left => {
+            if let Some(draft) = all.get_mut(id) {
+                draft.left = true;
+            }
+        }
+    }
+}
+/// What a window shows now. `whole`: nothing is left out of the tree.
+pub fn page_now(id: &str, title: &str, tree: Option<&V>, whole: bool) {
+    fn holds(n: &V, text: &str) -> bool {
+        let has = |k: &str| {
+            let s = string(&n[k]);
+            s.len() >= text.len() && tight_all(s).contains(text)
+        };
+        let mut kids = n["children"].as_array().into_iter().flatten();
+        has("value") || has("name") || kids.any(|c| holds(c, text))
+    }
+    fn tight_all(s: &str) -> String {
+        s.split_whitespace().collect()
+    }
+    let mut all = DRAFTS.lock().unwrap();
+    let Some(draft) = all.get(id).filter(|d| !d.left) else {
+        return;
+    };
+    let Some(was) = &draft.sent else { return };
+    let there = |tree: &V| draft.wrote.iter().any(|text| holds(tree, text));
+    if was != title || tree.is_some_and(|tree| whole && !there(tree)) {
+        all.remove(id);
     }
 }
 #[test]
 fn what_is_filled_in_and_not_sent_is_kept() {
     let has = |id: &str| DRAFTS.lock().unwrap().contains_key(id);
-    let step = |id: &str, r: V, sends: bool| {
+    let id = "w-901";
+    let step = |r: V, sends: bool| {
         if let Some(did) = Did::of(&r, sends) {
-            on_page(id, did);
+            on_page(id, did, "Contact");
         }
     };
-    let write = || json!({"op":"press","text":"Ana"});
-    step("w-901", write(), false);
-    step("w-901", json!({"op":"click"}), false);
-    step("w-901", json!({"op":"press","key":"tab"}), false);
-    assert!(has("w-901"));
-    step("w-901", json!({"op":"click"}), true);
-    assert!(!has("w-901"));
-    // A search.
-    step("w-901", write(), false);
-    step("w-901", json!({"op":"press","key":"return"}), false);
-    assert!(!has("w-901"));
+    let page = |title: &str, text: &str| {
+        let tree = json!({"role":"window","children":[{"role":"textarea","value":text}]});
+        page_now(id, title, Some(&tree), true);
+    };
+    let write = || json!({"op":"press","text":"Dear Ana,\nthanks"});
+    let full = "Dear\u{a0}Ana,\n\nthanks for all";
+    step(write(), false);
+    step(json!({"op":"press","key":"tab"}), false);
+    page("Contact", "");
+    assert!(has(id), "Nothing can have sent it.");
+    // A new line, or a button like Preview: the text is still there.
+    step(json!({"op":"press","key":"shift+return"}), false);
+    page("Contact", full);
+    step(json!({"op":"click"}), true);
+    page("Contact", full);
+    assert!(has(id));
+    // Sent: the same page without the text, or another page, also a while later.
+    page("Contact", "");
+    assert!(!has(id));
+    step(write(), false);
+    step(json!({"op":"press","key":"return"}), false);
+    page_now(id, "Contact", None, false);
+    assert!(has(id));
+    page("Dear Ana - Search", full);
+    assert!(!has(id));
+    // As the plain tools fill in a box, and a long text.
+    for write in [
+        json!({"op":"setValue","ref":"@a:1","text":"Dear Ana,\nthanks"}),
+        json!({"op":"press","windowId":id,"block":"Dear Ana,\nthanks","as":"paste"}),
+    ] {
+        step(write, false);
+        step(json!({"op":"click"}), true);
+        page("Contact", full);
+        assert!(has(id));
+        page("Contact", "");
+        assert!(!has(id));
+    }
+    step(json!({"op":"setValue","text":""}), false);
+    assert!(!has(id));
     // A button on another page does not send it.
-    step("w-901", json!({"op":"setValue"}), false);
-    step("w-901", json!({"op":"press","key":"ctrl+tab"}), false);
-    step("w-901", json!({"op":"click"}), true);
-    assert!(has("w-901"));
+    step(json!({"op":"setValue","text":"Ana"}), false);
+    step(json!({"op":"press","key":"ctrl+tab"}), false);
+    step(json!({"op":"click"}), true);
+    page("Other", "");
+    assert!(has(id));
 }
 fn visited(key: String) {
     if VISITED.lock().unwrap().insert(key) {
@@ -1147,7 +1233,7 @@ impl Engine {
     /// A page was opened. Its tab is written down already, or it is for the user: no link did it.
     pub async fn pages_known(&self) {
         let drafts: Vec<_> = DRAFTS.lock().unwrap().keys().cloned().collect();
-        drafts.iter().for_each(|id| on_page(id, Did::Left));
+        drafts.iter().for_each(|id| on_page(id, Did::Left, ""));
         let all: Vec<_> = {
             let tabs = TABS.lock().unwrap();
             let pages = tabs.iter().filter(|(_, t)| t.browser);
@@ -1723,6 +1809,10 @@ impl Engine {
         let now = QUIET.lock().unwrap().get(who).map(|q| q.since);
         if now != Some(quiet.since) {
             return Ok(()); // It is back.
+        }
+        // A page that took its time to send.
+        for w in self.live_windows().await? {
+            page_now(string(&w["windowId"]), string(&w["title"]), None, false);
         }
         let mut skip: Vec<String> = VISITED.lock().unwrap().iter().cloned().collect();
         skip.extend(DRAFTS.lock().unwrap().keys().cloned());
