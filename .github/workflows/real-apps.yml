@@ -155,7 +155,9 @@ jobs:
           sudo pkill -x tccd || true
           p="$HOME/Library/Application Support/Zoop Lab"
           mkdir -p "$p" && chmod 700 "$p"
+          # Zoop only trusts settings that nobody else on the computer can read or change.
           printf '{"sounds":true,"remember":true,"localTrust":true}' > "$p/preferences.json"
+          chmod 600 "$p/preferences.json"
           open -g -a /Applications/Zoop.app --args --background
           sleep 6
           /Applications/Zoop.app/Contents/MacOS/zoop-cli local start
