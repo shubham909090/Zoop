@@ -253,10 +253,12 @@ await job('a message of a page that comes late', async () => {
 });
 
 // The page asks, gets the answer, and goes on.
-async function asks() {
+async function asks(beside) {
   done.length = 0;
   await call('open_website', { url: `${site}/ask` });
   let r = await call('click', { control: 'Empty' });
+  // The person works in another window of this very browser: then no page can ask, and it says so.
+  if (beside && /the browser said no/.test(r.text)) return console.log('   [told] a page cannot ask now');
   need(/Empty the cart\?/.test(r.text), done.includes('Kept') ? 'the page could not ask, and took it for a no' : 'the question is not shown');
   r = await call('click', { control: 'OK' });
   need(await has('Emptied'), 'the yes did not arrive');
@@ -271,7 +273,7 @@ async function asks() {
   await call('click', { control: 'OK' });
   need(await has('List Garden'), `the page got: ${done.at(-1)}`);
 }
-await job('the questions of a page', asks);
+await job('the questions of a page', () => asks());
 
 if (win) await job('the person keeps the front', async () => {
   works('in-front');
@@ -404,6 +406,15 @@ await job('the menu of a file', async () => {
   let r = await call('open_app', { name: place });
   const file = /notes\.txt/.test(r.text) ? 'notes.txt' : 'notes';
   r = await call('click', { control: file, how: 'right' });
+  if (win) {
+    need(r.failed && /press_key f2/.test(r.text), 'it does not say which key does it');
+    r = await call('click', { control: file });
+    need(/press_key f2/.test(r.text), 'a click on a file does not say what comes next');
+    // To write into the name of a file is to rename it.
+    r = await call('type_text', { control: file, text: file.replace('notes', 'old notes') });
+    need(await until(() => existsSync(join(place, 'old notes.txt'))), 'the file has not got its new name');
+    return;
+  }
   need(!r.failed && /Rename/.test(r.text), 'its menu is not shown');
   r = await call('click', { control: 'Rename' });
   need(!r.failed, 'the menu took no click');
@@ -514,7 +525,7 @@ if (win) await job('a page and a link of it next to the window of the person', a
   need(!r.failed, 'the link was not opened');
   await pause(1500);
   need(windows().some((w) => /Report and 1 more/.test(w.title)), 'the link opened no tab next to its page');
-  await asks();
+  await asks(true);
   await call('clean_up');
   await pause(1500);
   // Edge greets a new computer with a page of its own.

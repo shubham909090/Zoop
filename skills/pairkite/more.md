@@ -74,7 +74,7 @@ If **Copy for agent** specifies `--user-data-dir`, use its exact CLI commands fo
 | `remote_surface` | `surface start-menu` | Interact |
 | `remote_press` | `press <windowId> ctrl+f` | Interact |
 | `remote_scroll` | `scroll <ref> down 3` | Interact |
-| `remote_right_click` | `right-click <ref>` | Interact |
+| `remote_right_click` | `right-click <ref>` | Interact (Mac only; on Windows use keys, e.g. F2 renames) |
 | `remote_batch` with `drag` | `drag <ref> <ref> [before\|after]` | Interact |
 | `remote_terminal` | `terminal <command>` | Terminal with session or per-command approval |
 

@@ -638,6 +638,18 @@ pub fn selection() -> Option<String> {
         windows::selection().ok()
     }
 }
+/// The line that the cursor is in, from 1, of how many, and what it says. Windows' editors show
+/// that themselves.
+#[cfg(target_os = "macos")]
+pub fn cursor_line() -> Option<(i32, i32, String)> {
+    unsafe extern "C" {
+        fn zoop_cursor_line(buf: *mut std::ffi::c_char, n: usize, of: *mut i32) -> i32;
+    }
+    let (mut buf, mut of) = ([0 as std::ffi::c_char; 512], 0);
+    let n = unsafe { zoop_cursor_line(buf.as_mut_ptr(), buf.len(), &mut of) };
+    let text = unsafe { std::ffi::CStr::from_ptr(buf.as_ptr()) };
+    (n > 0).then(|| (n, of, text.to_string_lossy().into_owned()))
+}
 /// The ending (".txt") that stays when text is typed now: in a box for the name of a file only
 /// the name before it is selected.
 pub fn kept_ending() -> Option<String> {

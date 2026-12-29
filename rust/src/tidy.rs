@@ -1763,6 +1763,13 @@ pub mod native {
         fn zoop_let_go(x: f64, y: f64);
         fn zoop_text_at(pid: u32, x: f64, y: f64, buffer: *mut c_char, capacity: usize) -> i32;
         fn zoop_page(pid: u32, wid: u32, buf: *mut c_char, n: usize) -> i32;
+        fn zoop_same_links(
+            pid: u32,
+            wid: u32,
+            name: *const c_char,
+            buf: *mut c_char,
+            n: usize,
+        ) -> i32;
         fn zoop_default_browser(buf: *mut c_char, n: usize) -> i32;
         fn zoop_main_window(pid: u32) -> u32;
         fn zoop_lead(pid: u32, wid: u32, always: i32) -> u32;
@@ -1932,6 +1939,16 @@ pub mod native {
         let mut buf = [0 as c_char; 1024];
         let (x, y) = (x as f64, y as f64);
         (unsafe { zoop_text_at(pid, x, y, buf.as_mut_ptr(), buf.len()) } == 1).then(|| text(&buf))
+    }
+    /// How many links have this name, when all of them go to the same address, and that address.
+    pub fn same_links(pid: u32, wid: usize, name: &str) -> (i32, String) {
+        let Ok(name) = std::ffi::CString::new(name) else {
+            return Default::default();
+        };
+        let mut buf = [0 as c_char; 4096];
+        let (to, n) = (buf.as_mut_ptr(), buf.len());
+        let all = unsafe { zoop_same_links(pid, wid as u32, name.as_ptr(), to, n) };
+        (all, text(&buf))
     }
     pub fn page(pid: u32, wid: usize) -> Option<(String, bool)> {
         let mut buf = [0 as c_char; 4096];

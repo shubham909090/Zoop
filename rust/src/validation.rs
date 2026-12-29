@@ -1,5 +1,6 @@
 use crate::*;
 use regex::Regex;
+
 // Same rule as src/shared/repairs.ts: no control, format or separator characters except \n and \t.
 pub static HIDDEN: std::sync::LazyLock<Regex> =
     std::sync::LazyLock::new(|| Regex::new(r"[^\P{C}\n\t]|[\p{Zl}\p{Zp}]").unwrap());

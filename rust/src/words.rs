@@ -304,6 +304,15 @@ pub fn without_cuts(
 pub fn moved(old: &V, now: &V) -> Option<String> {
     let lines = |v: &V| -> Vec<String> { rows(v).iter().map(|r| line(r)).collect() };
     let (old, now) = (lines(old), lines(now));
+    // A line that is read in another way this time is no change. Those that both have tell.
+    let known = |from: &[String], all: &[String]| -> Vec<Vec<String>> {
+        let once = |l: &Vec<String>| all.iter().filter(|o| split(o) == *l).count() == 1;
+        from.iter().map(|l| split(l)).filter(once).collect()
+    };
+    let (was, is) = (known(&old, &now), known(&now, &old));
+    if was == is {
+        return None;
+    }
     let same = |(a, b): &(&String, &String)| split(a) == split(b);
     let start = old.iter().zip(&now).take_while(same).count();
     let left = old.len().min(now.len()) - start;
@@ -379,6 +388,11 @@ pub fn unlisted(seen: &V, listed: &str) -> (Vec<Vec<Spot>>, usize, usize) {
             let own = split(&s.text);
             let signs = own.join("").chars().filter(|c| c.is_alphanumeric()).count();
             if signs == 0 || signs == 1 && !s.text.contains(|c: char| c.is_ascii_digit()) {
+                return false;
+            }
+            // The three round buttons of a window: "• 0 0".
+            let round = |c: char| "0Oo•●○°©·".contains(c) || c.is_whitespace();
+            if s.text.contains(['•', '●', '○', '©']) && s.text.chars().all(round) {
                 return false;
             }
             all += 1;
@@ -545,6 +559,9 @@ fn another_order_is_told() {
     let now = list(&["Tasks", "Two", "Three", "One", "Done"]);
     assert_eq!(moved(&old, &now).unwrap(), "Two / Three / One");
     assert_eq!(moved(&old, &old), None);
+    // The same lines, and two of them were read in another way.
+    let read = list(&["Tasks", "0ne", "Two", "Th ree", "Done"]);
+    assert_eq!(moved(&old, &read), None);
 }
 #[test]
 fn what_the_picture_misses_the_window_knows() {

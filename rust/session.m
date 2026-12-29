@@ -608,6 +608,38 @@ int zoop_selection(char *buffer, size_t capacity) {
     }
 }
 
+// The line of a text of several lines that the cursor is in, from 1, and how many there are. 0 when
+// it is in no such text, or some of it is selected.
+int zoop_cursor_line(char *buffer, size_t capacity, int *of) {
+    @autoreleasepool {
+        if (!AXIsProcessTrusted()) return 0;
+        AXUIElementRef sys = AXUIElementCreateSystemWide();
+        AXUIElementSetMessagingTimeout(sys, 0.4);
+        id focused = zoop_attr(sys,kAXFocusedUIElementAttribute);
+        CFRelease(sys);
+        if (!focused || CFGetTypeID((__bridge CFTypeRef)focused)!=AXUIElementGetTypeID()) return 0;
+        AXUIElementRef e = (__bridge AXUIElementRef)focused;
+        if ([zoop_attr(e,kAXSubroleAttribute) isEqual:(__bridge id)kAXSecureTextFieldSubrole]) return 0;
+        id range = zoop_attr(e,kAXSelectedTextRangeAttribute);
+        CFRange at;
+        if (!range || CFGetTypeID((__bridge CFTypeRef)range)!=AXValueGetTypeID()
+            || !AXValueGetValue((__bridge AXValueRef)range, kAXValueTypeCFRange, &at) || at.length) return 0;
+        NSString *text = zoop_attr(e,kAXValueAttribute);
+        if (![text isKindOfClass:NSString.class] || text.length > 500000
+            || at.location < 0 || (NSUInteger)at.location > text.length) return 0;
+        NSArray<NSString *> *lines = [text componentsSeparatedByString:@"\n"];
+        NSUInteger end = 0, n = 0;
+        while (n < lines.count && end + lines[n].length < (NSUInteger)at.location) end += lines[n++].length + 1;
+        if (lines.count < 2 || n >= lines.count) return 0;
+        NSString *own = lines[n];
+        if (own.length > 80) own = [[own substringToIndex:80] stringByAppendingString:@"…"];
+        snprintf(buffer, capacity, "%s", own.UTF8String ?: "");
+        // An empty line at the end is only the end of the one before.
+        *of = (int)(lines.count - (lines.lastObject.length ? 0 : 1));
+        return (int)n + 1;
+    }
+}
+
 // The labels of the focused text input, never its value (possibly empty); NULL
 // when focus is not in a text input. A password field reports "password".
 static char zoop_labels[4096];
@@ -1253,6 +1285,49 @@ int zoop_page(unsigned int pid, unsigned int wid, char *buffer, size_t capacity)
         if ([at isKindOfClass:NSString.class]) snprintf(buffer, capacity, "%s", [at UTF8String] ?: "");
         id done = zoop_attr((__bridge AXUIElementRef)page,CFSTR("AXLoaded"));
         return [done isKindOfClass:NSNumber.class] && ![done boolValue] ? 2 : 1;
+    }
+}
+
+// How many links of a page have this name, when all of them go to the same address. Else 0.
+int zoop_same_links(unsigned int pid, unsigned int wid, const char *name, char *buffer, size_t capacity) {
+    @autoreleasepool {
+        if (!AXIsProcessTrusted()) return 0;
+        AXUIElementRef app = AXUIElementCreateApplication((pid_t)pid);
+        AXUIElementSetMessagingTimeout(app, 1);
+        id w = zoop_window(app, wid);
+        CFRelease(app);
+        int left = 1500;
+        id page = w ? zoop_web_area((__bridge AXUIElementRef)w,0,&left) : nil;
+        if (!page) return 0;
+        NSCharacterSet *space = NSCharacterSet.whitespaceAndNewlineCharacterSet;
+        NSString *wanted = [[NSString stringWithUTF8String:name] stringByTrimmingCharactersInSet:space];
+        NSDictionary *ask = @{@"AXSearchKey":@"AXLinkSearchKey", @"AXDirection":@"AXDirectionNext",
+            @"AXResultsLimit":@60, @"AXSearchText":wanted ?: @"", @"AXVisibleOnly":@NO};
+        CFTypeRef found = NULL;
+        if (!wanted.length || AXUIElementCopyParameterizedAttributeValue((__bridge AXUIElementRef)page,
+            CFSTR("AXUIElementsForSearchPredicate"), (__bridge CFTypeRef)ask, &found) != kAXErrorSuccess || !found) return 0;
+        NSArray *links = CFBridgingRelease(found);
+        if (![links isKindOfClass:NSArray.class] || links.count >= 60) return 0;
+        NSMutableSet *addresses = [NSMutableSet new];
+        int n = 0;
+        for (id link in links) {
+            AXUIElementRef e = (__bridge AXUIElementRef)link;
+            BOOL same = NO;
+            for (NSString *k in @[@"AXTitle", @"AXDescription", @"AXValue"]) {
+                id said = zoop_attr(e,(__bridge CFStringRef)k);
+                same = same || ([said isKindOfClass:NSString.class]
+                    && [[said stringByTrimmingCharactersInSet:space] caseInsensitiveCompare:wanted] == NSOrderedSame);
+            }
+            if (!same) continue;
+            id at = zoop_attr(e,kAXURLAttribute);
+            if ([at isKindOfClass:NSURL.class]) at = [at absoluteString];
+            if (![at isKindOfClass:NSString.class] || ![at length]) return 0;
+            [addresses addObject:at];
+            n++;
+        }
+        if (addresses.count != 1) return 0;
+        snprintf(buffer, capacity, "%s", [addresses.anyObject UTF8String] ?: "");
+        return n;
     }
 }
 

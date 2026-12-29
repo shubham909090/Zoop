@@ -634,6 +634,14 @@ impl Engine {
             win["pid"].as_u64().context("Window owner")?,
             string(&win["app"]).to_owned(),
         );
+        #[cfg(target_os = "macos")]
+        if let Some(name) = r["links"].as_str() {
+            let (pid, wid, name) = (owner.0 as u32, window_number(&id), name.to_owned());
+            let wid = wid.context("Invalid window")?;
+            let same = move || crate::tidy::native::same_links(pid, wid, &name);
+            let (same, address) = tokio::task::spawn_blocking(same).await?;
+            return Ok(json!({"ok":true,"same":same,"address":address}));
+        }
         if r["op"] == "look" {
             self.check()?;
             let mut seen = self.shown(&id, &owner, r["texts"] == true).await?;
@@ -2307,20 +2315,6 @@ impl Engine {
             "window" => None,
             _ => self.message_first(&id, &owner.1, op != "snapshot").await?,
         };
-        #[cfg(any(windows, target_os = "macos"))]
-        if !matches!(op, "snapshot" | "window")
-            && (system::chromium(&owner.1)
-                || cfg!(windows)
-                    && browser(&owner.1)
-                    && !owner.1.to_lowercase().contains("firefox"))
-            && let (Ok(pid), Some(wid)) = (u32::try_from(owner.0), window_number(&id))
-        {
-            #[cfg(windows)]
-            let free = message.is_none();
-            #[cfg(target_os = "macos")]
-            let free = true;
-            w.unasked = win["focused"] != true && free && !self.lead(pid, wid).await?;
-        }
         let _step = (op != "snapshot").then(|| Step::of(self, string(&r["for"]), owner.0));
         #[cfg(target_os = "macos")]
         if matches!(op, "click" | "rightClick" | "press" | "control") {
@@ -2345,6 +2339,21 @@ impl Engine {
         };
         if opens {
             Box::pin(self.pages_before(string(&r["for"]), &owner.1, &wins)).await?;
+        }
+        // Right before the step: until then, a window can still come to the front or go from it.
+        #[cfg(any(windows, target_os = "macos"))]
+        if !matches!(op, "snapshot" | "window")
+            && (system::chromium(&owner.1)
+                || cfg!(windows)
+                    && browser(&owner.1)
+                    && !owner.1.to_lowercase().contains("firefox"))
+            && let (Ok(pid), Some(wid)) = (u32::try_from(owner.0), window_number(&id))
+        {
+            #[cfg(windows)]
+            let free = message.is_none();
+            #[cfg(target_os = "macos")]
+            let free = true;
+            w.unasked = win["focused"] != true && free && !self.lead(pid, wid).await?;
         }
         w.owner = Some(owner.clone());
         let selector = if let Some(p) = &panel {
@@ -3456,6 +3465,10 @@ impl Engine {
                 );
                 json!({})
             }
+            // Such a menu closes when its app leaves the front, and that is the person's.
+            "rightClick" if cfg!(windows) => bail!(
+                "Menus of the right mouse button cannot be used on Windows, so nothing was clicked. What they do has a key or a button too: copy is ctrl+c, paste ctrl+v, a new name for a file f2, delete is delete."
+            ),
             "click" | "rightClick" => {
                 let done = Box::pin(pointer(vec![
                     match op {
@@ -3644,8 +3657,31 @@ impl Engine {
                     }))
         {
             tokio::time::sleep(Duration::from_millis(80)).await;
-            if let Some(text) = tokio::task::spawn_blocking(system::selection).await? {
+            let mut chosen = tokio::task::spawn_blocking(system::selection).await?;
+            // A window that only just came to the front can miss it. Twice does no harm.
+            if !cfg!(test) && matches!(key, "cmd+a" | "ctrl+a") && chosen.as_deref() == Some("") {
+                self.check()?;
+                let _ = self.desktop(&home, &["press", key, &selector], "").await;
+                tokio::time::sleep(Duration::from_millis(150)).await;
+                chosen = tokio::task::spawn_blocking(system::selection).await?;
+            }
+            if let Some(text) = chosen {
                 out["selected"] = json!(text);
+            }
+        }
+        // Nor can the place of the cursor in a text.
+        #[cfg(target_os = "macos")]
+        if op == "press" && !cfg!(test) && !key.contains("shift+") {
+            let last = key.rsplit('+').next().unwrap_or_default();
+            let moves = ["left", "right", "up", "down", "home", "end"].contains(&last)
+                || matches!(key, "pageup" | "pagedown");
+            if moves {
+                tokio::time::sleep(Duration::from_millis(60)).await;
+                if let Some((n, of, text)) =
+                    tokio::task::spawn_blocking(system::cursor_line).await?
+                {
+                    out["line"] = json!({"n":n,"of":of,"text":text});
+                }
             }
         }
         Ok(out)

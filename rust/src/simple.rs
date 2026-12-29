@@ -42,6 +42,7 @@ fn no_folder(title: &str) -> bool {
 }
 const RENAMED: &str = "(being renamed)";
 const NO_MENU: &str = " Zoop cannot read a menu here. If one opened, the next step closes it. The menu bar works by name, e.g. click File > Print.";
+const NO_RIGHT: &str = "Menus of the right mouse button cannot be used on Windows, so nothing was clicked. What they do has a key too. For a file: click it first. Then press_key f2 and type_text the new name (without a control, with enter true) to rename it, press_key ctrl+c and ctrl+v to copy it, press_key delete to delete it.";
 const NEW_NAME: &str = " Now type_text the new name, without a control and with enter true.";
 /// The way to any folder in a Mac's Save and Open panels.
 const FOLDER: &str =
@@ -56,7 +57,7 @@ const GO: &str = if MAC {
 const ITEM: &str = if MAC {
     " If that only selected it: to open it, click it with how \"double\". To rename it, press_key return, then type_text the new name (without a control) with enter true. To copy it: press_key cmd+d, then rename the copy. To move it: drag from its name to the name of a folder. For anything else, like Compress: click it with how \"right\"."
 } else {
-    " If that only selected it: to open it, click it with how \"double\". To rename it, press_key f2, then type_text the new name (without a control) with enter true. To copy it: press_key ctrl+c, press_key ctrl+v, then rename the copy. To move it: drag from its name to the name of a folder. For anything else, like Compress: click it with how \"right\"."
+    " If that only selected it: to open it, click it with how \"double\". To rename it, press_key f2, then type_text the new name (without a control) with enter true. To copy it: press_key ctrl+c, press_key ctrl+v, then rename the copy. To move it: drag from its name to the name of a folder."
 };
 /// Where a file is saved. On a Mac only the name goes in there, and Zoop goes to the folder first.
 fn to_save(folder: &str) -> String {
@@ -409,6 +410,14 @@ pub fn tools(vision: bool) -> Vec<V> {
         || text("Window id like w-12, or part of its app name or title. Default: the last window.");
     let control =
         || text("Its name as shown, e.g. Save. If it has a number like #12, use the number.");
+    let how = match MAC {
+        true => {
+            json!({"type":"string","enum":["left","right","double"],"description":"Leave out for a normal click. double opens a file or folder. right opens the menu of a file or a text, e.g. to rename or compress it"})
+        }
+        false => {
+            json!({"type":"string","enum":["left","double"],"description":"Leave out for a normal click. double opens a file or folder."})
+        }
+    };
     let mut list = vec![
         (
             "open_app",
@@ -446,10 +455,7 @@ pub fn tools(vision: bool) -> Vec<V> {
             } else {
                 "Click a button, link, checkbox, tab or menu."
             },
-            schema(
-                json!({"control":control(),"how":{"type":"string","enum":["left","right","double"],"description":"Leave out for a normal click. double opens a file or folder. right opens the menu of a file or a text, e.g. to rename or compress it"}}),
-                &["control"],
-            ),
+            schema(json!({"control":control(),"how":how}), &["control"]),
         ),
         (
             "type_text",
@@ -550,6 +556,8 @@ struct Control {
     row: String,
     /// Only for a control its name does not settle.
     number: Option<u64>,
+    /// Its row settles it too, and the number is only for the answer to one question.
+    lent: bool,
     /// What the list says after the label: (empty), on, disabled...
     state: String,
     /// The model has seen it in a list.
@@ -567,6 +575,22 @@ struct Control {
 impl Control {
     fn key(&self) -> String {
         format!("{}\n{}", self.name, loose(&self.row))
+    }
+    /// One of several with its name: the number to send, and what tells it from the others.
+    fn choice(&self) -> String {
+        let name = if self.label.is_empty() {
+            &self.cell
+        } else {
+            &self.label
+        };
+        let number = self.number.map_or(String::new(), |n| format!("#{n}"));
+        let row = match self.row.is_empty() {
+            true => String::new(),
+            false => format!(" ({})", self.row),
+        };
+        format!("{} {number}{row}", short(name, 60))
+            .trim()
+            .to_owned()
     }
     fn in_row(&self) -> String {
         if self.row.is_empty() {
@@ -619,13 +643,13 @@ impl Control {
             ways.push(format!("{kind} {} {name}", loose(&self.cell)));
         }
         if let Some(n) = self.number {
-            let named = if name.is_empty() {
-                vec![]
-            } else {
-                vec![format!("{name} #{n}"), format!("{kind} {name} #{n}")]
-            };
             ways.extend([format!("#{n}"), format!("{kind} #{n}")]);
-            ways.extend(named);
+            for name in [&name, &loose(&self.cell)]
+                .into_iter()
+                .filter(|n| !n.is_empty())
+            {
+                ways.extend([format!("{name} #{n}"), format!("{kind} {name} #{n}")]);
+            }
         }
         if !row.is_empty() {
             let own: Vec<String> = ways.iter().map(|w| format!("{w} {row}")).collect();
@@ -770,6 +794,10 @@ pub struct Simple {
     /// The text box written to last. Writing does not move the cursor there, so what is typed
     /// or entered next names it.
     boxed: Option<Boxed>,
+    /// Windows where it was said that a page cannot ask now.
+    warned: std::collections::HashSet<String>,
+    /// The box for the name of this file was opened with the last key.
+    naming: Option<(String, String)>,
 }
 struct Boxed {
     window: String,
@@ -1333,7 +1361,7 @@ fn has(text: &str, words: &str) -> bool {
             && amount(text)
 }
 /// A word that is in the window, for words that are not: one of them, or one spelt almost like it.
-fn nearly(v: &V, find: &str) -> Option<String> {
+fn nearly(v: &V, find: &str) -> Option<(String, bool)> {
     let words = |s: &str| -> Vec<String> {
         let all = s.split(|c: char| !c.is_alphabetic());
         all.filter(|w| w.chars().count() > 3)
@@ -1353,7 +1381,8 @@ fn nearly(v: &V, find: &str) -> Option<String> {
         }
     }
     let whole = wanted.iter().find(|w| there.contains(*w)).cloned();
-    whole.filter(|_| wanted.len() > 1).or_else(|| {
+    let whole = whole.filter(|_| wanted.len() > 1).map(|w| (w, true));
+    whole.or_else(|| {
         wanted.iter().find_map(|w| {
             let far = match w.chars().count() {
                 ..5 => return None,
@@ -1365,7 +1394,7 @@ fn nearly(v: &V, find: &str) -> Option<String> {
                 .filter(|t| t.chars().next() == w.chars().next())
                 .map(|t| (letters_apart(t, w), t))
                 .min()?;
-            (near.0 <= far).then(|| near.1.clone())
+            (near.0 <= far).then(|| (near.1.clone(), false))
         })
     })
 }
@@ -1388,7 +1417,7 @@ fn letters_apart(a: &str, b: &str) -> usize {
 fn a_word_spelt_almost_like_it_is_found() {
     let page = json!({"controls":[{"role":"link","name":"MIT license"},{"role":"statictext","value":"Due amounts and totals"},
         {"role":"link","name":"Home","value":"https://a.com/colour"}]});
-    let found = |s| nearly(&page, s).unwrap_or_default();
+    let found = |s| nearly(&page, s).unwrap_or_default().0;
     assert_eq!(found("licence"), "license");
     assert_eq!(found("the amounts to pay"), "amounts");
     assert_eq!(found("color"), "");
@@ -1513,6 +1542,72 @@ fn top_sheet(all: &[V], dialogs: bool) -> Option<(String, Vec<V>)> {
             (name, own.to_vec())
         })
     })
+}
+/// "240*15%=" is 36 on one calculator and 8640 on the next, where the last key works it out again.
+/// "240*0.15=" is 36 on all of them. "200+10%" stays: there it is a part of the 200.
+fn shares(sum: &str) -> String {
+    static SHARE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(\d+)(?:\.(\d+))?\s*%(?:\s*of\b)?(\s*[*×/÷])?").unwrap()
+    });
+    let times = |c: char| matches!(c, '*' | '×' | '/' | '÷');
+    let sum = sum.replace("% of ", "%*");
+    let mut out = String::new();
+    let mut at = 0;
+    for m in SHARE.captures_iter(&sum) {
+        let all = m.get(0).unwrap();
+        let before = sum[..all.start()].trim_end().chars().last();
+        let after = m.get(3).map_or("", |a| a.as_str());
+        out += &sum[at..all.start()];
+        at = all.end();
+        if !before.is_some_and(times) && after.is_empty() {
+            out += all.as_str();
+            continue;
+        }
+        let whole = format!("{:0>3}", &m[1]);
+        let (one, cents) = whole.split_at(whole.len() - 2);
+        let rest = m.get(2).map_or("", |r| r.as_str());
+        let one = one.trim_start_matches('0');
+        let one = if one.is_empty() { "0" } else { one };
+        let share = format!("{one}.{cents}{rest}");
+        out += share.trim_end_matches('0').trim_end_matches('.');
+        out += after;
+    }
+    out + &sum[at..]
+}
+#[test]
+fn a_share_is_the_same_on_every_calculator() {
+    for (sum, same) in [
+        ("240*15%=", "240*0.15="),
+        ("15% of 240=", "0.15*240="),
+        ("80 / 7.5%", "80 / 0.075"),
+        ("3*100%=", "3*1="),
+        ("20*250%", "20*2.5"),
+        ("200+10%=", "200+10%="),
+        ("15%", "15%"),
+        ("12+3=", "12+3="),
+    ] {
+        assert_eq!(shares(sum), same);
+    }
+}
+/// An address that has the name of its link in it: the tag "humor" goes to /tag/humor. "Remove" can go
+/// to the address of the same page in every row, and do another thing in each.
+fn about(address: &str, name: &str) -> bool {
+    let bare = |s: &str| -> String {
+        let s = s.to_lowercase().replace("%20", "");
+        s.chars().filter(|c| c.is_alphanumeric()).collect()
+    };
+    let path = address.split_once("://").map_or(address, |(_, p)| p);
+    let path = path.split_once('/').map_or("", |(_, p)| p);
+    let (path, name) = (bare(path), bare(name));
+    name.chars().count() > 2 && !address.contains('#') && path.contains(&name)
+}
+#[test]
+fn links_to_one_page_are_one() {
+    assert!(about("https://a.com/tag/humor/page/1/", "humor"));
+    assert!(about("https://a.com/New%20York", "New York"));
+    assert!(!about("https://a.com/cart", "Remove"));
+    assert!(!about("https://a.com/list#delete", "Delete"));
+    assert!(!about("https://humor.com/", "humor"));
 }
 type Behind = ((String, String), std::collections::HashSet<String>);
 /// What is in the menu that is open over a window. A Mac tells of it inside of the window.
@@ -1862,6 +1957,8 @@ impl Simple {
             past: vec![],
             cursor: None,
             boxed: None,
+            naming: None,
+            warned: Default::default(),
         }
     }
     /// One tool call. The text is the whole answer; the flag says it failed.
@@ -2209,8 +2306,12 @@ impl Simple {
     fn told(&self, id: &str) -> std::collections::HashSet<String> {
         self.controls
             .iter()
-            .filter(|c| c.window == id && c.shown && c.number.is_none())
-            .map(|c| format!("{} {}", kind_of(&c.role), c.called()))
+            .filter(|c| c.window == id && c.shown && (c.number.is_none() || c.lent))
+            .map(|c| {
+                let mut own = c.clone();
+                own.number = None;
+                format!("{} {}", kind_of(&c.role), own.called())
+            })
             .collect()
     }
     fn tell(&mut self, id: &str, told: &std::collections::HashSet<String>) {
@@ -2423,15 +2524,6 @@ impl Simple {
                 string(&v["app"])
             ));
         }
-        // "licence" where the page says "license", or "due amount" where it says "due".
-        if let Ok(v) = &whole
-            && let Some(word) = nearly(v, find)
-        {
-            let part = self.show(v, id, &word, page);
-            return Ok(format!(
-                "Nothing says \"{find}\". This has \"{word}\":\n{part}"
-            ));
-        }
         let now = self.read_all(id).await?;
         // A site or an app has more than it shows, and a box to look for it.
         let look = self.search_box(id).map_or(String::new(), |name| {
@@ -2439,6 +2531,17 @@ impl Simple {
                 " To look it up in there: type_text \"{find}\" with control {name} and enter true."
             )
         });
+        // "licence" where the page says "license", or "due amount" where it says "due". One word of
+        // a name is in many others: where there is a box for it, that is the way.
+        if let Ok(v) = &whole
+            && let Some((word, part)) = nearly(v, find)
+            && !(part && !look.is_empty())
+        {
+            let part = self.show(v, id, &word, page);
+            return Ok(format!(
+                "Nothing says \"{find}\". This has \"{word}\":\n{part}"
+            ));
+        }
         Ok(format!(
             "{NOWHERE} contains \"{find}\", on no page of it: do not search for it here again.{look}{}{NOW}{now}",
             if find.contains(['/', '\\']) || matches!(string(&v["app"]), "Finder" | "explorer.exe")
@@ -3431,6 +3534,7 @@ impl Simple {
                     cell,
                     row: short(string(&c["row"]), 60),
                     number: None,
+                    lent: false,
                     state: line.clone(),
                     shown: false,
                     spot: None,
@@ -3902,6 +4006,30 @@ impl Simple {
         Ok(shown
             .unwrap_or_else(|e| format!("{done} The window could not be shown: {}", explain(&e))))
     }
+    /// Several links with one name that all go to the same page: it does not matter which one.
+    async fn one_place(&mut self, window: &str, all: &[Control]) -> bool {
+        if all
+            .iter()
+            .any(|c| c.role != "link" || c.name != all[0].name)
+        {
+            return false;
+        }
+        // Windows has the address in the list.
+        let at = |c: &Control| c.state.split('"').nth(1).unwrap_or_default().to_owned();
+        let first = at(&all[0]);
+        if first.contains("://") {
+            return about(&first, &all[0].name) && all.iter().all(|c| at(c) == first);
+        }
+        let ask = json!({"op":"look","windowId":window,"links":all[0].label});
+        let Ok(v) = (if MAC {
+            self.engine(ask).await
+        } else {
+            return false;
+        }) else {
+            return false;
+        };
+        v["same"].as_u64() == Some(all.len() as u64) && about(string(&v["address"]), &all[0].name)
+    }
     /// Closes the menu that is open. What is behind it was in the list before.
     async fn leave_menu(&mut self) -> Result<()> {
         let window = self.looked.0.clone();
@@ -3919,6 +4047,14 @@ impl Simple {
             self.tell(&window, &told);
         }
         Ok(())
+    }
+    /// A file or folder in the list of the file manager. The tree next to it has other items.
+    fn is_file(&self, c: &Control) -> bool {
+        match self.app.as_str() {
+            "Finder" => kind_of(&c.role) == "item",
+            "explorer.exe" => c.role == "option",
+            _ => false,
+        }
     }
     /// The one control a call names, in the window as it was shown last.
     async fn control(&mut self, args: &V, kind: Kind) -> Result<Control> {
@@ -3941,6 +4077,10 @@ impl Simple {
             let now = self.read(&window, &find, 1).await?;
             bail!("{UNSEEN} {called}\n{now}");
         }
+        if found.len() > 1 && self.one_place(&window, &found).await {
+            let first = found.iter().find(|c| c.shown).unwrap_or(&found[0]);
+            return Ok(first.clone());
+        }
         if found.len() > 1 {
             // The part that was looked at stays in view, and what is in it is said first.
             let (_, find, page) = Some(self.looked.clone())
@@ -3953,11 +4093,30 @@ impl Simple {
                 "{CHANGED} Look at it as it is now, then try again:\n{now}"
             );
             again.sort_by_key(|c| !c.shown);
-            let which: Vec<String> = again.iter().take(8).map(Control::called).collect();
+            again.truncate(8);
+            // Small models take a number from here nearly every time, and get lost in the rows.
+            for one in &mut again {
+                if one.number.is_none() {
+                    while self
+                        .controls
+                        .iter()
+                        .any(|c| c.name == self.next.to_string())
+                    {
+                        self.next += 1;
+                    }
+                    (one.number, one.lent) = (Some(self.next), true);
+                    self.next += 1;
+                    let own = self.controls.iter_mut();
+                    for c in own.filter(|c| c.reference == one.reference) {
+                        (c.number, c.lent) = (one.number, true);
+                    }
+                }
+            }
+            let which: Vec<String> = again.iter().map(Control::choice).collect();
             bail!(
-                "{} controls are named \"{name}\", so nothing was done. Say which one: {}\n{now}",
+                "{} controls are named \"{name}\", so nothing was done. Send it again with one of these as control:\n{}\n{now}",
                 found.len(),
-                which.join(" or ")
+                which.join("\n")
             )
         }
         // A click beside a menu closes it, and what is behind it was in the list before.
@@ -4439,6 +4598,7 @@ impl Simple {
                 // In a menu every click only picks.
                 let pick = c.role == "menuitem";
                 let right = !pick && (kind.contains("right") || kind == "secondary");
+                ensure!(MAC || !right, NO_RIGHT);
                 let double = !pick && (kind.contains("double") || c.role == TEMPLATE && !right);
                 let mut ask = json!({"op":"click","ref":c.reference});
                 if let Some(spot) = &c.spot {
@@ -4492,12 +4652,16 @@ impl Simple {
                 if kind_of(&c.role) == "dropdown" && c.role != TYPED && !right {
                     done += " To choose from it, call select_option with one of its options.";
                 }
-                let file = kind_of(&c.role) == "item"
-                    && matches!(self.app.as_str(), "Finder" | "explorer.exe");
-                if file && !double && !right {
+                if self.is_file(&c) && !double && !right {
                     done += ITEM;
                 }
                 let shown = self.after(&done, wait).await?;
+                // Something changed. It can be what the page does after a no.
+                let asks = kind_of(&c.role) == "button" && !c.bar && !shown.contains(UNASKED);
+                if asks && self.unasked && !self.question && self.warned.insert(c.window.clone()) {
+                    let note = format!("{done}{UNASKED}");
+                    return Ok((shown.replacen(&done, &note, 1), None));
+                }
                 let named = |o: &Control| o.window == c.window && o.label == RENAMED;
                 if right && !self.menu && MAC {
                     let none = format!("{done}{NO_MENU}");
@@ -4509,7 +4673,17 @@ impl Simple {
                 }
             }
             "type_text" => {
-                let shown = self.type_text(args).await?;
+                let naming = self.naming.take();
+                let shown = match (self.type_text(args).await, naming) {
+                    // The box for the name closed by itself: another window came up for a moment.
+                    (Err(e), Some((window, name)))
+                        if e.to_string().contains(NO_CURSOR) && wanted(args).is_empty() =>
+                    {
+                        let again = json!({"control":name,"window":window,"text":args["text"]});
+                        self.type_text(&again).await?
+                    }
+                    (shown, _) => shown?,
+                };
                 self.typed = true;
                 shown
             }
@@ -4605,7 +4779,7 @@ impl Simple {
                     "Finder cannot cut files, so nothing was pressed. To move the selected ones: press cmd+c, open the other folder, and press cmd+alt+v there."
                 );
                 self.ended = match key.as_str() {
-                    "cmd+down" | "ctrl+end" => Some(false),
+                    "cmd+down" | "ctrl+end" | "cmd+end" => Some(false),
                     "return" if self.ended.is_some() => Some(true),
                     _ => None,
                 };
@@ -4614,6 +4788,8 @@ impl Simple {
                 let key = match key.as_str() {
                     "home" if MAC && typing && !terminal => "cmd+left".to_owned(),
                     "end" if MAC && typing && !terminal => "cmd+right".to_owned(),
+                    "cmd+home" | "ctrl+home" if MAC && typing && !terminal => "cmd+up".to_owned(),
+                    "cmd+end" | "ctrl+end" if MAC && typing && !terminal => "cmd+down".to_owned(),
                     "shift+home" if MAC && typing && !terminal => "cmd+shift+left".to_owned(),
                     "shift+end" if MAC && typing && !terminal => "cmd+shift+right".to_owned(),
                     _ => key,
@@ -4649,6 +4825,22 @@ impl Simple {
                 );
                 self.boxed = None;
                 let had = self.text_in_use(&id);
+                let names = match MAC {
+                    true => key == "return" && app == "finder",
+                    false => key == "f2" && app == "explorer.exe",
+                };
+                self.naming = None;
+                if names && !typing && !self.typing.panel {
+                    let mut chosen = self.controls.iter().filter(|c| {
+                        c.window == id
+                            && self.is_file(c)
+                            && c.state.contains(" selected")
+                            && !c.label.is_empty()
+                    });
+                    if let (Some(one), None) = (chosen.next(), chosen.next()) {
+                        self.naming = Some((id.clone(), one.called()));
+                    }
+                }
                 let pressed = self.engine(press).await?;
                 self.typed |= matches!(key.as_str(), "cmd+v" | "ctrl+v" | "cmd+s" | "ctrl+s");
                 // Finder names a file with return, where one may expect it to open.
@@ -4680,8 +4872,22 @@ impl Simple {
                 }
                 let wait = if key == "return" { 1200 } else { 450 };
                 let mut done = format!("Pressed {key}.");
+                let line = key.ends_with("left") || key.ends_with("right");
                 if asked != key {
-                    done = format!("Pressed {key}: to the start or end of the line on a Mac.");
+                    let of = if line { "line" } else { "text" };
+                    done = format!("Pressed {key}: to the start or end of the {of} on a Mac.");
+                }
+                if let Some(n) = pressed["line"]["n"].as_i64() {
+                    let (of, text) = (&pressed["line"]["of"], string(&pressed["line"]["text"]));
+                    done += &match Some(n) > of.as_i64() {
+                        true => {
+                            " The cursor is in an empty line now, after the last one.".to_owned()
+                        }
+                        false => format!(" The cursor is in line {n} of {of} now: \"{text}\"."),
+                    };
+                    if asked != key && line {
+                        done += " cmd+down goes to the end of the whole text.";
+                    }
                 }
                 match pressed["selected"].as_str() {
                     Some("") => done += " No text is selected.",
@@ -4701,6 +4907,7 @@ impl Simple {
                 if let (Some(had), Some(has)) = (had, self.text_in_use(&id))
                     && let Some(note) = text_news(&had, &has)
                 {
+                    self.typed = true;
                     shown = shown.replacen(&done, &format!("{done}{note}"), 1);
                 }
                 if naming {
@@ -5846,13 +6053,17 @@ impl Simple {
             } else {
                 text.clone()
             };
-            if let Some(keys) = self.keypad(&window, &all) {
+            let share = shares(&all);
+            let keys = self.keypad(&window, &share).map(|k| (k, share));
+            let own = || Some((self.keypad(&window, &all)?, text.clone()));
+            if let Some((keys, pressed)) = keys.or_else(own) {
+                let pressed = pressed.trim_end().to_owned();
                 self.on(&window);
                 for key in &keys {
                     let press = json!({"op":"click","ref":key.reference});
                     self.act(key, press).await?;
                 }
-                let done = format!("Pressed the buttons for \"{}\".", short(&text, 60));
+                let done = format!("Pressed the buttons for \"{}\".", short(&pressed, 60));
                 let shown = self.after(&done, 400).await?;
                 // The same sum once more changes nothing, and that must not read like a failure.
                 let mut own = self.full.1.lines().filter_map(|l| l.strip_prefix("text: "));
@@ -5889,12 +6100,12 @@ impl Simple {
             return self.save_to(args, place).await;
         }
         // To write into the name of a file is to rename it.
-        let files = matches!(self.app.as_str(), "Finder" | "explorer.exe");
+        let files = FILES.contains(&self.app.as_str());
         if files && !wanted(args).is_empty() && !text.contains(['\n', '\t']) {
             let window = self.target(&window_of(args)).await?;
             let all = self.named(&window, &wanted(args), Kind::Field);
             if let [one] = all.as_slice()
-                && kind_of(&one.role) == "item"
+                && self.is_file(one)
                 && one.spot.is_none()
             {
                 let item = json!({"control":wanted(args),"window":window});
@@ -5939,7 +6150,11 @@ impl Simple {
             let had = self.texts.iter().find(|(r, _)| r == at);
             let had = had.map_or(String::new(), |(_, all)| all.clone());
             let again = self.refused.take().as_ref() == Some(&key);
-            if again && let Some(new_line) = self.ended.take() {
+            // Nothing to write goes nowhere: a line or a word is meant to go.
+            if again
+                && !text.trim().is_empty()
+                && let Some(new_line) = self.ended.take()
+            {
                 // They went to the end of it, and name the box all the same: it is to be added.
                 let window = json!(c.window);
                 let whole_line = had.trim().contains('\n') && !had.ends_with(['\n', '\r']);
@@ -6025,6 +6240,15 @@ impl Simple {
                     ),
                     false => String::new(),
                 };
+                let last = had
+                    .lines()
+                    .rfind(|l| !l.trim().is_empty())
+                    .unwrap_or_default();
+                ensure!(
+                    !text.trim().is_empty(),
+                    "Not typed: it would delete {gone}, and that was there before you. The text is still as it was.{none}\nTo delete one line or some words of it: type_text with those words as control and an empty text, e.g. for its last line control=\"{}\" text=\"\".",
+                    short(last, 60)
+                );
                 bail!(
                     "Not typed: it would delete {gone}, and that was there before you. The text is still as it was.{fresh}\nIf it is one more line here: press_key {end}, then type_text without control.\nIf it takes the place of some words here: type_text {words}.{none}"
                 );
@@ -6402,11 +6626,15 @@ impl Simple {
                 .cloned()
         };
         if let Some(c) = area {
-            self.act(
-                &c,
-                json!({"op":"scroll","ref":c.reference,"direction":direction,"amount":8}),
-            )
-            .await?;
+            let ask = json!({"op":"scroll","ref":c.reference,"direction":direction,"amount":8});
+            if let Err(e) = self.act(&c, ask).await {
+                ensure!(
+                    !e.to_string().contains("Scroll is not available"),
+                    "Nothing was scrolled: {} does not scroll. All that is in it is in the list already.",
+                    c.called()
+                );
+                return Err(e);
+            }
         } else {
             let key = match direction.as_str() {
                 "up" => "pageup",
@@ -6936,7 +7164,7 @@ mod tests {
             failed && text.contains("2 controls are named \"Delete\""),
             "{text}"
         );
-        assert!(text.contains("\"Delete\" #11 or \"Delete\" #12"), "{text}");
+        assert!(text.contains("\nDelete #11\nDelete #12\n"), "{text}");
         let (text, _, failed) = s.call("click", &json!({"control":"#2"})).await;
         assert!(
             failed && text.contains("nothing named #2 here now"),
@@ -7356,6 +7584,24 @@ mod tests {
         s.call("type_text", &json!({"control":"Search","text":"a"}))
             .await;
         assert_eq!(refs(), ["@a:2", "@a:2", "@a:2", "@a:3"]);
+        // Asked which one, each of them has a number too, and its row still counts.
+        for one in [0, 1, 2] {
+            let (text, _, failed) = s.call("click", &json!({"control":"Delete"})).await;
+            assert!(failed);
+            let which = text.lines().nth(2).unwrap();
+            assert!(
+                which.starts_with("Delete #") && which.ends_with(" (Pay rent)"),
+                "{text}"
+            );
+            let control = [
+                which.split(" (").next().unwrap(),
+                which,
+                "Delete in row \"Pay rent\"",
+            ][one];
+            let (text, _, failed) = s.call("click", &json!({"control":control})).await;
+            assert!(!failed, "{control}: {text}");
+        }
+        assert_eq!(refs()[4..], ["@a:2"; 3]);
     }
     #[tokio::test]
     async fn the_only_dropdown_and_the_box_of_a_question() {
@@ -7562,7 +7808,7 @@ mod tests {
             .call("type_text", &json!({"control":"A1","text":"a\tb"}))
             .await;
         assert!(
-            failed && text.contains("A1 in row \"Table 1\" or \"Old\" in row \"Table 2\""),
+            failed && text.contains("\nA1 #1 (Table 1)\nOld #2 (Table 2)\n"),
             "{text}"
         );
         let call = json!({"control":"A1 in row \"Table 2\"","text":"Item\tPrice\nTent\t120"});
