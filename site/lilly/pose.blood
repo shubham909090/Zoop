@@ -72,8 +72,8 @@ pub fn cat_sits() -> Cat {
 /// All paws tucked in, like a loaf of bread.
 pub fn cat_loaf() -> Cat {
     Cat {
-        hip: v3(0.0, 0.085, -0.13), hip_up: 0.05, chest: v3(0.0, 0.085, 0.045), chest_up: 0.1, neck: v3(0.0, -0.005, -0.01),
-        fl: v3(0.034, 0.0, 0.11), fr: v3(-0.034, 0.0, 0.11), bl: v3(0.07, 0.0, -0.06), br: v3(-0.07, 0.0, -0.06), flat: 1.0,
+        hip: v3(0.0, 0.1, -0.13), hip_up: 0.05, chest: v3(0.0, 0.085, 0.045), chest_up: 0.1, neck: v3(0.0, -0.005, -0.01),
+        fl: v3(0.034, 0.0, 0.11), fr: v3(-0.034, 0.0, 0.11), bl: v3(0.07, 0.0, -0.1), br: v3(-0.07, 0.0, -0.1), flat: 1.0,
         tail_up: -0.1, tail_curl: -0.02, tail_side: 0.42,
     }
 }
@@ -184,7 +184,7 @@ pub fn put_cat(mut figs: [f32], time: f32, at: V3, face: Quat, size: f32, c: Cat
         if front { held[i] = add(at, mul(rotate(face, add(joint, rotate(qp, sub(add(floor, v3(0.0, 0.012, 0.02)), p.a)))), size)) }
     }
     // The silver heart hangs from her collar, whichever way she is turned.
-    let hook: V3 = add(at, mul(rotate(face, add(add(chest, rotate(q2, v3(0.0, 0.026, 0.158))), v3(0.0, -0.006, 0.047))), size))
+    let hook: V3 = add(at, mul(rotate(face, add(add(add(chest, c.neck), rotate(q2, v3(0.0, 0.026, 0.158))), v3(0.0, -0.006, 0.047))), size))
     let hangs: Quat = qmul(face, qmul(turn(v3(0.0, 0.0, 1.0), 0.09 * std.f32.sin(time * 3.1)), tilt(-0.24)))
     // Upside down it is lost in her mane.
     let shows: f32 = if rotate(face, v3(0.0, 1.0, 0.0)).y < -0.3 { 0.02 } else { 1.0 }
