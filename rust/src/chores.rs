@@ -91,6 +91,24 @@ fn ending(name: &str) -> Option<&str> {
 fn stem(name: &str) -> &str {
     ending(name).map_or(name, |end| &name[..name.len() - end.len() - 1])
 }
+/// A file that was named, while the window shows another one. What is written would go into that.
+pub(super) fn other_file<'a>(said: &'a str, title: &str) -> Option<&'a str> {
+    let name = said.rsplit(['/', '\\']).next()?.trim();
+    ending(name)?;
+    let (whole, short) = (plain(name), plain(stem(name)));
+    let title = plain(title.trim_start_matches(['*', '●', '•', ' ']));
+    // "order.txt — Edited", "order - Notepad", "Papers — order.txt".
+    let after = title.strip_prefix(&whole);
+    let same = after.is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
+        || [" - ", " — ", " – "]
+            .iter()
+            .flat_map(|by| title.split(by))
+            .map(|part| part.rsplit(['/', '\\']).next().unwrap_or(part).trim())
+            .any(|part| part == whole || part == short);
+    (!same).then_some(name)
+}
+/// Who leaves the name away gets no other folder by it.
+const NAMELESS: &str = " To make a new folder in it, give the name of the new one as to.";
 /// `folder` tells whether there is a folder with this path, where that can be known.
 fn plan(action: &str, path: &str, to: &str, folder: impl Fn(&str) -> Option<bool>) -> Result<Plan> {
     let mut what = what(action)?;
@@ -522,8 +540,11 @@ impl Simple {
     }
     #[cfg(target_os = "macos")]
     async fn do_chore(&mut self, plan: &Plan) -> Result<Vec<String>> {
-        let taken =
-            |name: &str| format!("Nothing was done: there is a \"{name}\" in that folder already.");
+        let taken = |name: &str| {
+            let new = plan.what == What::Folder && same_path(&plan.from, &plan.goal());
+            let more = if new { NAMELESS } else { "" };
+            format!("Nothing was done: there is a \"{name}\" in that folder already.{more}")
+        };
         let labels = |all: Vec<Control>| all.into_iter().map(|c| c.label).collect::<Vec<_>>();
         let named = |s: &Self, id: &str, name: &str| {
             let all = s.listed(id);
@@ -774,7 +795,8 @@ mod here {
         if what == What::Folder {
             ensure!(
                 !Path::new(goal).exists(),
-                "Nothing was done: {goal} is there already."
+                "Nothing was done: {goal} is there already.{}",
+                if same_path(from, goal) { NAMELESS } else { "" }
             );
             let (dir, _) = split(goal).context("Path")?;
             ensure!(
@@ -1074,4 +1096,29 @@ fn a_path_means_this_file_and_no_other() {
     );
     assert_eq!(to("Archive.v2/").goal(), p("/a/P/Archive.v2/order.txt"));
     assert_eq!(to(&p("/a/P/order.md")).goal(), p("/a/P/order.md"));
+}
+
+#[test]
+fn a_file_that_was_named_is_not_the_one_in_the_window() {
+    for (said, title) in [
+        ("shopping.txt", "order.txt"),
+        ("shopping.txt", "order.txt — Edited"),
+        ("/a/P/shopping.txt", "*order.txt - Notepad"),
+        ("shopping.txt", "my shopping.txt"),
+        ("shopping.txt", "shopping.md"),
+        ("shopping.txt", "Untitled"),
+    ] {
+        assert_eq!(other_file(said, title), Some("shopping.txt"), "{title}");
+    }
+    for (said, title) in [
+        ("shopping.txt", "shopping.txt"),
+        ("Shopping.txt", "shopping.txt — Edited"),
+        ("/a/P/shopping.txt", "*shopping - Notepad"),
+        ("shopping.txt", "Papers — shopping.txt"),
+        ("Trip - plan.txt", "Trip - plan.txt - Notepad"),
+        ("text", "order.txt"),
+        ("Total 2.5", "order.txt"),
+    ] {
+        assert_eq!(other_file(said, title), None, "{said} in {title}");
+    }
 }

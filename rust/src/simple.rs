@@ -6651,6 +6651,18 @@ impl Simple {
         };
         let window = self.target(&window_of(args)).await?;
         self.read(&window, "", 1).await?;
+        let said = match wanted(args) {
+            none if none.is_empty() => arg(args, &["path", "file", "document"]),
+            said => said,
+        };
+        // It is no use to write "Milk" into order.txt when shopping.txt was asked for.
+        let named = !said.is_empty() && !self.named(&window, &said, Kind::Field).is_empty();
+        if !named && let Some(file) = chores::other_file(&said, &self.title) {
+            bail!(
+                "Nothing was changed: this window shows \"{}\", not {file}. Open that file first: open_app with its full path.",
+                self.title
+            );
+        }
         let old = arg(args, &["old", "from", "find"]);
         if !old.is_empty() {
             let there = self.words_of_text(&window, &old)?;
@@ -6667,15 +6679,14 @@ impl Simple {
             "Nothing was changed: give new, and old if it takes the place of some words."
         );
         let on = |c: &&Control| c.window == window && is_field(&c.role) && c.cell.is_empty();
-        let here: Vec<_> = self.controls.iter().filter(on).collect();
-        // The one in use, or the only one. A box that is empty is one too.
+        let here: Vec<_> = self.controls.iter().filter(on).cloned().collect();
+        // The only one, the one that was named, or the one in use. An empty box is one too.
         let one = match here.as_slice() {
-            [one] => Some(*one),
-            all => all.iter().copied().find(|c| c.is("focused")),
+            [one] => Some(one.clone()),
+            _ if !wanted(args).is_empty() => Some(self.control(args, Kind::Field).await?),
+            all => all.iter().find(|c| c.is("focused")).cloned(),
         };
-        let c = one
-            .context("Nothing was changed: click the text box it goes into first.")?
-            .clone();
+        let c = one.context("Nothing was changed: click the text box it goes into first.")?;
         let at = c.inner.as_ref().unwrap_or(&c.reference).clone();
         let had = self.texts.iter().find(|(r, _)| *r == at);
         let had = had.map_or(String::new(), |(_, all)| all.clone());
@@ -8734,6 +8745,20 @@ mod tests {
         let sent = log.lock().unwrap().clone();
         assert!(sent.iter().any(|r| r["into"] == "@a:2"), "{sent:?}");
         assert!(sent.iter().all(|r| r["into"] != "@a:1"), "{sent:?}");
+        // The box that is named, and not the one in use. One that is not there is no other.
+        let n = log.lock().unwrap().len();
+        let ask = json!({"control":"Name","new":" Rao"});
+        let (text, _, failed) = s.call("change_text", &ask).await;
+        assert!(!failed, "{text}");
+        let sent = log.lock().unwrap()[n..].to_vec();
+        assert!(sent.iter().any(|r| r["into"] == "@a:1"), "{sent:?}");
+        for said in ["Address", "shopping.txt", "/a/P/shopping.txt"] {
+            let n = log.lock().unwrap().len();
+            let ask = json!({"control":said,"new":"Milk"});
+            assert!(s.call("change_text", &ask).await.2, "{said}");
+            let sent = log.lock().unwrap()[n..].to_vec();
+            assert!(sent.iter().all(|r| r["op"] != "press"), "{sent:?}");
+        }
         // Without any new words nothing is deleted.
         let (text, _, failed) = s.call("change_text", &json!({"old":"Ana"})).await;
         assert!(failed && text.contains("give new"), "{text}");
