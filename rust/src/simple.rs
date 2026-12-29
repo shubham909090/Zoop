@@ -49,9 +49,16 @@ const FOLDER: &str =
     "For another folder or file: press cmd+shift+g, type its full path, press return.\n";
 /// The same in a window of the file manager.
 const GO: &str = if MAC {
-    "To go to any folder, or open any file: open_app with its full path as the name, e.g. ~/Downloads. To make a new document: open_app the app for it, e.g. TextEdit. To make a new folder here: click File > New Folder. To rename, copy, compress or delete something here: click it with how \"right\".\n"
+    "To go to any folder, or open any file: open_app with its full path as the name, e.g. ~/Downloads. To make a new document: open_app the app for it, e.g. TextEdit. To make a new folder here: click File > New Folder. To rename, copy, move or compress something here: click its name first.\n"
 } else {
-    "To go to any folder, or open any file: open_app with its full path as the name, e.g. C:\\Users. To make a new document: open_app the app for it, e.g. Notepad. To make a new folder here: press_key ctrl+shift+n.\n"
+    "To go to any folder, or open any file: open_app with its full path as the name, e.g. C:\\Users. To make a new document: open_app the app for it, e.g. Notepad. To make a new folder here: press_key ctrl+shift+n. To rename, copy or move something here: click its name first.\n"
+};
+const MOVES: &str = " To move it into another folder: drag its name to the name of that folder.";
+/// Small models take this for a way to move a file into a folder.
+const BINNED: &str = if MAC {
+    " That deletes it: it is in the Bin now, and in no other folder. If that was not the task, press_key cmd+z brings it back."
+} else {
+    " That deletes it: it is in the Recycle Bin now, and in no other folder. If that was not the task, press_key ctrl+z brings it back."
 };
 /// What one click on a file is good for.
 const ITEM: &str = if MAC {
@@ -731,6 +738,8 @@ pub struct Simple {
     bare: Option<String>,
     /// When a step failed last.
     failed: Option<std::time::Instant>,
+    /// The last step, when it was refused.
+    undone: Option<String>,
     /// When the last step brought up a window, a panel or a question.
     came: Option<std::time::Instant>,
     /// The question of the page that is in front of it.
@@ -1582,7 +1591,7 @@ fn top_sheet(all: &[V], dialogs: bool) -> Option<(String, Vec<V>)> {
 /// "240*0.15=" is 36 on all of them. "200+10%" stays: there it is a part of the 200.
 fn shares(sum: &str) -> String {
     static SHARE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"(\d+)(?:\.(\d+))?\s*%(?:\s*of\b)?(\s*[*×/÷])?").unwrap()
+        regex::Regex::new(r"([0-9]+)(?:\.([0-9]+))?\s*%(?:\s*of\b)?(\s*[*×/÷])?").unwrap()
     });
     let times = |c: char| matches!(c, '*' | '×' | '/' | '÷');
     let sum = sum.replace("% of ", "%*");
@@ -1616,6 +1625,7 @@ fn a_share_is_the_same_on_every_calculator() {
         ("15% of 240=", "0.15*240="),
         ("80 / 7.5%", "80 / 0.075"),
         ("3*100%=", "3*1="),
+        ("2*५%", "2*५%"),
         ("20*250%", "20*2.5"),
         ("200+10%=", "200+10%="),
         ("15%", "15%"),
@@ -1623,26 +1633,6 @@ fn a_share_is_the_same_on_every_calculator() {
     ] {
         assert_eq!(shares(sum), same);
     }
-}
-/// An address that has the name of its link in it: the tag "humor" goes to /tag/humor. "Remove" can go
-/// to the address of the same page in every row, and do another thing in each.
-fn about(address: &str, name: &str) -> bool {
-    let bare = |s: &str| -> String {
-        let s = s.to_lowercase().replace("%20", "");
-        s.chars().filter(|c| c.is_alphanumeric()).collect()
-    };
-    let path = address.split_once("://").map_or(address, |(_, p)| p);
-    let path = path.split_once('/').map_or("", |(_, p)| p);
-    let (path, name) = (bare(path), bare(name));
-    name.chars().count() > 2 && !address.contains('#') && path.contains(&name)
-}
-#[test]
-fn links_to_one_page_are_one() {
-    assert!(about("https://a.com/tag/humor/page/1/", "humor"));
-    assert!(about("https://a.com/New%20York", "New York"));
-    assert!(!about("https://a.com/cart", "Remove"));
-    assert!(!about("https://a.com/list#delete", "Delete"));
-    assert!(!about("https://humor.com/", "humor"));
 }
 type Behind = ((String, String), std::collections::HashSet<String>);
 /// What is in the menu that is open over a window. A Mac tells of it inside of the window.
@@ -1984,6 +1974,7 @@ impl Simple {
             whole: None,
             reads: 0,
             left: false,
+            undone: None,
             typed: false,
             views: vec![],
             places: Default::default(),
@@ -2033,6 +2024,16 @@ impl Simple {
     }
     pub async fn call(&mut self, name: &str, args: &V) -> (String, Option<String>, bool) {
         let (mut text, picture, failed) = self.answer(name, args).await;
+        let looks = [
+            "read_window",
+            "list_windows",
+            "wait_for",
+            "look",
+            "clean_up",
+        ];
+        if !looks.contains(&name) {
+            self.undone = failed.then(|| call_name(name, args));
+        }
         // Small models can repeat a step that does nothing for ever.
         let stuck = failed || text.contains(SAME) || text.contains(END);
         let call = format!("{name} {args}");
@@ -2572,7 +2573,7 @@ impl Simple {
             && let Some((word, part)) = nearly(v, find)
             && !(part && !look.is_empty())
         {
-            let part = self.show(v, id, &word, page);
+            let part = Box::pin(self.read(id, &word, page)).await?;
             return Ok(format!(
                 "Nothing says \"{find}\". This has \"{word}\":\n{part}"
             ));
@@ -4044,30 +4045,6 @@ impl Simple {
         Ok(shown
             .unwrap_or_else(|e| format!("{done} The window could not be shown: {}", explain(&e))))
     }
-    /// Several links with one name that all go to the same page: it does not matter which one.
-    async fn one_place(&mut self, window: &str, all: &[Control]) -> bool {
-        if all
-            .iter()
-            .any(|c| c.role != "link" || c.name != all[0].name)
-        {
-            return false;
-        }
-        // Windows has the address in the list.
-        let at = |c: &Control| c.state.split('"').nth(1).unwrap_or_default().to_owned();
-        let first = at(&all[0]);
-        if first.contains("://") {
-            return about(&first, &all[0].name) && all.iter().all(|c| at(c) == first);
-        }
-        let ask = json!({"op":"look","windowId":window,"links":all[0].label});
-        let Ok(v) = (if MAC {
-            self.engine(ask).await
-        } else {
-            return false;
-        }) else {
-            return false;
-        };
-        v["same"].as_u64() == Some(all.len() as u64) && about(string(&v["address"]), &all[0].name)
-    }
     /// Closes the menu that is open. What is behind it was in the list before.
     async fn leave_menu(&mut self) -> Result<()> {
         let window = self.looked.0.clone();
@@ -4114,10 +4091,6 @@ impl Simple {
             let find = [&one.cell, &one.label][usize::from(one.cell.is_empty())].clone();
             let now = self.read(&window, &find, 1).await?;
             bail!("{UNSEEN} {called}\n{now}");
-        }
-        if found.len() > 1 && self.one_place(&window, &found).await {
-            let first = found.iter().find(|c| c.shown).unwrap_or(&found[0]);
-            return Ok(first.clone());
         }
         if found.len() > 1 {
             // The part that was looked at stays in view, and what is in it is said first.
@@ -4520,7 +4493,17 @@ impl Simple {
     }
     /// Sends one action. If the window changed first, nothing was sent: show it again.
     async fn act(&mut self, c: &Control, request: V) -> Result<V> {
-        match self.engine(request).await {
+        let again =
+            (request["op"] == "press" && request["into"].is_string()).then(|| request.clone());
+        let mut done = self.engine(request).await;
+        // Another window came up in that moment. Nothing was sent, and the box is still known.
+        if let (Err(e), Some(request)) = (&done, again)
+            && e.to_string().contains("in front). No key sent")
+        {
+            tokio::time::sleep(Duration::from_millis(700)).await;
+            done = self.engine(request).await;
+        }
+        match done {
             Err(e) if stale(&e) => {
                 let now = self.read(&c.window, "", 1).await?;
                 bail!("{CHANGED} Look at it as it is now, then try again:\n{now}")
@@ -4538,6 +4521,9 @@ impl Simple {
             "read_window" => self.reads + 1,
             _ => 0,
         };
+        if !matches!(name, "read_window" | "type_text") {
+            self.naming = None;
+        }
         // Anything else done to a window can move its cursor.
         if matches!(
             name,
@@ -4548,6 +4534,17 @@ impl Simple {
             (self.refused, self.ended) = (None, None);
         }
         self.typed |= matches!(name, "select_option" | "drag");
+        // "Duplicate" with the name of the copy: the menu stays, and the item is clicked next.
+        if self.menu && name == "select_option" {
+            let item = plain(&wanted(args));
+            let is = |c: &&Control| c.role == "menuitem" && c.window == self.looked.0;
+            let mut items = self.controls.iter().filter(is);
+            ensure!(
+                items.all(|c| plain(&c.label) != item),
+                "\"{}\" is in the menu that is open, so nothing was done yet: click it. What comes after that, like a new name, is a step of its own.",
+                wanted(args)
+            );
+        }
         if self.menu && matches!(name, "type_text" | "select_option" | "drag" | "scroll") {
             self.leave_menu().await?;
         }
@@ -4578,6 +4575,18 @@ impl Simple {
                     return Ok((
                         format!(
                             "Nothing was closed yet, because you say this is left to do: \"{left}\". Do it now: your next message has to be a tool call. If it is done or cannot be done, call clean_up again."
+                        ),
+                        None,
+                    ));
+                }
+                // And they say that all is done when the last step was refused.
+                if let Some(step) = self.undone.take()
+                    && !std::mem::replace(&mut self.left, true)
+                {
+                    return Ok((
+                        format!(
+                            "Nothing was closed yet, because your last step was refused and not done: {}. If the task needs it, do it now, in another way: your next message has to be a tool call. If it does not, call clean_up again.",
+                            short(&step, 120)
                         ),
                         None,
                     ));
@@ -4640,7 +4649,7 @@ impl Simple {
                 let c = self.control(args, Kind::Any).await?;
                 // In a menu every click only picks.
                 let pick = c.role == "menuitem";
-                let right = !pick && (kind.contains("right") || kind == "secondary");
+                let right = !(pick && self.menu) && (kind.contains("right") || kind == "secondary");
                 ensure!(MAC || !right, NO_RIGHT);
                 let double = !pick && (kind.contains("double") || c.role == TEMPLATE && !right);
                 let mut ask = json!({"op":"click","ref":c.reference});
@@ -4695,8 +4704,11 @@ impl Simple {
                 if kind_of(&c.role) == "dropdown" && c.role != TYPED && !right {
                     done += " To choose from it, call select_option with one of its options.";
                 }
-                if self.is_file(&c) && !double && !right {
-                    done += ITEM;
+                if self.is_file(&c) && !double {
+                    done += if right { MOVES } else { ITEM };
+                }
+                if pick && ["Move to Bin", "Move to Trash"].contains(&c.label.as_str()) {
+                    done += BINNED;
                 }
                 let shown = self.after(&done, wait).await?;
                 // Something changed. It can be what the page does after a no.
@@ -4716,7 +4728,8 @@ impl Simple {
                 }
             }
             "type_text" => {
-                let naming = self.naming.take();
+                let here = self.target(&window_of(args)).await.unwrap_or_default();
+                let naming = self.naming.take().filter(|(window, _)| *window == here);
                 let shown = match (self.type_text(args).await, naming) {
                     // The box for the name closed by itself: another window came up for a moment.
                     (Err(e), Some((window, name)))
@@ -4884,6 +4897,12 @@ impl Simple {
                         self.naming = Some((id.clone(), one.called()));
                     }
                 }
+                let binned = match MAC {
+                    true => app == "finder" && matches!(&*key, "cmd+delete" | "cmd+backspace"),
+                    false => app == "explorer.exe" && key == "delete",
+                };
+                let picked = |c: &Control| self.is_file(c) && c.state.contains(" selected");
+                let binned = binned && !typing && self.controls.iter().any(picked);
                 let pressed = self.engine(press).await?;
                 self.typed |= matches!(key.as_str(), "cmd+v" | "ctrl+v" | "cmd+s" | "ctrl+s");
                 // Finder names a file with return, where one may expect it to open.
@@ -4940,6 +4959,9 @@ impl Simple {
                     }
                     None => {}
                 }
+                if binned {
+                    done += BINNED;
+                }
                 if naming {
                     done += NAMING;
                 } else if folder {
@@ -4947,7 +4969,9 @@ impl Simple {
                 }
                 let mut shown = self.after(&done, wait).await?;
                 // One letter less in a long text is easily missed.
-                if let (Some(had), Some(has)) = (had, self.text_in_use(&id))
+                if let (Some((was, had)), Some((is, has))) = (had, self.text_in_use(&id))
+                    && was == is
+                    && !key.ends_with("tab")
                     && let Some(note) = text_news(&had, &has)
                 {
                     self.typed = true;
@@ -6169,7 +6193,11 @@ impl Simple {
                 let named = |c: &Control| c.window == window && c.label == RENAMED;
                 // The one that is being renamed has no name in the list.
                 if !(all.is_empty() && self.controls.iter().any(named)) {
-                    if !matches!(&all[..], [one] if one.state.contains(" selected")) {
+                    // On Windows, F2 names all files that are selected, also those out of sight.
+                    let here = self.controls.iter().filter(|c| c.window == window);
+                    let chosen = here.filter(|c| self.is_file(c) && c.state.contains(" selected"));
+                    let alone = MAC && chosen.count() == 1;
+                    if !alone || !matches!(&all[..], [one] if one.state.contains(" selected")) {
                         Box::pin(self.run("click", &item)).await?;
                     }
                     let key = if MAC { "return" } else { "f2" };
@@ -6533,8 +6561,8 @@ impl Simple {
         );
         Ok(hits.pop())
     }
-    /// The whole text of the box with the cursor.
-    fn text_in_use(&self, window: &str) -> Option<String> {
+    /// The box with the cursor, and its whole text.
+    fn text_in_use(&self, window: &str) -> Option<(String, String)> {
         let on = |c: &&Control| c.window == window && c.state.contains(" focused");
         let c = self
             .controls
@@ -6543,7 +6571,7 @@ impl Simple {
             .find(|c| is_field(&c.role))?;
         let at = c.inner.as_ref().unwrap_or(&c.reference);
         let text = self.texts.iter().find(|(r, _)| r == at)?;
-        Some(text.1.clone())
+        Some((c.called(), text.1.clone()))
     }
     /// Other words take the place of these. The rest of the text stays, with how it looks.
     async fn change_part(
@@ -6568,8 +6596,14 @@ impl Simple {
         let line = had.is_some_and(|(_, all)| all.lines().skip(1).any(|l| l.trim() == old));
         self.act(c, press).await?;
         if new.is_empty() && line {
-            let press = json!({"op":"press","windowId":c.window,"key":"backspace"});
-            self.engine(press).await?;
+            self.read(&c.window, "", 1).await?;
+            let on = |o: &&Control| o.window == c.window && o.state.contains(" focused");
+            let on = self.controls.iter().find(on);
+            if let Some(on) = on.filter(|o| o.role == c.role && o.called() == c.called()) {
+                let into = on.inner.as_ref().unwrap_or(&on.reference);
+                let press = json!({"op":"press","windowId":c.window,"key":"backspace","into":into});
+                self.engine(press).await?;
+            }
         }
         self.boxed = None;
         self.on(&c.window.clone());
@@ -7577,6 +7611,17 @@ mod tests {
             text.contains("menu item \"Rename\"") && !text.contains("b.txt"),
             "{text}"
         );
+        // An item takes no new name with it, and a refused step is not done.
+        let copy = json!({"control":"Rename","option":"c.txt"});
+        let sent = log.lock().unwrap().len();
+        let (text, _, failed) = s.call("select_option", &copy).await;
+        assert!(failed && text.contains("click it"), "{text}");
+        let (text, ..) = s.call("clean_up", &json!({"left_to_do":"nothing"})).await;
+        assert!(
+            text.contains("was refused") && text.contains("c.txt"),
+            "{text}"
+        );
+        assert_eq!(log.lock().unwrap().len(), sent);
         // In a menu every click only picks.
         s.call("click", &json!({"control":"Rename","how":"right"}))
             .await;
@@ -7587,6 +7632,18 @@ mod tests {
         let log = log.lock().unwrap();
         assert_eq!(log[log.len() - 2]["key"], "escape");
         assert_eq!(log[log.len() - 1]["ref"], "@a:b.txt");
+    }
+    #[tokio::test(start_paused = true)]
+    async fn a_right_click_on_a_page_never_picks() {
+        let (mut s, _, _, log) = scene(json!([
+            {"role":"button","name":"Send","ref":"@a:1"},
+            {"role":"menuitem","name":"Delete","ref":"@a:2"}]));
+        s.call("read_window", &json!({})).await;
+        let right = json!({"control":"Delete","how":"right"});
+        let (text, ..) = s.call("click", &right).await;
+        let log = log.lock().unwrap();
+        assert!(log.iter().all(|r| r["op"] != "click"), "{text}");
+        assert_eq!(log.iter().any(|r| r["op"] == "rightClick"), MAC, "{text}");
     }
     #[tokio::test(start_paused = true)]
     async fn twins_are_named_by_their_row() {
@@ -8732,7 +8789,7 @@ mod tests {
     async fn a_part_of_a_text_is_changed_by_its_words() {
         let plan = "Plan\nRoom: 4\nDay: Tuesday\nAna\nAnabel and Ana\nTime: 10";
         let (mut s, _, _, log) = scene(json!([
-            {"role":"textarea","name":"text","ref":"@a:1","value":plan},
+            {"role":"textarea","name":"text","ref":"@a:1","value":plan,"states":["focused"]},
             {"role":"button","name":"Plan","ref":"@a:2"},
         ]));
         s.call("read_window", &json!({"window":"w-1"})).await;
@@ -8788,6 +8845,7 @@ mod tests {
                 assert!(!failed && text.contains("Deleted"), "{control}: {text}");
                 let before = sent.iter().rfind(|r| r["part"] == control).unwrap();
                 assert!(before["into"] == "@a:1" && press["part"].is_null());
+                assert_eq!(press["into"], "@a:1");
             } else {
                 assert!(!failed && text.contains("Changed"), "{control}: {text}");
                 assert_eq!(press["into"], "@a:1");

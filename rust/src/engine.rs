@@ -634,14 +634,6 @@ impl Engine {
             win["pid"].as_u64().context("Window owner")?,
             string(&win["app"]).to_owned(),
         );
-        #[cfg(target_os = "macos")]
-        if let Some(name) = r["links"].as_str() {
-            let (pid, wid, name) = (owner.0 as u32, window_number(&id), name.to_owned());
-            let wid = wid.context("Invalid window")?;
-            let same = move || crate::tidy::native::same_links(pid, wid, &name);
-            let (same, address) = tokio::task::spawn_blocking(same).await?;
-            return Ok(json!({"ok":true,"same":same,"address":address}));
-        }
         if r["op"] == "look" {
             self.check()?;
             let mut seen = self.shown(&id, &owner, r["texts"] == true).await?;
@@ -704,6 +696,16 @@ impl Engine {
             "The user was typing or clicking just now, so nothing was clicked. Read the window again first."
         );
         self.check()?;
+        #[cfg(target_os = "macos")]
+        if r["gesture"] == "right" {
+            let new = OpenMenu {
+                who: string(&r["for"]).to_owned(),
+                app: owner.1.clone(),
+                items: HashSet::new(),
+                open: true,
+            };
+            self.menus.lock().unwrap().insert(id.clone(), new);
+        }
         for (key, slot) in self.windows.lock().unwrap().iter() {
             if *key == id
                 && let Ok(mut w) = slot.try_lock()

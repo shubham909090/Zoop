@@ -1213,7 +1213,14 @@ impl Engine {
                     }
                     let wid = number(id);
                     let gone = if let What::Tab(_, n) = &o.what {
-                        let gone = self.close_tab(pid, id, *n).await;
+                        let n = *n;
+                        if used(id) && blocking(move || native::tab_on(pid, wid, n)).await? {
+                            native::tab_forget(n);
+                            stays.insert(pid);
+                            open.push(format!("{label}, as the user went to it"));
+                            continue;
+                        }
+                        let gone = self.close_tab(pid, id, n).await;
                         // The tab behind it gives the window its name now.
                         tokio::time::sleep(Duration::from_millis(150)).await;
                         wins = self.live_windows().await?;
@@ -1433,8 +1440,9 @@ impl Engine {
                 "ctrl+w"
             };
             let press = json!({"op":"press","windowId":id,"key":key,"tab":n});
-            done = -2;
+            done = -3;
             if self.one(&press).await.is_ok() {
+                done = -2;
                 tokio::time::sleep(Duration::from_millis(400)).await;
                 let there = blocking(move || native::tab_there(pid, wid, n)).await;
                 if !there.unwrap_or(true) {
@@ -1443,7 +1451,8 @@ impl Engine {
             }
         }
         let leave = move || native::window_asks(pid, wid) && native::leave_page(pid, wid);
-        if done == -2 && !asked && blocking(leave).await.unwrap_or(false) {
+        // What the user wrote in there is theirs to give up, and so is any other question.
+        if done == -2 && !asked && !used(id) && blocking(leave).await.unwrap_or(false) {
             tokio::time::sleep(Duration::from_millis(500)).await;
             let there = blocking(move || native::tab_there(pid, wid, n)).await;
             if !there.unwrap_or(true) {
@@ -1775,13 +1784,6 @@ pub mod native {
         fn zoop_let_go(x: f64, y: f64);
         fn zoop_text_at(pid: u32, x: f64, y: f64, buffer: *mut c_char, capacity: usize) -> i32;
         fn zoop_page(pid: u32, wid: u32, buf: *mut c_char, n: usize) -> i32;
-        fn zoop_same_links(
-            pid: u32,
-            wid: u32,
-            name: *const c_char,
-            buf: *mut c_char,
-            n: usize,
-        ) -> i32;
         fn zoop_default_browser(buf: *mut c_char, n: usize) -> i32;
         fn zoop_main_window(pid: u32) -> u32;
         fn zoop_lead(pid: u32, wid: u32, always: i32) -> u32;
@@ -1955,16 +1957,6 @@ pub mod native {
         let mut buf = [0 as c_char; 1024];
         let (x, y) = (x as f64, y as f64);
         (unsafe { zoop_text_at(pid, x, y, buf.as_mut_ptr(), buf.len()) } == 1).then(|| text(&buf))
-    }
-    /// How many links have this name, when all of them go to the same address, and that address.
-    pub fn same_links(pid: u32, wid: usize, name: &str) -> (i32, String) {
-        let Ok(name) = std::ffi::CString::new(name) else {
-            return Default::default();
-        };
-        let mut buf = [0 as c_char; 4096];
-        let (to, n) = (buf.as_mut_ptr(), buf.len());
-        let all = unsafe { zoop_same_links(pid, wid as u32, name.as_ptr(), to, n) };
-        (all, text(&buf))
     }
     pub fn page(pid: u32, wid: usize) -> Option<(String, bool)> {
         let mut buf = [0 as c_char; 4096];
