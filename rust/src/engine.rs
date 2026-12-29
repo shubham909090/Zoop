@@ -3156,6 +3156,11 @@ impl Engine {
                 }
                 let args = ["set-value", reference, "--stdin", ref_timeout];
                 let done = self.desktop(&home, &args, text).await;
+                #[cfg(target_os = "macos")]
+                if !cfg!(test) && done.is_ok() && !browser(&owner.1) {
+                    let _own = crate::tidy::Own::new();
+                    crate::tidy::native::event_end(owner.0 as u32);
+                }
                 #[cfg(windows)]
                 let done = {
                     let act = crate::windows::Act::Write(text.into());

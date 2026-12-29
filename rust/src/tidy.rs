@@ -895,7 +895,9 @@ impl Engine {
             keep.contains(['/', '\\'])
                 || wins.iter().any(|w| {
                     let title = string(&w["title"]).to_lowercase();
-                    title.chars().count() > 3 && keep.contains(&title) || w["windowId"] == keep
+                    title.chars().count() > 3 && keep.contains(&title)
+                        || w["windowId"] == keep
+                        || string(&w["app"]).to_lowercase() == keep
                 })
         };
         if !keep.is_empty()
@@ -1515,6 +1517,7 @@ pub mod native {
         fn zoop_window_asks(pid: u32, wid: u32) -> i32;
         fn zoop_full_screen() -> i32;
         fn zoop_passing(pid: u32) -> i32;
+        fn zoop_event_end(pid: u32);
         fn zoop_tabs_remember(pid: u32);
         fn zoop_tab_opened(pid: u32, wid: *mut u32) -> std::ffi::c_long;
         fn zoop_tab_shown(pid: u32, wid: u32) -> std::ffi::c_long;
@@ -1583,6 +1586,10 @@ pub mod native {
     }
     pub fn passing(pid: u32) -> bool {
         unsafe { zoop_passing(pid) == 1 }
+    }
+    /// The app takes note of what was written into it.
+    pub fn event_end(pid: u32) {
+        unsafe { zoop_event_end(pid) }
     }
     pub fn tabs_remember(pid: u32) {
         unsafe { zoop_tabs_remember(pid) }

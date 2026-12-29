@@ -341,7 +341,15 @@ pub fn unlisted(seen: &V, listed: &str) -> (Vec<Vec<Spot>>, usize, usize) {
             // What has no room ends in the middle: "Quarterly rep..."
             let cut = s.text.trim_end().ends_with(['.', '…']);
             let own_text = own.join(" ");
+            // The icon before a name: "E Text Box".
+            let bare = own
+                .first()
+                .filter(|w| own.len() > 1 && w.chars().all(char::is_alphabetic));
+            let bare = bare
+                .filter(|w| w.chars().count() == 1)
+                .map(|_| own[1..].join(" "));
             let there = text.contains(&format!(" {own_text} "))
+                || bare.is_some_and(|b| text.contains(&format!(" {b} ")))
                 || cut && text.contains(&format!(" {own_text}"))
                 // The reader misses a letter now and then, and a long text goes over many lines.
                 || own.len() > 3 && {
@@ -453,6 +461,10 @@ fn what_the_list_has_is_left_out() {
     let lines: Vec<_> = rows.iter().map(|r| line(r)).collect();
     assert_eq!(lines, ["120", "Lamp | 120", "New game Options"]);
     assert_eq!((new, all), (4, 7));
+    // An icon is read as a letter before the name.
+    let icon = json!({"items":[{"text":"E Text Box","words":[],"x":1,"y":1,"w":40,"h":14}]});
+    assert_eq!(unlisted(&icon, "link Text Box").1, 0);
+    assert_eq!(unlisted(&icon, "link Text").1, 1);
 }
 #[test]
 fn another_order_is_told() {

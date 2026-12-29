@@ -1225,7 +1225,7 @@ pub mod beside {
         let w = hwnd(wid);
         unsafe { IsWindow(Some(w)).as_bool() && !IsWindowEnabled(w).as_bool() }
     }
-    /// A menu is open in the app in front. It would close with a change of the front.
+    /// A menu is open in the app in front, or the box for a name. They close with a change of it.
     pub fn passing(_: u32) -> bool {
         let mut gui = GUITHREADINFO {
             cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
@@ -1234,9 +1234,18 @@ pub mod beside {
         unsafe {
             let front = GetForegroundWindow();
             let thread = GetWindowThreadProcessId(front, None);
-            GetGUIThreadInfo(thread, &mut gui).is_ok()
-                && gui.flags.0 & (GUI_INMENUMODE.0 | GUI_POPUPMENUMODE.0 | GUI_SYSTEMMENUMODE.0)
-                    != 0
+            if GetGUIThreadInfo(thread, &mut gui).is_err() {
+                return false;
+            }
+            let menu = GUI_INMENUMODE.0 | GUI_POPUPMENUMODE.0 | GUI_SYSTEMMENUMODE.0;
+            // The box for the new name of a file is inside the list of files.
+            let class = |w: HWND| class_of(w.0 as usize);
+            let naming = || {
+                let list = GetParent(gui.hwndFocus).map(class).unwrap_or_default();
+                class(gui.hwndFocus) == "Edit"
+                    && ["DirectUIHWND", "SysListView32", "SysTreeView32"].contains(&list.as_str())
+            };
+            gui.flags.0 & menu != 0 || naming()
         }
     }
 

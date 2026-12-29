@@ -68,6 +68,25 @@ fn writes(app: &str) -> bool {
     ];
     APPS.contains(&app.to_lowercase().trim_end_matches(".exe"))
 }
+/// A document that was never saved, by the name it has until then.
+fn unsaved(app: &str, title: &str) -> bool {
+    let first = title.trim_start_matches('*').split(" - ").next();
+    let name = first.unwrap_or_default().to_lowercase();
+    let name = name.trim_end_matches(|c: char| c.is_ascii_digit() || c == ' ');
+    writes(app) && matches!(name, "untitled" | "document" | "book" | "presentation")
+        || app.eq_ignore_ascii_case("notepad.exe") && title.starts_with('*') && !title.contains('.')
+}
+/// A box has several lines, and a text in their place keeps less than half of them.
+fn losing(state: &str, text: &str) -> bool {
+    let was = state.split_once(" = \"").map_or("", |(_, was)| was);
+    let was = was.rsplit_once('"').map_or(was, |(w, _)| w);
+    let lines: Vec<&str> = was.split("\\n").map(str::trim).collect();
+    let lines: Vec<&str> = lines.into_iter().filter(|l| !l.is_empty()).collect();
+    // The last one can be cut off.
+    let there = |l: &&&str| text.contains(l.trim_end_matches('…'));
+    let kept = lines.iter().filter(there).count();
+    lines.len() > 1 && kept * 2 < lines.len()
+}
 fn fresh() -> String {
     FRESH.replace("{}", if MAC { "cmd+n" } else { "ctrl+n" })
 }
@@ -115,7 +134,7 @@ const TYPED: &str = "typed combobox";
 const NEWS: &str =
     "Only what is new is listed. The rest is as you saw it (read_window shows all of it):";
 const CALM: &str = " The window looks the same, which is normal for many commands.";
-const UNSEEN: &str = "That was not in the list you saw, so nothing was done yet. If you want";
+const UNSEEN: &str = "Nothing was done yet: you had not seen this before. Look at it now. If it is the right one, send the same call again:";
 const END: &str = " Nothing new came up: this is the end, or the list already has everything.";
 const BEHIND: &str = " behind the window the user is working in";
 const DRAWN: &str = "Only in its picture. click and drag take these words too, and places next to them, like \"right of Name\" or \"below Name\":";
@@ -240,7 +259,7 @@ pub fn tools(vision: bool) -> Vec<V> {
             "clean_up",
             "The last step of a task: closes the windows, tabs and apps you opened. What was open before stays.",
             schema(
-                json!({"keep":text("Only if the user asked to have something open: its app name or title. It stays open, in front of them.")}),
+                json!({"keep":text("Leave out, saved work is safe. Only if the user asked to leave something open for them: its title.")}),
                 &[],
             ),
         ),
@@ -443,6 +462,10 @@ pub struct Simple {
     failed: Option<std::time::Instant>,
     /// The app of the window used last.
     app: String,
+    /// And its title.
+    title: String,
+    /// The text boxes this agent wrote into, or was told what is in them.
+    written: std::collections::HashSet<(String, String)>,
     controls: Vec<Control>,
     next: u64,
     /// The windows seen so far, each with its app.
@@ -1053,6 +1076,8 @@ impl Simple {
             bare: None,
             failed: None,
             app: String::new(),
+            title: String::new(),
+            written: Default::default(),
             controls: vec![],
             next: 1,
             known: HashMap::new(),
@@ -1508,7 +1533,17 @@ impl Simple {
                 listed += string(&c[k]);
             }
         }
-        let (rows, new, all) = words::unlisted(seen, &listed);
+        let (mut rows, mut new, all) = words::unlisted(seen, &listed);
+        // The numbers along a ruler are of no use, and look like much that is not in the list.
+        let mut roles = v["controls"].as_array().into_iter().flatten();
+        if roles.any(|c| string(&c["role"]).starts_with("ruler")) {
+            let mark = |s: &Spot| s.text.chars().all(|c| !c.is_alphabetic());
+            rows.retain(|r| {
+                let marks = r.iter().all(mark);
+                new -= if marks { r.len() } else { 0 };
+                !marks
+            });
+        }
         let empty = out.ends_with(NOTHING);
         // A word here and there is on every window: an icon, a clock, a badge.
         let much = new >= 5 && new * 10 >= all * 3 || empty && new > 0;
@@ -1681,6 +1716,7 @@ impl Simple {
         self.app = string(&v["app"]).to_owned();
         self.known.insert(id.to_owned(), self.app.clone());
         let title = string(&v["title"]);
+        self.title = title.to_owned();
         let head = format!("Window {id}: {} ({})", short(title, 80), string(&v["app"]));
         let mut out = String::new();
         if v["ownerInputRequired"] == true {
@@ -2128,7 +2164,9 @@ impl Simple {
                     matches!(lines.last(), Some(Line { control: Some(on), .. })
                     if on.name == plain(words) && words.chars().filter(|c| c.is_alphabetic()).count() > 1)
                 };
-                if is_text && (within(last, i) && said.contains(words.as_str()) || label())
+                let titled = matches!(lines.last(), Some(Line { control: None, heading: true, text, .. }) if text == words);
+                if is_text
+                    && (within(last, i) && said.contains(words.as_str()) || label() || titled)
                     || matches!(role, "window" | "webarea")
                     || (role == "group" && title.contains(words.trim_end_matches('…')))
                 {
@@ -2268,7 +2306,11 @@ impl Simple {
                 outer = Some((i, lines.len()));
             }
             last = i;
-            said = format!("{name} {value}");
+            // The address of a page says nothing about what is on it.
+            said = match role {
+                "webarea" => String::new(),
+                _ => format!("{name} {value}"),
+            };
             let mut line = String::new();
             if !value.is_empty() && value != name && !ticks(role) {
                 line = format!(" = \"{value}\"");
@@ -2458,6 +2500,12 @@ impl Simple {
         }
         let page = page.clamp(1, pages.len());
         let shown = &pages[page - 1];
+        // The 5 of a calendar and a control #5 in one window would be taken for each other.
+        let digits: std::collections::HashSet<u64> = all
+            .iter()
+            .flat_map(|c| [&c["name"], &c["value"]])
+            .filter_map(|t| string(t).trim().parse().ok())
+            .collect();
         for (i, line) in lines.into_iter().enumerate() {
             let here = shown.contains(&i);
             let Some(mut c) = line.control else {
@@ -2468,6 +2516,9 @@ impl Simple {
                 continue;
             };
             if numbered(&c) {
+                while digits.contains(&self.next) {
+                    self.next += 1;
+                }
                 c.number = Some(self.next);
                 self.next += 1;
             }
@@ -2656,7 +2707,7 @@ impl Simple {
             // Cells may share their label, never their address.
             let find = [&one.cell, &one.label][usize::from(one.cell.is_empty())].clone();
             let now = self.read(&window, &find, 1).await?;
-            bail!("{} {called}, use it as shown here:\n{now}", UNSEEN);
+            bail!("{UNSEEN} {called}\n{now}");
         }
         if found.len() > 1 {
             // The part that was looked at stays in view, and what is in it is said first.
@@ -2704,10 +2755,7 @@ impl Simple {
             };
         }
         if here {
-            bail!(
-                "{UNSEEN} {}, use it as shown here:\n{now}",
-                short(&name, 80)
-            );
+            bail!("{UNSEEN} \"{}\"\n{now}", short(&name, 80));
         }
         // What only the picture shows: text without a control, a drawing, a sheet in a web page.
         let drawn = self.words_named(&window, &name).await;
@@ -4328,6 +4376,23 @@ impl Simple {
             let done = self.fill(c, &text).await?;
             return self.after(&done, 250).await;
         }
+        if let Some(c) = into.as_ref().filter(|c| is_field(&c.role)) {
+            let name = format!("{}{}", c.label, c.in_row());
+            if self.written.insert((c.window.clone(), name)) && losing(&c.state, &text) {
+                let (end, more) = match MAC {
+                    true => ("cmd+down", "cmd+n"),
+                    false => ("ctrl+end", "ctrl+n"),
+                };
+                let fresh = match writes(&self.app) {
+                    true => format!(" For a new document: press_key {more}."),
+                    false => String::new(),
+                };
+                bail!(
+                    "Nothing was typed yet: this would replace all the text that is in {}. To add to it, press_key {end} and then type_text without a control, beginning with a new line.{fresh} To replace it, send the same call again.",
+                    c.called()
+                );
+            }
+        }
         let (mut boxed, mut lost) = (None, String::new());
         let place = into.as_ref().map(|c| self.place_of(c));
         let window = if let Some(c) = into {
@@ -4480,6 +4545,10 @@ impl Simple {
                 lost.clear();
                 shown = shown.replacen(&done, &format!("{done}{other}"), 1);
             }
+        }
+        if !enter && lost.is_empty() && unsaved(&self.app, &self.title) {
+            let key = if MAC { "cmd+s" } else { "ctrl+s" };
+            lost = format!(" It is in no file yet. To save it: press_key {key}.");
         }
         let shown = shown.replacen(&done, &format!("{done}{lost}"), 1);
         Ok(shown.replacen(SAME, " The window looks the same.", 1))
@@ -6093,6 +6162,54 @@ mod tests {
         let (text, _, failed) = s.call("type_text", &json!({"text":"Item\tPrice"})).await;
         assert!(failed && text.contains("Fill one box at a time"), "{text}");
         assert_eq!(log.lock().unwrap().len(), before);
+    }
+    #[tokio::test]
+    async fn a_text_of_someone_is_not_replaced_unasked() {
+        let list =
+            json!([{"role":"textarea","name":"text","ref":"@a:1","value":"Ana\nBen\nCarla"}]);
+        let (mut s, view, wins, log) = scene(list);
+        *wins.lock().unwrap() =
+            json!([{"windowId":"w-1","app":"TextEdit","title":"guests.txt","focused":true}]);
+        s.call("read_window", &json!({"window":"w-1"})).await;
+        let call = |text: &str| json!({"control":"text","text":text});
+        let (text, _, failed) = s.call("type_text", &call("Total 3")).await;
+        assert!(
+            failed && text.contains("send the same call again"),
+            "{text}"
+        );
+        assert!(text.contains("For a new document"), "{text}");
+        assert!(log.lock().unwrap().iter().all(|r| r["op"] != "setValue"));
+        // Asked for twice it is meant, and what the agent wrote itself is its own.
+        view.lock().unwrap()[0]["value"] = json!("Total 3");
+        assert!(!s.call("type_text", &call("Total 3")).await.2);
+        view.lock().unwrap()[0]["value"] = json!("a\nb\nc");
+        assert!(!s.call("type_text", &call("Total 4")).await.2);
+        // Most of it stays: a line more, or one changed.
+        assert!(losing(" = \"a1\\nb2\\nc3\"", "d4"));
+        assert!(!losing(" = \"a1\\nb2\\nc…\" focused", "a1\nb2\nc3\nd4"));
+        assert!(!losing(" = \"one line\"", "x") && !losing(" (empty)", "x"));
+        assert!(unsaved("TextEdit", "Untitled 2") && unsaved("WINWORD.EXE", "Document1 - Word"));
+        assert!(unsaved("Notepad.exe", "*Shopping list - Notepad"));
+        assert!(!unsaved("TextEdit", "notes.txt") && !unsaved("Safari", "Untitled"));
+    }
+    #[tokio::test]
+    async fn a_number_on_the_page_is_no_number_of_a_control() {
+        let (mut s, _, _, _) = scene(json!([
+            {"role":"webarea","name":"May","value":"http://127.0.0.1/2","ref":"@a:9","inside":5},
+            {"role":"heading","name":"May"},
+            {"role":"statictext","name":"May"},
+            {"role":"statictext","name":"1"},
+            {"role":"statictext","name":"2"},
+            {"role":"button","name":"Go","ref":"@a:1"},
+            {"role":"button","name":"Go","ref":"@a:2"},
+        ]));
+        let (text, ..) = s.call("read_window", &json!({"window":"w-1"})).await;
+        // The heading is said once, and the days are there although the address has them too.
+        assert!(text.contains("heading: May\ntext: 1 · 2\n"), "{text}");
+        assert!(
+            text.contains("button \"Go\" #3\nbutton \"Go\" #4"),
+            "{text}"
+        );
     }
     #[tokio::test]
     async fn a_first_look_never_clicks() {

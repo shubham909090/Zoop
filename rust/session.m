@@ -666,6 +666,16 @@ int zoop_full_screen(void) {
             [zoop_attr((__bridge AXUIElementRef)w,CFSTR("AXFullScreen")) isEqual:@YES];
     }
 }
+// A Mac app takes note of a change at the end of an event, and a text written into a box is none:
+// until the next event its document counts as unchanged, and closes without asking to save it.
+void zoop_event_end(unsigned int pid) {
+    CGEventRef e = CGEventCreateKeyboardEvent(NULL, 0, false);
+    if (!e) return;
+    CGEventSetType(e, kCGEventFlagsChanged);
+    CGEventSetFlags(e, 0);
+    CGEventPostToPid((pid_t)pid, e);
+    CFRelease(e);
+}
 // Something is open in this app that closes when another app comes to the front: a menu, a
 // popover, or the box for the new name of a file.
 int zoop_passing(unsigned int pid) {
