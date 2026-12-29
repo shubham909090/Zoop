@@ -1667,7 +1667,14 @@ impl Engine {
             }
             // An app without a window is nothing to keep.
             let bare = matches!(o.what, What::App(_)) && wins.iter().all(|w| pid_of(w) != pid);
-            if kept(&wins, &o) && !bare {
+            // A window has the name of the page that it shows. When only that is to be kept, the
+            // other pages of the agent in it go.
+            let page_only = |id: &String| {
+                let whole = all || *id == keep || o.app.to_lowercase().contains(&keep);
+                !whole && tabs_stay.iter().any(|(w, _)| w == id)
+            };
+            let page_only = matches!(&o.what, What::Window(id) if page_only(id));
+            if kept(&wins, &o) && !bare && !page_only {
                 stays.insert(pid);
                 if let What::Window(id) | What::Tab(id, _) = &o.what {
                     stay.push(id.clone());
@@ -1733,10 +1740,10 @@ impl Engine {
                                 closed.push(format!("a tab in {}", o.app));
                             }
                         }
-                        open.push(match more {
-                            true => format!("{label}, as the user has more open in it"),
-                            false => label,
-                        });
+                        // The page that stays was named already.
+                        if more {
+                            open.push(format!("{label}, as the user has more open in it"));
+                        }
                         stays.insert(pid);
                         continue;
                     } else if used(id) {

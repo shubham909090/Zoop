@@ -773,7 +773,9 @@ await job('keep one page of several', async () => {
   r = await call('read_window', { window: now().find((w) => /Report/.test(w.title)).windowId });
   need(/Make report/.test(r.text), 'the kept page is not usable');
   await call('press_key', { key: `${mod}+w` });
-  need(await until(() => !now().some((w) => /Report/.test(w.title))), 'it cannot be closed by hand');
+  // With it goes the window, when nothing else was left in it.
+  await until(() => !now().length);
+  need(!now().some((w) => /Report|Sign up|Invoices/.test(w.title)), `left behind it: ${now().map((w) => w.title).join(', ')}`);
 });
 
 await job('leave nothing behind', async () => {
