@@ -1693,6 +1693,24 @@ impl Engine {
         *current = Some((Instant::now(), rows.clone()));
         Ok(rows)
     }
+    /// Has something opened. A Mac can ask the person about an app from the internet first, and
+    /// nothing goes on until they answered.
+    #[cfg(unix)]
+    async fn opened(&self, c: Command) -> Result<V> {
+        let mut done = Box::pin(self.process(c, "", true));
+        loop {
+            tokio::select! {
+                v = &mut done => return v,
+                _ = tokio::time::sleep(Duration::from_millis(1500)) => {}
+            }
+            let wins = self.live_windows().await?;
+            let asks = wins.iter().find(|w| w["app"] == "CoreServicesUIAgent");
+            ensure!(
+                asks.is_none(),
+                "Nothing was opened yet: macOS asks the user something first, like whether to open an app that was downloaded. Tell them to answer it on the screen, then do this again."
+            );
+        }
+    }
     /// A browser tells nothing of a new page while other windows cover it whole. In sight for a
     /// moment, it does. Says whether the page is there now.
     #[cfg(target_os = "macos")]
@@ -2104,7 +2122,7 @@ impl Engine {
                 c.args(["-a", within]);
             }
             c.arg(address).env_clear().envs(environment());
-            let v = self.process(c, "", true).await?;
+            let v = self.opened(c).await?;
             ensure!(v["exitCode"] == 0, "The page did not open.");
         }
         let started = Instant::now();
@@ -2484,7 +2502,7 @@ impl Engine {
                     c.arg("-g");
                 }
                 c.arg(&paths[0]).env_clear().envs(environment());
-                self.process(c, "", true)
+                self.opened(c)
             };
             let v = open(r["show"] == true).await?;
             ensure!(
