@@ -57,6 +57,8 @@ fn no_folder(title: &str) -> bool {
     let name = title.split(" - ").next().unwrap_or_default();
     !MAC && ["Home", "Gallery", "This PC", "Network"].contains(&name)
 }
+const YES: [&str; 4] = ["yes", "replace", "overwrite", "ok"];
+const REPLACES: &str = ", because this deletes all that is in that file now. Only if the user asked you to replace the file: send the same call again. If not: click No or Cancel, and open_app the file itself to change it.";
 const RENAMED: &str = "(being renamed)";
 const NO_MENU: &str = " Zoop cannot read a menu here. If one opened, the next step closes it. The menu bar works by name, e.g. click File > Print.";
 const NO_RIGHT: &str = "Menus of the right mouse button cannot be used on Windows, so nothing was clicked. What they do has a key too. To rename, copy, move, zip or delete a file: files.";
@@ -262,6 +264,9 @@ fn going<'a>(was: &'a str, text: &str) -> (Vec<&'a str>, usize) {
         None => true,
     });
     (gone, new.len())
+}
+fn box_key(c: &Control) -> (String, String) {
+    (c.window.clone(), format!("{}{}", c.label, c.in_row()))
 }
 /// There is much in a box, and a text in its place keeps less than half of it.
 fn losing(was: &str, text: &str) -> bool {
@@ -782,8 +787,8 @@ pub struct Simple {
     title: String,
     /// The whole text of the boxes in the window read last, by their refs.
     texts: Vec<(String, String)>,
-    /// The text boxes this agent wrote into, or was told what is in them.
-    written: std::collections::HashSet<(String, String)>,
+    /// The text boxes that were empty and this agent wrote into, each with the lines it wrote.
+    written: HashMap<(String, String), Vec<String>>,
     controls: Vec<Control>,
     next: u64,
     /// The windows seen so far, each with its app.
@@ -840,8 +845,8 @@ pub struct Simple {
     /// The full path that was given to save a document, and that path when a file has it already.
     goal: Option<String>,
     over: Option<String>,
-    /// All the lines of a text that change_text was about to replace, held back once.
-    emptied: Option<String>,
+    /// A text that was about to be replaced as a whole, held back once: its box, it, and the new one.
+    emptied: Option<((String, String), String, String)>,
     /// The files whose deletion was held back once.
     doomed: Vec<String>,
     /// The folder that a chore was done in, and its window.
@@ -1112,14 +1117,27 @@ fn tick_labels(lines: &mut [Line]) {
         at += 1;
         let first = all[0].checked_sub(1).and_then(|i| plain_text(lines.get(i)));
         let last = plain_text(lines.get(at));
-        // "Choose two:" is over all of them.
-        let before = first.is_some_and(|t| !t.ends_with(':'));
-        for i in all.into_iter().filter(|_| before != last.is_some()) {
+        // "Choose two:" is over all of them. In "Email: [] SMS: []" each has its own before it.
+        let colon = |t: &Option<String>| t.as_ref().is_some_and(|t| t.ends_with(':'));
+        let over = colon(&first);
+        let each = over
+            && all.len() > 1
+            && all[1..]
+                .iter()
+                .all(|i| colon(&plain_text(lines.get(i - 1))));
+        let before = first.is_some() && (!over || each);
+        let clear = match () {
+            _ if each => !colon(&last),
+            // "Email: []", and then something else.
+            _ if over && all.len() == 1 => false,
+            _ => before != last.is_some(),
+        };
+        for i in all.into_iter().filter(|_| clear) {
             let text = plain_text(lines.get(if before { i - 1 } else { i + 1 }));
             let text = text.unwrap_or_default();
             let mut parts = text.split(" · ");
             let part = if before { parts.last() } else { parts.next() };
-            let name = part.unwrap_or_default().trim();
+            let name = part.unwrap_or_default().trim().trim_end_matches(':');
             if let Some(c) = lines[i].control.as_mut()
                 && (1..60).contains(&name.chars().count())
             {
@@ -4795,7 +4813,7 @@ impl Simple {
                 }
                 let mut c = self.control(args, Kind::Any).await?;
                 // This is how small models lose a file of the user that they only had to change.
-                let yes = ["yes", "replace", "overwrite", "ok"].contains(&c.name.as_str());
+                let yes = YES.contains(&c.name.as_str());
                 // Who only searched for the button has not seen what it says yes to.
                 let known = self.taken.as_ref().is_some_and(|(w, _)| *w == c.window);
                 if yes && c.spot.is_none() && self.full.0 != c.window && !known {
@@ -4812,9 +4830,7 @@ impl Simple {
                     && *window == c.window
                     && !std::mem::replace(held, true)
                 {
-                    bail!(
-                        "Nothing was clicked yet, because this deletes all that is in that file now. Only if the user asked you to replace the file: send the same call again. If not: click No or Cancel, and open_app the file itself to change it."
-                    );
+                    bail!("Nothing was clicked yet{REPLACES}");
                 }
                 // In a menu every click only picks.
                 let pick = c.role == "menuitem";
@@ -5049,18 +5065,19 @@ impl Simple {
                     NO_FOLDER.trim_end()
                 );
                 self.boxed = None;
-                // A letter can be the yes to "replace the file?". These never are.
-                let no = [
-                    "escape",
-                    "return",
-                    "tab",
-                    "shift+tab",
-                    "left",
-                    "right",
-                    "up",
-                    "down",
-                ];
-                if self.taken.is_some() && !no.contains(&key.as_str()) {
+                // A letter can be the yes to "replace the file?", and return is it on that button.
+                let no = ["escape", "tab", "shift+tab", "left", "right", "up", "down"];
+                let mut here = self.controls.iter().filter(|c| c.window == id);
+                let on_yes = here.any(|c| c.is("focused") && YES.contains(&c.name.as_str()));
+                let yes = !no.contains(&key.as_str()) && (key != "return" || on_yes);
+                if let Some((window, held)) = &mut self.taken
+                    && yes
+                    && *window == id
+                {
+                    ensure!(
+                        std::mem::replace(held, true),
+                        "Nothing was pressed yet{REPLACES}"
+                    );
                     (self.goal, self.over) = (None, None);
                 }
                 let had = self.text_in_use(&id);
@@ -6299,6 +6316,7 @@ impl Simple {
                 "Nothing was changed: give the words that take the place of \"{}\".",
                 short(&old, 80)
             );
+            self.keep_text(&c, &old, &whole)?;
             return self.change_part(&c, &old, &whole, enter).await;
         }
         let boxed = |c: &Control| is_field(&c.role) && c.cell.is_empty() && !c.label.is_empty();
@@ -6466,7 +6484,7 @@ impl Simple {
             return self.after(&done, 250).await;
         }
         if let Some(c) = into.as_ref().filter(|c| is_field(&c.role)) {
-            let key = (c.window.clone(), format!("{}{}", c.label, c.in_row()));
+            let key = box_key(c);
             let at = c.inner.as_ref().unwrap_or(&c.reference);
             let had = self.texts.iter().find(|(r, _)| r == at);
             let had = had.map_or(String::new(), |(_, all)| all.clone());
@@ -6491,10 +6509,14 @@ impl Simple {
                 own["window"] = window;
                 return Box::pin(self.type_text(&own)).await;
             }
-            if had.is_empty() {
-                // What is in it now is the agent's own.
-                self.written.insert(key);
-            } else if !self.written.contains(&key) && losing(&had, &text) {
+            let own = had.is_empty() || self.own_text(&key, &had);
+            let there = had.lines().filter(|l| !l.trim().is_empty()).count();
+            if own || !losing(&had, &text) {
+                // With nothing left of what was there, it is the agent's own from now on.
+                if own || going(&had, &text).0.len() == there {
+                    self.wrote(key, &text);
+                }
+            } else {
                 if let Some(line) = same_label(&had, &text) {
                     return self.change_part(c, line, text.trim(), enter).await;
                 }
@@ -6814,23 +6836,7 @@ impl Simple {
             let (c, words) = there.with_context(|| {
                 format!("There is no \"{}\" in a text box here, so nothing was changed. Give the words exactly as they are shown.", short(&old, 80))
             })?;
-            // A sum "for a new text" is not to take the place of the numbers in this one.
-            let at = c.inner.as_ref().unwrap_or(&c.reference);
-            let had = self.texts.iter().find(|(r, _)| r == at);
-            let all = had.is_some_and(|(_, all)| {
-                words.contains('\n') && all.trim() == words.trim() && losing(all, &new)
-            });
-            let own = (c.window.clone(), format!("{}{}", c.label, c.in_row()));
-            if all && !self.written.contains(&own) && self.emptied.as_ref() != Some(&words) {
-                let text = format!(
-                    "Nothing was changed yet, because this deletes all that is in this text: \"{}\". If what you write is for a new document: press_key {}, and type_text it there. Only if the user wants all of this text replaced: send the same call again.",
-                    short(&words, 200),
-                    if MAC { "cmd+n" } else { "ctrl+n" }
-                );
-                self.emptied = Some(words);
-                bail!(text);
-            }
-            self.emptied = None;
+            self.keep_text(&c, &words, &new)?;
             return self
                 .change_part(&c, &words, &new, flag(args, "enter"))
                 .await;
@@ -6847,7 +6853,15 @@ impl Simple {
             [one] if named.is_empty() => Some(one.clone()),
             _ if !said.is_empty() => Some(self.control(args, Kind::Field).await?),
             [one] => Some(one.clone()),
-            all => all.iter().find(|c| c.is("focused")).cloned(),
+            all => {
+                // "To add it: change_text" was just said about one of them.
+                let told = self.refused.take();
+                let mut told = all.iter().filter(|c| Some(box_key(c)) == told);
+                match (told.next(), told.next()) {
+                    (Some(one), None) => Some(one.clone()),
+                    _ => all.iter().find(|c| c.is("focused")).cloned(),
+                }
+            }
         };
         let c = one.context("Nothing was changed: click the text box it goes into first.")?;
         let at = c.inner.as_ref().unwrap_or(&c.reference).clone();
@@ -6979,6 +6993,49 @@ impl Simple {
         let at = c.inner.as_ref().unwrap_or(&c.reference);
         let text = self.texts.iter().find(|(r, _)| r == at)?;
         Some((c.called(), text.1.clone()))
+    }
+    /// What is in this box now came from this agent. Another page can have a box of that name too.
+    fn own_text(&self, key: &(String, String), had: &str) -> bool {
+        let long = |s: &str| s.chars().count() > 3;
+        let same =
+            |l: &str, t: &str| l == t || long(t) && l.contains(t) || long(l) && t.contains(l);
+        self.written.get(key).is_some_and(|wrote| {
+            let mut lines = had.lines().map(plain).filter(|l| !l.is_empty());
+            lines.any(|l| wrote.iter().any(|t| same(&l, t)))
+        })
+    }
+    fn wrote(&mut self, key: (String, String), text: &str) {
+        let lines = text.lines().map(plain).filter(|l| !l.is_empty());
+        self.written.entry(key).or_default().extend(lines);
+    }
+    /// A sum "for a new text" is not to take the place of the numbers in this one. So all the
+    /// lines of a text that was there before go only when that was asked for twice.
+    fn keep_text(&mut self, c: &Control, words: &str, new: &str) -> Result<()> {
+        ensure!(
+            validation::valid_text(&words.replace('\n', " ")),
+            "Nothing was changed: \"{}\" is too long to change at once, or has a tab in it. Change less of it: one line, or words without the tab.",
+            short(words, 80)
+        );
+        let key = box_key(c);
+        let at = c.inner.as_ref().unwrap_or(&c.reference);
+        let had = self.texts.iter().find(|(r, _)| r == at);
+        let had = had.map_or(String::new(), |(_, all)| all.clone());
+        let all = words.contains('\n') && had.trim() == words.trim() && losing(&had, new);
+        let own = self.own_text(&key, &had);
+        let ask = Some((key.clone(), words.to_owned(), new.to_owned()));
+        if all && !own && self.emptied != ask {
+            self.emptied = ask;
+            bail!(
+                "Nothing was changed yet, because this deletes all that is in this text: \"{}\". If what you write is for a new document: press_key {}, and type_text it there. Only if the user wants all of this text replaced: send the same call again.",
+                short(words, 200),
+                if MAC { "cmd+n" } else { "ctrl+n" }
+            );
+        }
+        self.emptied = None;
+        if own {
+            self.wrote(key, new);
+        }
+        Ok(())
     }
     /// Other words take the place of these. The rest of the text stays, with how it looks.
     async fn change_part(
@@ -8909,9 +8966,15 @@ mod tests {
         view.lock().unwrap()[0]["value"] = json!("");
         s.call("read_window", &json!({})).await;
         assert!(!s.call("type_text", &call("Total 3")).await.2);
-        view.lock().unwrap()[0]["value"] = json!("a\nb\nc");
+        view.lock().unwrap()[0]["value"] = json!("Total 3\nb\nc");
         s.call("read_window", &json!({})).await;
         assert!(!s.call("type_text", &call("Total 4")).await.2);
+        // The same box on another page is not.
+        view.lock().unwrap()[0]["value"] = json!("Rent 900\nPower 60");
+        s.call("read_window", &json!({})).await;
+        assert!(s.call("type_text", &call("Total 5")).await.2);
+        let all = json!({"old":"Rent 900\nPower 60","new":""});
+        assert!(s.call("change_text", &all).await.2);
         // Most of it stays: a line more, or one changed.
         assert!(losing("a1\nb2\nc3", "d4") && !losing("a1\nb2\nc3", "a1\nb2\nc3\nd4"));
         assert!(!losing("one line", "x") && !losing("", "x"));
@@ -9039,6 +9102,13 @@ mod tests {
         let ask = json!({"old":"Rent 900\nPower 60","new":"960"});
         let (text, _, failed) = s.call("change_text", &ask).await;
         assert!(failed && text.contains("new document"), "{text}");
+        // A yes to one change is none to another, and none for another tool.
+        let other = json!({"old":"Rent 900\nPower 60","new":""});
+        assert!(s.call("change_text", &other).await.2);
+        let typed = json!({"control":"| Rent 900\n| Power 60","text":"970"});
+        let (text, _, failed) = s.call("type_text", &typed).await;
+        assert!(failed && text.contains("new document"), "{text}");
+        assert!(s.call("change_text", &ask).await.2);
         assert_eq!(pressed(), 0);
         let (text, _, failed) = s.call("change_text", &ask).await;
         assert!(!failed && pressed() == 1, "{text}");
@@ -9050,6 +9120,57 @@ mod tests {
             let ask = json!({"old":old,"new":new});
             assert!(!s.call("change_text", &ask).await.2, "{old}");
         }
+    }
+    #[tokio::test]
+    async fn what_cannot_be_changed_at_once_is_not_asked_about() {
+        let (mut s, ..) = scene(json!([
+            {"role":"textarea","name":"text","ref":"@a:1","value":"Rent\t900\nPower\t60","states":["focused"]}]));
+        s.call("read_window", &json!({})).await;
+        for _ in 0..2 {
+            let ask = json!({"old":"Rent\t900\nPower\t60","new":"960"});
+            let (text, _, failed) = s.call("change_text", &ask).await;
+            assert!(failed && text.contains("has a tab in it"), "{text}");
+        }
+    }
+    #[tokio::test]
+    async fn a_new_line_goes_into_the_box_it_was_refused_for() {
+        let (mut s, _, _, log) = scene(json!([
+            {"role":"textfield","name":"Name","ref":"@a:1","value":"Ana","states":["focused"]},
+            {"role":"textarea","name":"Notes","ref":"@a:2","value":"Ring twice\nBack door\nBefore noon"}]));
+        s.call("read_window", &json!({})).await;
+        let ask = json!({"control":"Notes","text":"Call tomorrow"});
+        let (text, _, failed) = s.call("type_text", &ask).await;
+        let call = "change_text with new=\"Call tomorrow\" and no old";
+        assert!(failed && text.contains(call), "{text}");
+        s.call("change_text", &json!({"new":"Call tomorrow"})).await;
+        let sent = log.lock().unwrap();
+        let end = sent.iter().find(|r| r["op"] == "press").unwrap();
+        assert_eq!(end["into"], "@a:2");
+    }
+    #[tokio::test(start_paused = true)]
+    async fn a_key_can_be_the_yes_to_replace_a_file() {
+        let (mut s, _, _, log) = scene(json!([
+            {"role":"statictext","name":"plan.txt already exists.\nDo you want to replace it?"},
+            {"role":"button","name":"Yes","ref":"@a:1","states":["focused"]},
+            {"role":"button","name":"No","ref":"@a:2"}]));
+        let path = if MAC {
+            "/P/plan.txt"
+        } else {
+            "C:\\P\\plan.txt"
+        };
+        s.goal = Some(path.into());
+        s.call("read_window", &json!({})).await;
+        assert!(s.over.is_some());
+        s.call("press_key", &json!({"key":"tab"})).await;
+        let n = log.lock().unwrap().len();
+        for key in ["y", "enter"] {
+            s.taken = Some(("w-1".into(), false));
+            let (text, _, failed) = s.call("press_key", &json!({"key":key})).await;
+            assert!(failed && text.contains("Nothing was pressed yet"), "{text}");
+        }
+        assert!(log.lock().unwrap()[n..].iter().all(|r| r["op"] != "press"));
+        assert!(!s.call("press_key", &json!({"key":"enter"})).await.2);
+        assert!(s.goal.is_none());
     }
     #[tokio::test]
     async fn a_box_to_tick_in_a_list_item_is_shown() {
@@ -9744,6 +9865,18 @@ mod tests {
                 ]),
                 "",
             ),
+            // Each has its own name before it.
+            (
+                json!([
+                    text("Milk:"),
+                    tick("@a:1"),
+                    text("Ana:"),
+                    tick("@a:2"),
+                    text("Saved at once")
+                ]),
+                "@a:2",
+            ),
+            (json!([text("Milk:"), tick("@a:1"), text("Ana")]), ""),
         ] {
             let (mut s, _, _, log) = scene(all);
             let (list, ..) = s.call("read_window", &json!({})).await;

@@ -212,15 +212,29 @@ pub fn pressed_twice(tree: &V) -> HashMap<String, Option<String>> {
 /// Where to click on such an item: the first words in it that are not on a button or link of
 /// their own, and the middle of them on the screen. Without a place: it is out of view.
 pub fn words_in(item: &V) -> Option<(String, Option<(i64, i64)>)> {
-    fn first(n: &V) -> Option<&V> {
+    fn texts<'a>(n: &'a V, out: &mut Vec<&'a V>) {
         let all = n["children"].as_array().into_iter().flatten();
-        all.filter(|c| !is_own(c)).find_map(|c| {
-            let words = c["role"] == "statictext" && !says(c).is_empty();
-            if words { Some(c) } else { first(c) }
-        })
+        for c in all.filter(|c| !is_own(c)) {
+            if c["role"] == "statictext" && !says(c).is_empty() {
+                out.push(c);
+            } else {
+                texts(c, out);
+            }
+        }
     }
+    let (mut all, name) = (vec![], says(item).to_lowercase());
+    texts(item, &mut all);
+    // A cell of a row can do something else than the row. So the words that the row is named by.
+    let mut own = all
+        .iter()
+        .filter(|t| name.contains(&says(t).to_lowercase()));
+    // Nor the dot in front of it.
+    let word = |t: &&&V| says(t).contains(char::is_alphanumeric);
+    let any = all.iter().find(word);
+    let any = any.filter(|_| name.is_empty() || item["role"] != "row");
     let bare = item["children"].as_array().is_none_or(Vec::is_empty);
-    let words = first(item).or((bare && !says(item).is_empty()).then_some(item))?;
+    let itself = (bare && !name.is_empty()).then_some(item);
+    let words = own.next().or(any).copied().or(itself)?;
     let at = ["x", "y", "width", "height"].map(|k| words["bounds"][k].as_f64().unwrap_or(0.));
     let [x, y, wide, high] = at;
     // What is outside gets a place at the edge, with no size.
@@ -733,8 +747,10 @@ mod tests {
         let press = ["ScrollTo", "Click"];
         let button = || can("button", "x", "@b", &press, vec![at("x", 800, 10)]);
         let tick = || can("checkbox", "", "@c", &["Toggle", "Click"], vec![]);
+        let dot = || at("• ", 5, 8);
         let milk = || {
             vec![
+                dot(),
                 tick(),
                 json!({"role":"group","children":[at("Buy milk", 30, 60)]}),
                 button(),
@@ -778,9 +794,30 @@ mod tests {
             words_in(item),
             Some(("Buy milk".to_owned(), Some((60, 48))))
         );
+        // A cell of a row can do something else than the row.
+        let row = |name: &str| {
+            let cells = vec![
+                can("cell", "Delete", "@20", &press, vec![at("Delete", 0, 40)]),
+                can(
+                    "cell",
+                    "Invoice 17",
+                    "@21",
+                    &press,
+                    vec![at("Invoice 17", 60, 80)],
+                ),
+            ];
+            words_in(&can("row", name, "@22", &press, cells))
+        };
+        assert_eq!(
+            row("Invoice 17"),
+            Some(("Invoice 17".to_owned(), Some((100, 48))))
+        );
+        assert_eq!(row("Bill of May"), None);
         // A cell of a program says its words itself.
         let cell = can("cell", "Total", "@9", &press, vec![]);
         assert_eq!(words_in(&cell), Some(("Total".to_owned(), Some((450, 10)))));
+        let bare = can("option", "", "@9", &press, vec![dot(), at("Ana", 30, 20)]);
+        assert_eq!(words_in(&bare), Some(("Ana".to_owned(), Some((40, 48)))));
         // Out of view: at the edge, with no size.
         let away = can("option", "Far", "@10", &press, vec![at("Far", 0, 0)]);
         assert_eq!(words_in(&away), Some(("Far".to_owned(), None)));
