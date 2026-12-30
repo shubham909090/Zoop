@@ -6705,7 +6705,16 @@ impl Simple {
                         }
                     }
                 }
-                return Box::pin(self.type_text(&name)).await;
+                let done = Box::pin(self.type_text(&name)).await;
+                // The boxes that are left are for other things.
+                return done.map_err(|e| match e.to_string().contains("say which text box") {
+                    true => anyhow::anyhow!(
+                        "Nothing was typed: the box for its new name did not open. Do it in one step: files with action=\"rename\", path=\"the full path of {}\", to=\"{}\".",
+                        short(&wanted(args), 60),
+                        short(text.trim(), 60)
+                    ),
+                    false => e,
+                });
             }
         }
         const ONE_BOX: &str = "Nothing was typed: a tab goes on to the next box here. Fill one box at a time, with control set to its name.";
@@ -8246,6 +8255,27 @@ mod tests {
         let (text, _, failed) = s.call("type_text", &town).await;
         assert!(!failed, "{text}");
         assert!(log.lock().unwrap().iter().any(|r| used(r, "@a:4")));
+    }
+    #[tokio::test]
+    async fn a_page_with_a_password_box_is_as_short_as_any() {
+        let (mut s, _, wins, _) = scene(json!([
+            {"role":"window","name":"Join us","inside":11},
+            {"role":"textfield","name":"Address","value":"shop.example","ref":"@a:1"},
+            {"role":"button","name":"Reload","ref":"@a:2"},
+            {"role":"webarea","name":"Join us","ref":"@a:3","inside":6},
+            {"role":"textfield","name":"City","ref":"@a:4"},
+            {"role":"statictext","name":"Password"},
+            {"role":"protected","name":"Owner input required"},
+            {"role":"combobox","name":"Size","value":"Small","ref":"@a:5","inside":1},
+            {"role":"statictext","name":"Small"},
+            {"role":"button","name":"Join","ref":"@a:6"},
+            {"role":"button","name":"New Tab","ref":"@a:7"},
+            {"role":"button","name":"Split screen","ref":"@a:8"}]));
+        wins.lock().unwrap()[0]["app"] = json!("Google Chrome");
+        let (text, ..) = s.call("read_window", &json!({})).await;
+        println!("{text}");
+        assert!(text.contains("own buttons work by name too"), "{text}");
+        assert!(!text.contains("button \"Reload\""), "{text}");
     }
     #[tokio::test]
     async fn a_shop_names_each_of_its_things_once() {

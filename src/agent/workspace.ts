@@ -119,18 +119,26 @@ function protectRead(result:unknown):unknown{
   if(!isObj(result) || !Array.isArray(result.controls))return result;
   if(!result.controls.some(c=>isObj(c) && privateControl(c)))return result;
   const controls:unknown[]=[];
+  // How many were left out before each one: what says how many are inside it counted these too.
+  const gone=[0];
+  const at:number[]=[];
   let hiddenDepth:number|undefined;
-  for(const c of result.controls){
-    if(!isObj(c))continue;
-    if(hiddenDepth!==undefined && (typeof c.depth!=='number' || c.depth>hiddenDepth))continue;
+  for(const [i,c] of result.controls.entries()){
+    const hidden=!isObj(c) || hiddenDepth!==undefined && (typeof c.depth!=='number' || c.depth>hiddenDepth);
+    gone.push(gone[i]+Number(hidden));
+    if(hidden)continue;
     hiddenDepth=undefined;
+    at.push(i);
     if(privateControl(c)){
       hiddenDepth=typeof c.depth==='number'?c.depth:0;
       controls.push({role:'protected',name:'Owner input required',depth:hiddenDepth});
     }else controls.push(c);
   }
-  // Something was left out: counts of what is inside what are wrong now.
-  for(const c of controls)if(isObj(c))delete c.inside;
+  for(const [n,c] of controls.entries()){
+    if(!isObj(c) || typeof c.inside!=='number')continue;
+    const end=Math.min(at[n]+c.inside+1,result.controls.length);
+    controls[n]={...c,inside:c.inside-(gone[end]-gone[at[n]+1])};
+  }
   return {...result,controls,ownerInputRequired:true,next:ownerHint};
 }
 

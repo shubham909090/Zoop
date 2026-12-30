@@ -137,6 +137,18 @@ const folder = mkdtempSync(join(tmpdir(), 'zoop-qa-'));
 
 await job('list the windows', async () => { const r = await call('list_windows'); need(!r.failed, 'no list'); });
 
+// The start screen of Office has its first item chosen already, and opens what is clicked. Before any
+// page is open: when a window closes, the next one comes forward, and that would be one of them.
+if (win) await job('an item of a list that is chosen already', async () => {
+  const p = spawn('powershell', ['-NoProfile', '-STA', '-Command', `Add-Type -A PresentationFramework; $w=New-Object Windows.Window; $w.Title='Start screen'; $w.Width=420; $w.Height=320; $l=New-Object Windows.Controls.ListBox; 'Blank document','Letter','Invoice' | % { [void]$l.Items.Add($_) }; $l.SelectedIndex=0; $l.Add_PreviewMouseLeftButtonUp({ $w.Title='Opened '+$l.SelectedItem }); $w.Content=$l; [void]$w.ShowDialog()`], { stdio: 'ignore' });
+  try {
+    need(await until(() => windows().some((w) => w.title === 'Start screen'), 25), 'the test window did not come up');
+    await call('read_window', { window: 'Start screen' });
+    const r = await call('click', { control: 'Blank document' });
+    need(!r.failed && await until(() => windows().some((w) => w.title === 'Opened Blank document'), 5), 'it was not opened');
+  } finally { p.kill(); }
+});
+
 await job('fill in a web form', async () => {
   let r = await call('open_website', { url: `${site}/form` });
   if (/choose its browser window/.test(r.text)) { const id = r.text.match(/(w-\d+)[^\n]*(Sign up|Edge|Safari|Chrome)/)?.[1]; r = await call('read_window', { window: id }); }
@@ -379,23 +391,13 @@ await job('a number box, and one of three equal buttons', async () => {
 await job('a dropdown next to a password box', async () => {
   let r = await call('open_website', { url: `${site}/join` });
   if (!/Size/.test(r.text)) { await call('wait_for', { text: 'Size' }); r = await call('read_window'); }
+  need(!/part 1 of|"Reload"$/m.test(r.text.split('own buttons')[0]), 'the buttons of the browser are listed too');
   await call('type_text', { control: 'City', text: 'Lima' });
   r = await call('select_option', { control: 'Size', option: 'Large' });
   need(!r.failed, 'the option was not chosen');
   await call('click', { control: 'Join' });
   need(await has('join '), 'the form was not sent');
   need(done.at(-1) === 'join city=Lima&secret=&size=Large', `the page got: ${done.at(-1)}`);
-});
-
-// The start screen of Office has its first item chosen already, and opens what is clicked.
-if (win) await job('an item of a list that is chosen already', async () => {
-  const p = spawn('powershell', ['-NoProfile', '-STA', '-Command', `Add-Type -A PresentationFramework; $w=New-Object Windows.Window; $w.Title='Start screen'; $w.Width=420; $w.Height=320; $l=New-Object Windows.Controls.ListBox; 'Blank document','Letter','Invoice' | % { [void]$l.Items.Add($_) }; $l.SelectedIndex=0; $l.Add_PreviewMouseLeftButtonUp({ $w.Title='Opened '+$l.SelectedItem }); $w.Content=$l; [void]$w.ShowDialog()`], { stdio: 'ignore' });
-  try {
-    need(await until(() => windows().some((w) => w.title === 'Start screen'), 25), 'the test window did not come up');
-    await call('read_window', { window: 'Start screen' });
-    const r = await call('click', { control: 'Blank document' });
-    need(!r.failed && await until(() => windows().some((w) => w.title === 'Opened Blank document'), 5), 'it was not opened');
-  } finally { p.kill(); }
 });
 
 await job('an app that is already open', async () => {

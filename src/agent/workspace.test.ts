@@ -754,3 +754,21 @@ test('a read may say what is inside what, but a filtered one leaves it out', asy
   const found = (await ws.run(engine({ ...nested, query: 'Seven' }), send)) as any;
   assert.deepEqual(found.controls, [{ ref: '@s1:e1', role: 'button', name: 'Seven' }]);
 });
+
+test('a page with a private field still says where it ends', async () => {
+  const page = (field: any[]) => {
+    const inside = 1 + field.length;
+    return [{ role: 'window', name: 'Join', depth: 0, inside: inside + 2 }, { role: 'webarea', name: 'Join', depth: 1, inside },
+      ...field, { ref: '@s1:e2', role: 'button', name: 'Join', depth: 2 }, { ref: '@s1:e3', role: 'button', name: 'Reload', depth: 1 }];
+  };
+  const read = async (field: any[]) => {
+    const { send } = fakeHost({ snapshot: (r) => ({ ok: true, windowId: r.windowId, snapshotId: 's1', complete: true, controls: page(field) }) });
+    const got = (await new AgentWorkspace().run(engine({ op: 'snapshot', windowId: 'w1', nested: true }), send)) as any;
+    assert.equal(got.ownerInputRequired, true);
+    return got.controls.map((c: any) => [c.role, c.inside]);
+  };
+  const is = [['window', 4], ['webarea', 2], ['protected', undefined], ['button', undefined], ['button', undefined]];
+  assert.deepEqual(await read([{ role: 'protected', name: 'Owner input required', depth: 2 }]), is);
+  // An older host tells of the field and of what is in it. That is left out, and not counted.
+  assert.deepEqual(await read([{ role: 'securetextfield', name: 'Password', depth: 2, inside: 1 }, { role: 'text', name: 'dots', depth: 3 }]), is);
+});
