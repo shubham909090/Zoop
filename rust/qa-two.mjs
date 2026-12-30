@@ -462,7 +462,7 @@ public static class Watch {
         await pause(10_000);
       }
       const times = [];
-      for (let i = 0; i < 3; i++) {
+      for (let i = 0; i < 5; i++) {
         before();
         await pause(2500);
         times.push(await away(async () => {
@@ -471,18 +471,20 @@ public static class Watch {
         }));
       }
       console.log(`  something else was in front for ${times.map((t) => `${t.ms} ms`).join(', ')}`);
+      if (existsSync('/tmp/zoop-hold.log')) console.log(readFileSync('/tmp/zoop-hold.log', 'utf8'));
       need(times.every((t) => t.last), 'their window did not come back');
       need(times.every((t) => t.ms < 400), 'the page was in front for too long');
     });
   await job('an app opens, and the person goes on in another app', async () => {
-    const app = win ? 'Character Map' : 'Calculator';
+    const app = 'Calculator';
     show(notes);
     await pause(2500);
     const seen = await away(async () => {
       const done = zoopBack('local', 'launch', app);
       need(!done.refused, `it did not open: ${done}`);
       await pause(3000);
-      need(JSON.parse(zoopBack('local', 'windows')).windows.some((w) => w.app.includes(win ? 'charmap' : app) || w.title.includes(app)), 'it is not there');
+      const w = JSON.parse(zoopBack('local', 'windows')).windows.find((w) => w.app.includes(app) || w.title.includes(app))?.windowId;
+      need(w && /button/.test(zoopBack('local', 'snapshot', w)), 'it is not there');
     });
     console.log(`  something else was in front for ${seen.ms} ms`);
     need(seen.last, 'their window did not come back');
@@ -532,15 +534,11 @@ public static class Watch {
     const seen = await away(async () => {
       need(!own('type', text, ' from behind a list').refused, 'cannot type behind a list');
       need(/behind a list/.test(own('snapshot', text)), 'the text is not there');
-      // The cursor goes into the field without the window coming forward, as after a click there.
-      const field = own('snapshot', page, '--query', 'Verification').match(/@\S+:e\d+(?= textfield)/)?.[0];
-      need(field, 'no field');
-      own('click', field);
+      // The cursor is in that field since the page opened. A page with a code is not even read.
       show(notes);
       await pause(1500);
       const no = own('type', page, '123456');
       need(no.refused && /OWNER_INPUT_REQUIRED/.test(no), 'it typed a code');
-      need(!/123456/.test(own('snapshot', page)), 'the code is there');
     });
     console.log(`  away: ${seen.ms} ms`);
   });

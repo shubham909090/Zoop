@@ -139,11 +139,53 @@ pub fn at_work() -> bool {
 
 /// While an agent opens something, its app may put itself in front. The person has their window
 /// back before they notice, and what they type goes on arriving there.
-pub struct Hold(std::sync::Arc<std::sync::atomic::AtomicBool>);
+pub struct Hold {
+    state: std::sync::Arc<std::sync::atomic::AtomicU8>,
+    watch: Option<std::thread::JoinHandle<()>>,
+}
+impl Hold {
+    const ON: u8 = 0;
+    /// One look more, and then no longer.
+    const LAST: u8 = 1;
+    const OFF: u8 = 2;
+    /// `look` gives the front back when it was taken. False: the person went elsewhere themselves.
+    fn watch(mut look: impl FnMut(bool) -> bool + Send + 'static) -> Self {
+        use std::sync::atomic::{AtomicU8, Ordering};
+        let state = std::sync::Arc::new(AtomicU8::new(Self::ON));
+        let now = state.clone();
+        let watch = std::thread::spawn(move || {
+            let since = Instant::now();
+            while since.elapsed() < Duration::from_secs(30) {
+                let now = now.load(Ordering::Acquire);
+                if now == Self::OFF || !look(now == Self::LAST) || now == Self::LAST {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(4));
+            }
+        });
+        Self {
+            state,
+            watch: Some(watch),
+        }
+    }
+    /// What was opened is there. The person's window is on top when this returns.
+    pub async fn settle(mut self) {
+        self.state
+            .store(Self::LAST, std::sync::atomic::Ordering::Release);
+        if let Some(watch) = self.watch.take() {
+            let _ = tokio::task::spawn_blocking(move || watch.join()).await;
+        }
+    }
+}
+impl Drop for Hold {
+    fn drop(&mut self) {
+        self.state
+            .store(Self::OFF, std::sync::atomic::Ordering::Release);
+    }
+}
 #[cfg(target_os = "macos")]
 impl Hold {
     pub fn new(wins: &[V], app: &str) -> Option<Self> {
-        use std::sync::atomic::{AtomicBool, Ordering};
         let theirs = wins.iter().find(|w| w["focused"] == true)?;
         let (pid, wid) = (pid_of(theirs), number(string(&theirs["windowId"])));
         let (name, app) = (app.to_owned(), std::ffi::CString::new(app).ok()?);
@@ -159,38 +201,31 @@ impl Hold {
             let theirs = !same && of == pid;
             !theirs && top != 0 && (top > newest || first && called == name)
         };
-        let on = std::sync::Arc::new(AtomicBool::new(true));
-        let still = on.clone();
-        std::thread::spawn(move || {
-            let since = Instant::now();
-            let (mut times, mut looks) = (0, 0u32);
-            while still.load(Ordering::Acquire) && since.elapsed() < Duration::from_secs(30) {
-                // Its window can come up over theirs a moment after the app did, or without it.
-                looks += 1;
-                // The person goes somewhere else themselves, or opens something.
-                if native::went(since) {
-                    return;
-                }
-                let took = !same && native::took_front(&app, pid);
-                if took || looks % 3 == 0 && over() {
-                    if times > 20 || !native::give_front(pid, wid) {
-                        return;
-                    }
-                    if !took {
-                        native::raise(pid, wid);
-                    }
-                    times += 1;
-                }
-                std::thread::sleep(Duration::from_millis(4));
+        let since = Instant::now();
+        let (mut times, mut looks) = (0, 0u32);
+        Some(Self::watch(move |last| {
+            // The person goes somewhere else themselves, or opens something.
+            if native::went(since) {
+                return false;
             }
-        });
-        Some(Self(on))
+            // Its window can come up over theirs a moment after the app did, or without it.
+            looks += 1;
+            let took = !same && native::took_front(&app, pid);
+            if took || (last || looks.is_multiple_of(3)) && over() {
+                if times > 20 || !native::give_front(pid, wid) {
+                    return false;
+                }
+                // Their app alone can be in front with the window still under the other one.
+                native::raise(pid, wid);
+                times += 1;
+            }
+            true
+        }))
     }
 }
 #[cfg(windows)]
 impl Hold {
     pub fn new(wins: &[V], app: &str) -> Option<Self> {
-        use std::sync::atomic::{AtomicBool, Ordering};
         let theirs = wins.iter().find(|w| w["focused"] == true)?;
         let wid = number(string(&theirs["windowId"]));
         if cfg!(test) || wid == 0 || protected(theirs) {
@@ -200,31 +235,22 @@ impl Hold {
         // Another app that shows something just now does it for the person.
         let other = |w: &&V| app.is_empty() || !validation::is_app(w, app);
         let others: HashSet<u32> = wins.iter().filter(other).map(pid_of).collect();
-        let on = std::sync::Arc::new(AtomicBool::new(true));
-        let still = on.clone();
-        std::thread::spawn(move || {
-            let (since, mut times) = (Instant::now(), 0);
-            while still.load(Ordering::Acquire) && since.elapsed() < Duration::from_secs(30) {
-                if crate::windows::goes_elsewhere() {
-                    return;
-                }
-                let (front, pid) = crate::windows::front();
-                if front != wid && pid != 0 && !others.contains(&pid) {
-                    let _own = Own::new();
-                    if times > 20 || !crate::windows::come(wid) {
-                        return;
-                    }
-                    times += 1;
-                }
-                std::thread::sleep(Duration::from_millis(5));
+        let mut times = 0;
+        Some(Self::watch(move |_| {
+            if crate::windows::goes_elsewhere() {
+                return false;
             }
-        });
-        Some(Self(on))
-    }
-}
-impl Drop for Hold {
-    fn drop(&mut self) {
-        self.0.store(false, std::sync::atomic::Ordering::Release);
+            let (front, pid) = crate::windows::front();
+            // A Store app that loses the front while it starts never gets its window.
+            if front != wid && pid != 0 && !others.contains(&pid) && !native::unframed(front) {
+                let _own = Own::new();
+                if times > 20 || !crate::windows::come(wid) {
+                    return false;
+                }
+                times += 1;
+            }
+            true
+        }))
     }
 }
 /// A window that takes keys while the person's stays in front: its app takes itself for the one in

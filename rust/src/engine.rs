@@ -2287,7 +2287,7 @@ impl Engine {
         .await?;
         self.check()?;
         let since = crate::tidy::Since::now();
-        let _hold = theirs
+        let mut hold = theirs
             .then(|| crate::tidy::Hold::new(&all, &target))
             .flatten();
         #[cfg(windows)]
@@ -2375,7 +2375,11 @@ impl Engine {
                     self.lend(&all, &w);
                     self.give_back().await;
                 }
-                return self.page_shown(address, &w, own).await;
+                let shown = self.page_shown(address, &w, own).await;
+                if let Some(hold) = hold.take() {
+                    hold.settle().await;
+                }
+                return shown;
             }
             // Safari opens no second tab for the page that it shows already.
             if !starts
@@ -2656,7 +2660,7 @@ impl Engine {
             let since = crate::tidy::Since::now();
             // Which app shows a file or a page is only known afterwards.
             let of = if path || page { "" } else { name };
-            let _hold = behind
+            let mut hold = behind
                 .then(|| crate::tidy::Hold::new(&before, of))
                 .flatten();
             let app = tokio::task::spawn_blocking(move || {
@@ -2720,6 +2724,9 @@ impl Engine {
                     self.launched(r, &app, &before, &wins, since);
                     if behind && let Some(w) = wins.first() {
                         self.lend(&before, w);
+                    }
+                    if let Some(hold) = hold.take() {
+                        hold.settle().await;
                     }
                     return Ok(json!({"ok":true,"app":app,"windows":wins,"behind":behind,
                         "next":if wins.is_empty() {"Opened, but no window yet: it may be loading or run without one. List windows again before acting."} else {"Use one of these window IDs."}}));
@@ -2811,6 +2818,10 @@ impl Engine {
                     self.launched(r, name, &before, &wins, since);
                     if behind && let Some(w) = wins.first() {
                         self.lend(&theirs, w);
+                    }
+                    #[cfg(target_os = "macos")]
+                    if let Some(hold) = hold.take() {
+                        hold.settle().await;
                     }
                     return Ok(json!({"ok":true,"app":app,"windows":wins,"behind":behind,
                         "next":if wins.is_empty() {"Opened, but no window yet: it may be loading or run without one. List windows again before acting."} else {"Use one of these window IDs."}}));
