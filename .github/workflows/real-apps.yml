@@ -110,9 +110,14 @@ jobs:
       - name: Two computers
         if: always()
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
         run: |
           if (!(Test-Path rust/qa-two.mjs)) { 'Not in this version.'; exit 0 }
           $app = "$env:LOCALAPPDATA\Programs\Zoop"
+          gh release download $env:TAG -R $env:GITHUB_REPOSITORY -p zoop-cli.tgz -D npm
+          if (Test-Path npm/zoop-cli.tgz) { tar -xzf npm/zoop-cli.tgz -C npm; $env:ZOOP_NPM_CLI = (Resolve-Path npm/package/pairkite.cjs).Path }
           node rust/qa-two.mjs "$app\zoop.exe" "$app\cli\zoop.exe" --disposable
       - name: What the screen looks like
         if: always()
@@ -195,8 +200,14 @@ jobs:
         run: node rust/qa-real-apps.mjs /Applications/Zoop.app/Contents/MacOS/zoop-cli --disposable
       - name: Two computers
         if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
         run: |
           [ -f rust/qa-two.mjs ] || { echo 'Not in this version.'; exit 0; }
+          if gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p zoop-cli.tgz -D npm; then
+            tar -xzf npm/zoop-cli.tgz -C npm; export ZOOP_NPM_CLI="$PWD/npm/package/pairkite.cjs"
+          fi
           node rust/qa-two.mjs /Applications/Zoop.app/Contents/MacOS/zoop /Applications/Zoop.app/Contents/MacOS/zoop-cli --disposable
       - name: What the screen looks like
         if: always()
