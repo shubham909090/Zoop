@@ -174,7 +174,8 @@ $b = [System.Windows.Forms.SystemInformation]::VirtualScreen; $i = New-Object Sy
 /** The live window says so as soon as it has a picture. */
 const live = (name) => hand(`All | % { $_.Current.Name } | ? { $_ -eq 'The screen of ${name}, live' } | select -First 1`, { other: true });
 await job('a picture of the screen there, and the next step still works', async () => {
-  const photo = zoop('on', there, 'photo');
+  // The agent of the jobs before keeps its window for 20 seconds, and nobody takes a picture meanwhile.
+  const photo = await until(() => { const p = zoop('on', there, 'photo'); return !/RESOURCE_BUSY/.test(p) && p; }, 40, 'another agent still has a window');
   need(!photo.refused && existsSync(JSON.parse(photo).path), 'no picture');
   // The question that macOS itself asks once a month, for the person at the computer.
   if (!win) await until(() => {
