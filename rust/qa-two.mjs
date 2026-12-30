@@ -208,6 +208,7 @@ await job('its screen is shown live to the user here, without a question', async
   // Here the live window is on the same screen and has the keyboard now.
   zoop('on', there, 'window', 'focus', id);
   await pause(1000);
+  if (win) console.log(`  the keyboard goes to: ${hand(`1..3 | % { $e = $A::FocusedElement; "$($e.Current.ControlType.ProgrammaticName) '$($e.Current.Name)' $($e.Current.ClassName) of $((Get-Process -Id $e.Current.ProcessId).ProcessName)"; Start-Sleep -Milliseconds 500 }`)}`);
   need(!zoop('on', there, 'type', id, ' while it is watched').refused, 'typing is refused while it is shown');
   await pause(1500);
   picture('live-typed');
