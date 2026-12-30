@@ -31,10 +31,10 @@ const zoop = (...args) => run(env, 'zoop', args);
 /** The other way round: the one that lets it, and was allowed nothing itself. */
 const { PAIRKITE_PROFILE: _, ...back } = env;
 const zoopBack = (...args) => run(back, 'zoop (back)', args);
-function run(env, as, args) {
+function run(env, as, args, by = [cli]) {
   const t = Date.now();
   try {
-    const out = execFileSync(cli, args, { env, encoding: 'utf8', timeout: 100_000, stdio: ['ignore', 'pipe', 'pipe'] });
+    const out = execFileSync(by[0], [...by.slice(1), ...args], { env, encoding: 'utf8', timeout: 100_000, stdio: ['ignore', 'pipe', 'pipe'] });
     console.log(`  $ ${as} ${args.join(' ').slice(0, 110)}  [${Date.now() - t} ms]\n    ${out.trim().slice(0, 500).replaceAll('\n', '\n    ')}`);
     return out;
   } catch (e) {
@@ -220,6 +220,17 @@ await job('the tools for other computers want its name', async () => {
   need(/WHICH_COMPUTER/.test(await s.call('remote_windows', {})), 'took one by itself');
   need(/w-\d+/.test(await s.call('remote_windows', { computer: there })), 'no windows by name');
   s.end();
+});
+const fromNpm = process.env.ZOOP_NPM_CLI;
+if (fromNpm) await job('the command line from npm knows the other computer too', async () => {
+  const npm = (...args) => run(env, 'zoop (npm)', args, [process.execPath, fromNpm]);
+  need(JSON.parse(npm('computers')).computers?.some((c) => c.name === there), 'not in the list');
+  need(/w-\d+/.test(npm('on', there, 'windows', '--group')), 'no windows');
+  need(/hello from the other computer/i.test(npm('on', there, 'snapshot', id)), 'does not read there');
+  const no = npm('on', 'Nowhere', 'windows');
+  need(no.refused && /NO_COMPUTER/.test(no), 'a wrong name is no error');
+  const ask = '{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n';
+  need(/"remote_computers"/.test(execFileSync(process.execPath, [fromNpm, 'mcp'], { env, input: ask, encoding: 'utf8', timeout: 30_000 })), 'no tool for the list');
 });
 await job('it is as before after Zoop there was closed and opened: nobody has to allow anything', async () => {
   stopUsual();
