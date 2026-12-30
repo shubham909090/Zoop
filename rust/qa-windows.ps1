@@ -14,7 +14,8 @@ if ((Get-FileHash -LiteralPath $Installer -Algorithm SHA256).Hash -ne $ExpectedS
 $install = Join-Path $env:LOCALAPPDATA "Programs\Zoop"
 $reg = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Zoop"
 $shortcut = Join-Path ([Environment]::GetFolderPath("Programs")) "Zoop.lnk"
-foreach ($item in @($install, $reg, $shortcut)) {
+$usual = Join-Path $env:APPDATA "Zoop Lab"
+foreach ($item in @($install, $reg, $shortcut, $usual)) {
     if (Test-Path -LiteralPath $item) { throw "Existing Lab installation. Use a clean snapshot." }
 }
 $root = New-Item -ItemType Directory -Path (Join-Path $env:TEMP ([guid]::NewGuid().ToString()))
@@ -101,8 +102,10 @@ try {
     }
     if (!$app.CloseMainWindow() -or !$app.WaitForExit(10000)) { throw "Quit failed" }
     if (Test-Path -LiteralPath $endpoint) { throw "Stale endpoint" }
-    # An agent cold start runs hidden with a tray icon; opening Zoop again shows that window.
-    $app = Start-Process -FilePath $exe -ArgumentList "$arg --background" -PassThru
+    # An agent cold start runs hidden with a tray icon; opening Zoop again shows that window. This
+    # is with the usual profile: one with a profile of its own is another Zoop.
+    $endpoint = Join-Path $usual "agent-endpoint.json"
+    $app = Start-Process -FilePath $exe -ArgumentList "--background" -PassThru
     $timer.Restart()
     do {
         if ($timer.Elapsed.TotalSeconds -gt 20 -or $app.HasExited) { throw "No background endpoint" }
@@ -110,7 +113,7 @@ try {
     } until (Test-Path -LiteralPath $endpoint)
     Start-Sleep -Seconds 2
     if ([ZoopWindows]::Shown($app.Id) -ne 0) { throw "Background start showed a window" }
-    $again = Start-Process -FilePath $exe -ArgumentList $arg -PassThru
+    $again = Start-Process -FilePath $exe -PassThru
     if (!$again.WaitForExit(15000)) { throw "Second launch kept running" }
     $timer.Restart()
     do {
@@ -130,6 +133,8 @@ try {
         if ($remove.ExitCode -ne 0) { throw "Uninstall failed" }
     }
     Remove-Item -LiteralPath $root.FullName -Recurse -Force
+    # Made by this test: there was none before it.
+    if (Test-Path -LiteralPath $usual) { Remove-Item -LiteralPath $usual -Recurse -Force -ErrorAction SilentlyContinue }
 }
 foreach ($item in @($install, $reg, $shortcut)) {
     if (Test-Path -LiteralPath $item) { throw "Uninstall left $item" }
