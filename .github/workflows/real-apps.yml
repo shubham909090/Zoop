@@ -104,7 +104,7 @@ jobs:
           ONLY: ${{ inputs.only }}
         run: |
           # This computer now and then opens a window of its own that asks to update WSL.
-          $watch = 'while (1) { Get-Process wsl -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 1 }'
+          $watch = 'while (1) { Get-Process wsl, WindowsTerminal -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq "wsl" -or $_.MainWindowTitle -like "*wsl.exe*" } | Stop-Process -Force; Start-Sleep -Milliseconds 300 }'
           Start-Process pwsh -WindowStyle Hidden -ArgumentList '-NoProfile', '-Command', $watch
           node rust/qa-real-apps.mjs "$env:LOCALAPPDATA\Programs\Zoop\cli\zoop.exe" --disposable
       - name: Two computers
