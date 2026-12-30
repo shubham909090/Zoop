@@ -6788,12 +6788,15 @@ impl Simple {
                 // They went to the end of it, and name the box all the same: it is to be added.
                 let window = json!(c.window);
                 let whole_line = had.trim().contains('\n') && !had.ends_with(['\n', '\r']);
+                let mut own = args.clone();
                 if whole_line && !new_line && !validation::browser(&self.app) {
                     let key = json!({"key":"return","window":window});
                     Box::pin(self.run("press_key", &key)).await?;
+                    // The new line that the text begins with is that one.
+                    let first = text.strip_prefix('\r').unwrap_or(&text);
+                    own["text"] = json!(first.strip_prefix('\n').unwrap_or(&text));
                 }
                 self.cursor = Some(c.window.clone());
-                let mut own = args.clone();
                 for k in CONTROL {
                     own[k] = V::Null;
                 }
@@ -9367,6 +9370,13 @@ mod tests {
         let sent: Vec<V> = log.lock().unwrap().clone();
         assert!(sent.iter().all(|r| r["op"] != "setValue"), "{sent:?}");
         assert!(sent[sent.len() - 2]["key"] == "return" && sent[sent.len() - 1]["text"] == "David");
+        // The new line they put before it is that same one, and no second.
+        s.call("press_key", &json!({"key":end})).await;
+        s.call("type_text", &call("\nEve")).await;
+        s.call("press_key", &json!({"key":end})).await;
+        assert!(!s.call("type_text", &call("\nEve")).await.2);
+        let sent: Vec<V> = log.lock().unwrap().clone();
+        assert!(sent[sent.len() - 2]["key"] == "return" && sent[sent.len() - 1]["text"] == "Eve");
         // What was deleted on purpose is gone, and what the agent wrote itself is its own.
         view.lock().unwrap()[0]["value"] = json!("");
         s.call("read_window", &json!({})).await;

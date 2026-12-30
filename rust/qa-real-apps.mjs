@@ -546,6 +546,7 @@ await job('read a long file to its end, change one line, save it', async () => {
   writeFileSync(file, all.join(nl));
   let r = await call('open_app', { name: file });
   need(!r.failed, 'the file was not opened');
+  const box = r.text.match(/text box "([^"]+)"/)?.[1];
   r = await call('read_window', { find: 'code word' });
   need(/marble/.test(r.text), 'its last line is not shown');
   r = await call('type_text', { control: 'Day: Tuesday', text: 'Day: Friday' });
@@ -554,8 +555,7 @@ await job('read a long file to its end, change one line, save it', async () => {
   const right = all.join('\n').replace('Tuesday', 'Friday');
   need(await until(() => readFileSync(file, 'utf8').replace(/\r\n?/g, '\n').trim() === right), `the file says: ${readFileSync(file, 'utf8').slice(900, 1200)}`);
   // One more line, the way small models do it: they name the box each time.
-  const box = last.match(/text box "([^"]+)"/)?.[1];
-  if (!box) return;
+  need(box, 'its text box has no name');
   const line = { control: box, text: '\nBring a pen' };
   r = await call('type_text', line);
   need(r.failed, 'one line took the place of the whole text');
