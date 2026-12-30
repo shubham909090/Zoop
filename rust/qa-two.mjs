@@ -27,15 +27,19 @@ async function job(name, run) {
 }
 /** The Zoop that uses the other one. */
 const env = { ...process.env, PAIRKITE_PROFILE: mine, ZOOP_AGENT: 'two' };
-function zoop(...args) {
+const zoop = (...args) => run(env, 'zoop', args);
+/** The other way round: the one that lets it, and was allowed nothing itself. */
+const { PAIRKITE_PROFILE: _, ...back } = env;
+const zoopBack = (...args) => run(back, 'zoop (back)', args);
+function run(env, as, args) {
   const t = Date.now();
   try {
     const out = execFileSync(cli, args, { env, encoding: 'utf8', timeout: 100_000, stdio: ['ignore', 'pipe', 'pipe'] });
-    console.log(`  $ zoop ${args.join(' ').slice(0, 110)}  [${Date.now() - t} ms]\n    ${out.trim().slice(0, 500).replaceAll('\n', '\n    ')}`);
+    console.log(`  $ ${as} ${args.join(' ').slice(0, 110)}  [${Date.now() - t} ms]\n    ${out.trim().slice(0, 500).replaceAll('\n', '\n    ')}`);
     return out;
   } catch (e) {
     const out = `${e.stdout ?? ''}${e.stderr ?? ''}` || String(e);
-    console.log(`  $ zoop ${args.join(' ').slice(0, 110)}  [${Date.now() - t} ms, refused]\n    ${out.trim().slice(0, 500)}`);
+    console.log(`  $ ${as} ${args.join(' ').slice(0, 110)}  [${Date.now() - t} ms, refused]\n    ${out.trim().slice(0, 500)}`);
     return Object.assign(new String(out), { refused: true });
   }
 }
@@ -170,6 +174,31 @@ await job(win ? 'a command that was not allowed is refused' : 'a command that wa
   const out = zoop('on', there, 'terminal', 'echo zoop-$((40+2))');
   if (win) need(out.refused && /NOT_ALLOWED/.test(out), 'it was not refused');
   else need(/zoop-42/.test(out), 'no answer');
+});
+await job('the other way round nothing works: no windows, apps, typing, files or commands', async () => {
+  const list = JSON.parse(zoopBack('computers')).computers;
+  need(list.length === 1, 'does not know the first one');
+  const first = list[0].name, secret = join(box, 'secret.txt'), got = join(box, 'got.txt'), left = join(box, 'left.txt');
+  writeFileSync(secret, 'only for this side');
+  writeFileSync(got + '.src', 'from the other side');
+  const tries = [
+    ['windows'], ['snapshot', id], ['launch', editor], ['type', id, 'typed back'], ['tidy'],
+    ['files', 'list', box], ['files', 'fetch', secret, got], ['files', 'send', got + '.src', left],
+    ['terminal', `echo hi > "${left}"`],
+  ];
+  // Its own book says it may do all of this. Only what the other side wrote down counts.
+  const book = join(usual, 'computers.json'), was = readFileSync(book, 'utf8'), lie = JSON.parse(was);
+  lie.computers[0].uses = { see: true, apps: true, files: true, commands: true, ask: false };
+  for (const text of [was, JSON.stringify(lie)]) {
+    writeFileSync(book, text, { mode: 0o600 });
+    for (const what of tries) {
+      const out = zoopBack('on', first, ...what);
+      need(out.refused && /does not let this computer use it.*NOT_ALLOWED/s.test(out), `${what.slice(0, 2).join(' ')} was not refused: ${String(out).slice(0, 200)}`);
+    }
+  }
+  writeFileSync(book, was, { mode: 0o600 });
+  need(!existsSync(got) && !existsSync(left), 'a file was copied or written');
+  need(!/typed back/.test(zoop('on', there, 'snapshot', id)), 'it typed');
 });
 await job('the simple tools work on both computers', async () => {
   const s = session('mcp', 'local');
