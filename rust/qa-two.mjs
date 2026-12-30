@@ -53,16 +53,17 @@ function person(seed) {
   const key = createPrivateKey({ key: Buffer.concat([Buffer.from('302e020100300506032b657004220420', 'hex'), seed]), format: 'der', type: 'pkcs8' });
   return createPublicKey(key).export({ format: 'der', type: 'spki' }).subarray(-32).toString('hex');
 }
-/** Presses a button in the window of Zoop, or reads the code there, like a person does. */
-function hand(script) {
+/** Presses a button in the window of Zoop, or reads the code there, like a person does. An invite is
+ *  handed over in the environment, so that no error message can show it. */
+function hand(script, { other = false, invite = '' } = {}) {
   return execFileSync('powershell', ['-NoProfile', '-Command', `
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 $A = [System.Windows.Automation.AutomationElement]; $T = [System.Windows.Automation.TreeScope]; $C = [System.Windows.Automation.Condition]::TrueCondition
-$ids = Get-CimInstance Win32_Process -Filter "Name='zoop.exe'" | ? { $_.CommandLine -notmatch 'user-data-dir|mcp' } | % ProcessId
+$ids = Get-CimInstance Win32_Process -Filter "Name='zoop.exe'" | ? { ${other ? "$_.CommandLine -match 'user-data-dir'" : "$_.CommandLine -notmatch 'user-data-dir'"} -and $_.CommandLine -notmatch 'mcp' } | % ProcessId
 function All { $A::RootElement.FindAll($T::Children, $C) | ? { $ids -contains $_.Current.ProcessId } | % { $_.FindAll($T::Descendants, $C) } }
 function Press($name) { $b = All | ? { $_.Current.Name -eq $name -and $_.Current.ControlType.ProgrammaticName -eq 'ControlType.Button' } | select -First 1
   if ($b) { $b.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke(); 'pressed' } }
-${script}`], { encoding: 'utf8', timeout: 60_000 }).trim();
+${script}`], { encoding: 'utf8', timeout: 60_000, env: { ...process.env, ZOOP_QA_INVITE: invite } }).trim();
 }
 /** One session of the small-model tools, or of the tools for other computers. */
 function session(...args) {
@@ -201,6 +202,43 @@ await job('unlinked means gone, on both sides', async () => {
   need(/NO_COMPUTER/.test(zoop('on', there, 'windows')), 'still there');
   await until(() => !JSON.parse(readFileSync(join(usual, 'computers.json'), 'utf8')).computers.length, 30, 'the other side still knows this one');
 });
+if (win) {
+  // The other way in: somebody asks for help with an invite. Allowed once means never asked again.
+  const press = (name, other) => hand(`Press '${name}'`, { other }) === 'pressed';
+  let before = '';
+  const join = async () => {
+    await until(() => press('Create an invite'), 40, 'no button Create an invite');
+    const invite = await until(() => press('Copy invite') && hand('Get-Clipboard -Raw').match(/^WH2-\S+$/)?.[0].replace(before || ' ', ''), 60, 'no invite');
+    before = invite;
+    await until(() => hand(`$f = All | ? { $_.Current.Name -eq 'Code or invite from the other computer' -and $_.Current.ControlType.ProgrammaticName -eq 'ControlType.Edit' } | select -First 1
+if ($f) { $f.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($env:ZOOP_QA_INVITE); 'typed' }`, { other: true, invite }) === 'typed', 40, 'no field for the invite');
+    await until(() => press('Join', true), 20, 'cannot join');
+  };
+  const seen = (name) => hand(`if (All | ? { $_.Current.Name -eq '${name}' }) { 'yes' }`) === 'yes';
+  const end = async () => {
+    need(press('End session'), 'cannot end it');
+    for (const other of [false, true]) await until(() => press('Done', other), 30, 'the end is not shown');
+  };
+  await job('help with an invite: one Allow, and it is remembered', async () => {
+    execFileSync('powershell', ['-NoProfile', '-Command', `Get-CimInstance Win32_Process -Filter "Name='zoop.exe'" | ? { $_.CommandLine -match 'user-data-dir' } | % { Stop-Process -Id $_.ProcessId -Force }`]);
+    await pause(1500);
+    start(`--user-data-dir=${mine}`);
+    start();
+    await pause(4000);
+    await join();
+    await until(() => press('Allow'), 90, 'no Allow on the screen');
+    await until(() => seen('End session'), 60, 'not connected');
+    await end();
+    const v = await until(() => { const v = JSON.parse(zoop('computers')); return v.computers?.length === 1 && v; }, 30, 'not remembered');
+    there = v.computers[0].name;
+    await until(() => !zoop('on', there, 'windows').refused, 60, 'cannot use it without an invite');
+  });
+  await job('the second time nobody is asked', async () => {
+    await join();
+    await until(() => { need(!seen('Allow'), 'it asked again'); return seen('End session'); }, 90, 'not connected');
+    await end();
+  });
+}
 const bad = results.filter(Boolean).length;
 console.log(`\n=== ${process.platform}: ${results.length - bad} of ${results.length} ok`);
 process.exit(bad ? 1 : 0);
