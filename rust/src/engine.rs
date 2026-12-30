@@ -2275,12 +2275,19 @@ impl Engine {
         // One without a window has to start first. Otherwise a page with the same title as the one
         // before changes nothing here.
         let starts = pids.is_empty();
+        let named =
+            !within.is_empty() || !starts || cfg!(target_os = "macos") && !target.is_empty();
         // On a slow computer that is a matter of many seconds, the first time of the day.
         let wait = if starts { 25_000 } else { 2500 };
         let mut first = None;
         while started.elapsed() < Duration::from_millis(wait) {
             tokio::time::sleep(Duration::from_millis(if own { 60 } else { 150 })).await;
             wins = browsers().await?;
+            // What comes up in another browser that was open already is not from this step.
+            if named {
+                let there = |w: &V| before.iter().any(|b| b["pid"] == w["pid"]);
+                wins.retain(|w| !there(w) || crate::validation::is_app(w, &target));
+            }
             for w in &wins {
                 let pid = w["pid"].as_u64().and_then(|p| u32::try_from(p).ok());
                 if let Some(pid) = pid
@@ -3905,6 +3912,8 @@ impl Engine {
                     Box::pin(self.to_front(&home, &selector, &id, &owner, &wins)).await?;
                 }
                 Box::pin(self.borrow(&[], &id)).await?;
+                // The cursor still has to go behind all that is in the box.
+                let mut to_end = false;
                 // Text can be written into a box without the cursor going there. A key or more
                 // text for that box needs the cursor in it, and nowhere else will do.
                 if !into.is_empty() {
@@ -3935,11 +3944,7 @@ impl Engine {
                         bail!("The cursor did not go to that text box. No key sent.");
                     }
                     if r["end"] == true {
-                        ensure!(
-                            tokio::task::spawn_blocking(system::cursor_to_end).await?,
-                            "{}",
-                            crate::validation::NO_END
-                        );
+                        to_end = !tokio::task::spawn_blocking(system::cursor_to_end).await?;
                     }
                 }
                 let pid = u32::try_from(owner.0)?;
@@ -4078,6 +4083,31 @@ impl Engine {
                 if let Some(t) = text {
                     self.check()?;
                     w.refs.clear();
+                    // The editor of a page only knows the key for it.
+                    for wait in [0, 300, 700] {
+                        if !to_end || cfg!(test) {
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(wait)).await;
+                        self.check()?;
+                        let end = ["ctrl+end", "cmd+down"][usize::from(cfg!(target_os = "macos"))];
+                        let sent = tokio::task::spawn_blocking(move || {
+                            let _own = crate::tidy::Own::new();
+                            system::real_key(pid, proven, end)
+                        });
+                        to_end = match sent.await? {
+                            Some(sent) => !sent,
+                            None => {
+                                let press = ["press", end, &selector];
+                                Box::pin(self.desktop(&home, &press, "")).await.is_err()
+                            }
+                        };
+                        tokio::time::sleep(Duration::from_millis(150)).await;
+                    }
+                    ensure!(
+                        !to_end || cfg!(test),
+                        "The cursor did not go to the end of that text box. Nothing typed."
+                    );
                     let (t, total) = (t.to_owned(), t.chars().count());
                     let rx = self.cancel.subscribe();
                     let go = move || system::safe() && !*rx.borrow();

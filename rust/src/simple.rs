@@ -5809,9 +5809,13 @@ impl Simple {
         let titles: HashMap<String, V> = wins.iter().map(title).collect();
         let press = json!({"op":"press","windowId":folder,"key":key});
         // Finder can miss a key right after it went to a folder. A document opens only once.
+        // A page has a title of its own, which does not tell whether it opened.
         #[cfg(target_os = "macos")]
         let mut more = match self.picked.as_slice() {
-            [one] => {
+            [one]
+                if !file.to_lowercase().ends_with("html")
+                    && !file.to_lowercase().ends_with("htm") =>
+            {
                 let mut more = press.clone();
                 more["picked"] = json!(one);
                 Some(more)
@@ -7163,38 +7167,45 @@ impl Simple {
             true => new.to_owned(),
             false => format!("\n{new}"),
         };
-        let mut press = match text.contains('\n') {
-            true => json!({"op":"press","windowId":window,"block":text,"as":"lines"}),
-            false => json!({"op":"press","windowId":window,"text":text}),
-        };
-        let mut there = press.clone();
-        (there["into"], there["end"]) = (json!(at), json!(true));
-        match self.act(&c, there).await {
-            // The editor of a page only knows the key for it.
-            Err(e) if e.to_string().contains(validation::NO_END) => {
-                let end = if MAC { "cmd+down" } else { "ctrl+end" };
-                let end = json!({"op":"press","windowId":window,"key":end,"into":at});
-                self.act(&c, end).await?;
-                self.engine(press.take()).await?;
+        let press = match text.contains('\n') {
+            true => {
+                json!({"op":"press","windowId":window,"block":text,"as":"lines","into":at,"end":true})
             }
-            done => drop(done?),
-        }
+            false => json!({"op":"press","windowId":window,"text":text,"into":at,"end":true}),
+        };
+        self.act(&c, press).await?;
         self.boxed = None;
         self.on(&window);
         self.cursor = Some(window.clone());
         let place = self.place_of(&c);
-        let shown = self.after("Added it at the end.", 400).await?;
-        let now = self.same_box(&place);
-        let now = now.map(|c| c.inner.as_ref().unwrap_or(&c.reference));
-        let now = now.and_then(|at| self.texts.iter().find(|(r, _)| r == at));
-        if now.is_some_and(|(_, all)| astray(all, new)) {
-            let undo = if MAC { "cmd+z" } else { "ctrl+z" };
-            return Ok(shown.replacen(
-                "Added it at the end.",
-                &format!("It was typed, but not at the end of the text. If it is in a wrong place, take it back with press_key {undo}, and look at the text again."),
-                1,
-            ));
+        let mut shown = self.after("Added it at the end.", 400).await?;
+        let text = |s: &Self| {
+            let c = s.same_box(&place)?;
+            let at = c.inner.as_ref().unwrap_or(&c.reference);
+            let all = s.texts.iter().find(|(r, _)| r == at);
+            all.map(|(_, all)| all.clone())
+        };
+        let same = |s: &Self| {
+            let now = text(s).filter(|_| !had.trim().is_empty());
+            now.is_some_and(|now| now.trim_end() == had.trim_end())
+        };
+        // A busy app shows it a moment later.
+        for _ in 0..3 {
+            if !same(self) {
+                break;
+            }
+            shown = self.after("Added it at the end.", 500).await?;
         }
+        ensure!(
+            !same(self),
+            "It was typed, but the text in that box is still the same. Maybe it takes no more, or shows it later. Read the window again before you type it once more."
+        );
+        // What comes after this must not save it.
+        ensure!(
+            !text(self).is_some_and(|all| astray(&all, new)),
+            "It was typed, but not at the end of the text. Look at the text: if it is in a wrong place, take it back with press_key {}.",
+            if MAC { "cmd+z" } else { "ctrl+z" }
+        );
         Ok(shown)
     }
     /// The text box with these words, and how they are written there.
@@ -8145,6 +8156,18 @@ mod tests {
                     op => {
                         if op == "press" && r["key"] == "escape" {
                             view.lock().unwrap().retain(|c| c["role"] != "menuitem");
+                        }
+                        // Words for the end get there, unless this box takes them another way.
+                        if r["end"] == true {
+                            let mut all = view.lock().unwrap();
+                            let c = all.iter_mut().find(|c| c["ref"] == r["into"]).unwrap();
+                            let new = string(&r["block"]).to_owned() + string(&r["text"]);
+                            let had = string(&c["value"]).to_owned();
+                            c["value"] = match string(&c["takes"]) {
+                                "nothing" => json!(had),
+                                "in front" => json!(new + &had),
+                                _ => json!(had + &new),
+                            };
                         }
                         log.lock().unwrap().push(r);
                         json!({"ok":true})
@@ -10174,13 +10197,32 @@ mod tests {
         // In one go, and only with the cursor behind all of the text.
         assert_eq!((press.len(), &press[0]["into"]), (1, &json!("@a:1")));
         assert_eq!(press[0]["end"], true);
-        assert!(astray("Bus: 5Plan\nRoom", "Bus: 5") && !astray("Plan\nBus: 5\n", "Bus: 5"));
         assert_eq!(
             (&press[0]["block"], &press[0]["as"]),
             (&json!("\nBus: 5"), &json!("lines"))
         );
         assert_eq!(like(plan, "Room: 7"), "Room: 4");
         assert_eq!(like("a\nb", "zz"), "a");
+    }
+    #[tokio::test(start_paused = true)]
+    async fn words_that_did_not_get_to_the_end_stop_what_comes_after() {
+        for (takes, said) in [
+            ("nothing", "still the same"),
+            ("in front", "not at the end"),
+        ] {
+            let (mut s, _, _, log) = scene(json!([
+                {"role":"textarea","name":"text","ref":"@a:1","value":"Plan\nRoom: 4","takes":takes,"states":["focused"]}]));
+            s.call("read_window", &json!({"window":"w-1"})).await;
+            let sent = std::time::Instant::now();
+            let ask = json!({"new":"Bus: 5"});
+            let (text, _, failed) = s.call_sent(sent, "change_text", &ask).await;
+            assert!(failed && text.contains(said), "{text}");
+            let save = json!({"key":if MAC { "cmd+s" } else { "ctrl+s" }});
+            assert!(s.call_sent(sent, "press_key", &save).await.2);
+            let sent = log.lock().unwrap();
+            let press: Vec<_> = sent.iter().filter(|r| r["op"] == "press").collect();
+            assert!(press.len() == 1 && press[0]["end"] == true, "{press:?}");
+        }
     }
     #[tokio::test(start_paused = true)]
     async fn steps_that_go_in_a_circle_are_told() {

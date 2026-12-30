@@ -100,6 +100,9 @@ const pages = {
 <canvas id=c width=420 height=150 onclick="did(event.offsetY<75?'drawing start':'drawing stop')"></canvas>
 <div contenteditable=true role=textbox aria-label=Message style="border:1px solid;min-height:40px" onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();did('sent '+this.innerText.trim().split(/\\n+/).join(' / '))}"></div>
 <script>const k=c.getContext('2d');k.font='28px sans-serif';k.fillText('Start game',20,45);k.fillText('Leave table',20,120)</script>`,
+  '/boxes': `<title>Boxes</title><h1>Boxes</h1><div id=e contenteditable role=textbox aria-multiline=true aria-label="Report" style="border:1px solid;height:120px;overflow:auto">${Array.from({ length: 12 }, (_, i) => `<p>Row ${i}</p>`).join('')}</div>
+    <label>Area<br><textarea id=t rows=4>One\nTwo</textarea></label> <label>City <input id=c value=Nash></label> <label>Plate <input id=f value=ABCD maxlength=4></label>
+    <button onclick="did('boxes '+[e.innerText.trim().split(/\\n+/).slice(-2).join(' / '),t.value.replace(/\\n/g,' / '),c.value,f.value].join(' ; '))">Send</button>`,
   '/letter': `<title>Letter</title><h1>Letter</h1><p><label>Notes<br><textarea rows=5 cols=50>Ring twice.\nLeave it at the back door.\nCall before Monday.</textarea></label>
 <div contenteditable role=textbox aria-multiline=true aria-label=Letter style="border:1px solid;padding:8px"><p>Dear Ben,</p><p>see you on <b>Monday</b> at noon.</p><p>Ana</p></div><button onclick="did('letter '+[...document.querySelectorAll('[contenteditable] p')].map(x=>x.textContent.replace(/\\s/g,' ')).join(' / ')+' | '+document.querySelector('textarea').value.split('\\n').join(' / '))">Send</button>`,
   // Its message comes when the next step is on its way.
@@ -287,6 +290,20 @@ await job('change a few words of a letter on a page', async () => {
   await call('click', { control: 'Send' });
   need(await has('letter '), 'the letter was not sent');
   const sent = done.findLast((d) => d.startsWith('letter ')), right = 'letter Dear Bella, / see you on Monday at ten. / Ana | Ring once. / Leave it at the back door. / Call on Friday.';
+  need(sent === right, `it says: ${sent}`);
+});
+
+await job('words for the end of a text on a page', async () => {
+  await call('open_website', { url: `${site}/boxes` });
+  for (const [control, more] of [['Report', 'Last row'], ['Area', 'Three'], ['City', 'ville']]) {
+    const r = await call('change_text', { control, new: more });
+    need(!r.failed, `nothing was added to ${control}`);
+  }
+  // This one takes no more, and it is told.
+  need((await call('change_text', { control: 'Plate', new: 'E' })).failed, 'a full box was taken for changed');
+  await call('click', { control: 'Send' });
+  need(await has('boxes '), 'the boxes were not sent');
+  const sent = done.findLast((d) => d.startsWith('boxes ')), right = 'boxes Row 11 / Last row ; One / Two / Three ; Nashville ; ABCD';
   need(sent === right, `it says: ${sent}`);
 });
 

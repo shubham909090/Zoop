@@ -424,7 +424,10 @@ impl Simple {
             if done {
                 return Ok(());
             }
+            // The person can have gone to another folder in this window meanwhile.
+            let here = || split(path).is_some_and(|(dir, _)| self.arrived(dir, ""));
             if start.elapsed() > Duration::from_millis(2500)
+                && here()
                 && let Some(key) = key.take()
                 && self.missed().await?
             {
