@@ -3,7 +3,7 @@ import { usage } from '../standalone/usage';
 import { homedir } from 'node:os';
 import { existsSync, lstatSync, statSync } from 'node:fs';
 import { dirname, join, isAbsolute } from 'node:path';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { readEndpoint, callAgentIpc, IpcUnavailableError } from '../main/agentIpc';
 import { legacyProfileDir } from '../main/profile';
 import { installSkill } from './skill';
@@ -106,6 +106,7 @@ export async function run(...args: string[]) {
     return (await peer()).standaloneRun('peer',args.slice(3),args[1]);
   }
   if (args[0] === 'peer' || args[0] === 'here') return (await peer()).standaloneRun(args[0], args.slice(1));
+  if (args[0] === 'on' || args[0] === 'computers') return linked(args);
   const req = parseCliArgs(args);
   if (req.kind === 'guide') return req.more ? guideMore() : guideMarkdown();
   const data = await call(req);
@@ -125,20 +126,32 @@ export async function run(...args: string[]) {
 }
 /** The console client inside the installed app: 8 MB of memory and no Node. */
 const native = () => app && (win ? join(dirname(app), 'cli', 'zoop.exe') : join(app, 'Contents', 'MacOS', 'zoop-cli'));
+/** Is there an app whose own client is at least 0.`since`? */
+function ready(since: number) {
+  try {
+    const [major, minor] = execFileSync(native()!, ['--version'], { encoding: 'utf8', timeout: 5000 }).trim().split('.').map(Number);
+    return major > 0 || minor >= since;
+  } catch { return false; }
+}
+/** What this client does without the app, or about it. Everything else is the app's, and its own
+ *  client knows all of it: the same call goes there, so that the two can never know different things. */
+const OWN = ['space', 'vm', 'join', 'watch', 'here', 'peer', 'archive', 'skill', 'doctor', 'open', 'help', '--help', '-h', '--version'];
+export const forTheApp = (command?: string) => !!command && !OWN.includes(command);
+async function passOn(args: string[]): Promise<void> {
+  const child = spawn(native()!, args, { stdio: 'inherit' });
+  for (const signal of ['SIGINT', 'SIGTERM'] as const) process.on(signal, () => child.kill(signal));
+  process.exitCode = await new Promise<number>((done, fail) => child.once('error', fail).once('exit', (code) => done(code ?? 1)));
+}
+/** Linked computers are only known to the app's own client. */
+function linked(args: string[]): unknown {
+  if (!ready(9)) throw Error(`Linked computers need Zoop 0.9 or later on this computer. ${app ? 'Update it' : 'Install it'}: ${download}`);
+  const { stdout } = spawnSync(native()!, ['--json', ...args], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  const said = JSON.parse(stdout);
+  if (said?.ok === false) throw Error(JSON.stringify(said));
+  return said;
+}
 /** `mcp local` lives in the app's own client. Without an app that has it, one tool says what to install. */
-async function mcpLocal(args: string[]): Promise<void> {
-  const ready = () => {
-    try {
-      const [major, minor] = execFileSync(native()!, ['--version'], { encoding: 'utf8', timeout: 5000 }).trim().split('.').map(Number);
-      return major > 0 || minor >= 8;
-    } catch { return false; }
-  };
-  if (ready()) {
-    const child = spawn(native()!, ['mcp', ...args], { stdio: 'inherit' });
-    for (const signal of ['SIGINT', 'SIGTERM'] as const) process.on(signal, () => child.kill(signal));
-    process.exitCode = await new Promise<number>((done, fail) => child.once('error', fail).once('exit', (code) => done(code ?? 0)));
-    return;
-  }
+async function mcpLocal(): Promise<void> {
   const text = app
     ? `The Zoop app on this computer is too old. Ask the user to install the newest one from ${download}, then restart this connection.`
     : `The Zoop app is not installed on this computer yet. Ask the user to install it from ${download} (Mac or Windows, free), open it once, then restart this connection.`;
@@ -147,13 +160,14 @@ async function mcpLocal(args: string[]): Promise<void> {
     switch (m.method) {
       case 'initialize': return { protocolVersion: m.params?.protocolVersion ?? '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'zoop-local', version }, instructions: text };
       case 'tools/list': return { tools: [tool] };
-      case 'tools/call': return { content: [{ type: 'text', text: ready() ? 'Zoop is installed now. Ask the user to restart this connection.' : text }], isError: false };
+      case 'tools/call': return { content: [{ type: 'text', text: ready(8) ? 'Zoop is installed now. Ask the user to restart this connection.' : text }], isError: false };
       default: return {};
     }
   };
   await pump(async (m) => (m.id === undefined || m.id === null ? undefined : { jsonrpc: '2.0', id: m.id, result: result(m) }), process.stdin, process.stdout);
 }
 async function main(args: string[]) {
+  const all = args;
   // A leading --json keeps snapshot controls as raw objects (for scripts).
   if (args[0] === '--json') {
     process.env.ZOOP_JSON = '1';
@@ -161,6 +175,7 @@ async function main(args: string[]) {
   }
   const command = args[0];
   if (['space','vm','join', 'watch', 'here', 'peer', 'archive'].includes(command)) return (await peer()).standalone(args, version);
+  if (forTheApp(command) && ready(['on', 'computers'].includes(command) ? 9 : 8)) return passOn(all);
   if (asksForHelp(args)) return console.log(LOCAL_HELP);
   if (command === 'skill') {
     if (args[1] !== 'install' || args.length > 3) throw Error('Use zoop skill install [codex|claude|agents]');
@@ -178,7 +193,7 @@ async function main(args: string[]) {
     return;
   }
   if (command === '--version') return console.log(version);
-  if ((command === 'mcp' || command === '--mcp') && args[1] === 'local') return mcpLocal(args.slice(1));
+  if ((command === 'mcp' || command === '--mcp') && args[1] === 'local') return mcpLocal();
   if (command === 'mcp' || command === '--mcp') return serveStdio(call, version, process.stdin, process.stdout);
   if (command === 'doctor') {
     try {
