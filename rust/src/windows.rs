@@ -820,6 +820,37 @@ pub fn real_key(front: usize, combo: &str) -> Option<bool> {
     }
     Some(false)
 }
+/// In front as with alt+tab: the cursor is where it was in that window. The engine makes sure of the
+/// front after this, but alone it puts the cursor on the first thing there, a menu in some apps.
+pub fn come(wid: usize) {
+    use ::windows::Win32::{
+        Foundation::HWND,
+        UI::{
+            Input::KeyboardAndMouse::{INPUT, INPUT_MOUSE, SendInput},
+            WindowsAndMessaging::{GetForegroundWindow, IsIconic, SetForegroundWindow},
+        },
+    };
+    let w = HWND(wid as *mut _);
+    let there = || unsafe { GetForegroundWindow() } == w;
+    if there() || unsafe { IsIconic(w) }.as_bool() {
+        return;
+    }
+    // Windows lets the one that gave the last input choose the front. This input does nothing.
+    let nothing = INPUT {
+        r#type: INPUT_MOUSE,
+        ..Default::default()
+    };
+    unsafe {
+        SendInput(&[nothing], std::mem::size_of::<INPUT>() as i32);
+        let _ = SetForegroundWindow(w);
+    }
+    for _ in 0..15 {
+        if there() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
 /// A window of the Explorer that comes from behind another one can have the keyboard on its frame.
 /// No key does anything there. A person would click between the files first.
 fn into_the_files(front: usize) {

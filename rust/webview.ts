@@ -50,6 +50,9 @@ function ask(question: string, detail: string, choices: string[], code = false) 
     dialog.showModal();
   });
 }
+// Each window hears only what is for it. By default it hears all: the bar would ask what the main
+// window asks, and an answer given there does not count.
+const { label } = tauri.webviewWindow.getCurrentWebviewWindow();
 const ready = tauri.event.listen('zoop', async ({ payload: { channel, data } }: any) => {
   if(channel==='visual:pulse'){window.dispatchEvent(new Event('zoop-frame'));return;}
   if (channel === 'locked') {
@@ -121,7 +124,7 @@ const ready = tauri.event.listen('zoop', async ({ payload: { channel, data } }: 
       await call('answer', data.id, null, e instanceof Error ? e.message : String(e));
     }
   } else for (const fn of listeners.get(channel) ?? []) fn(null, data);
-});
+}, { target: { kind: 'WebviewWindow', label } });
 if (document.querySelector('.bar')) {
   document.addEventListener('mousedown', (e) => {
     if (e.button === 0 && !(e.target as Element).closest('button')) void call('banner:drag');

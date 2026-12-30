@@ -1444,6 +1444,13 @@ impl Engine {
         // It can click or press keys for any of them, also where nothing was said of that.
         let reads = matches!(args[0], "snapshot" | "get" | "find") || args[0].starts_with("list-");
         let own = (!reads).then(crate::tidy::Own::new);
+        #[cfg(windows)]
+        if args[0] == "focus-window"
+            && let Some(wid) = args.iter().find_map(|a| a.strip_prefix("--window-id=w-"))
+            && let Ok(wid) = wid.parse()
+        {
+            tokio::task::spawn_blocking(move || windows::come(wid)).await?;
+        }
         let mut done = match ask().await {
             Err(e) if args[0] == "click" => chosen_unseen(e),
             done => done,

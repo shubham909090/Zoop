@@ -1040,16 +1040,17 @@ fn sign(app: &App) {
     let Some(b) = app.get_webview_window("banner") else {
         return;
     };
+    // A help session has a bar of its own, in the same place.
+    let helped = || app.state::<State>().lock().unwrap().s.role == Role::Host;
     let links = links(app);
     let mut shown = links.sign.lock().unwrap();
     let Some((id, doing)) = now else {
-        if shown.take().is_some() {
+        if shown.take().is_some() && !helped() {
             let _ = b.hide();
         }
         return;
     };
-    // A help session has a bar of its own.
-    if app.state::<State>().lock().unwrap().s.role == Role::Host {
+    if helped() {
         return;
     }
     let name = book()
@@ -1304,6 +1305,8 @@ async fn copy(app: &App, id: &str, name: &str, agent: &V, r: &V) -> Result<V> {
                 let text = e.to_string();
                 let gone = ["(CONNECTION_LOST)", "(COMPUTER_OFFLINE)"];
                 let lost = *lost.get_or_insert_with(Instant::now);
+                // It was there. This piece can be all there is, and may be saved already.
+                begun.fetch_or(text.ends_with(gone[0]), Ordering::Relaxed);
                 if !begun.load(Ordering::Relaxed)
                     || !gone.iter().any(|code| text.ends_with(code))
                     || lost.elapsed() > SECOND * 75

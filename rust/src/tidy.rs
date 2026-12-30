@@ -162,9 +162,13 @@ impl Hold {
             while still.load(Ordering::Acquire) && since.elapsed() < Duration::from_secs(30) {
                 // Its window can come up over theirs a moment after the app did, or without it.
                 looks += 1;
+                // The person goes somewhere else themselves, or opens something.
+                if native::went(since) {
+                    return;
+                }
                 let took = !same && native::took_front(&app, pid);
                 if took || looks % 3 == 0 && native::new_on_top(newest, other) {
-                    if native::went(since) || times > 20 || !native::give_front(pid, wid) {
+                    if times > 20 || !native::give_front(pid, wid) {
                         return;
                     }
                     if !took {

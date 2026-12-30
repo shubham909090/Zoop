@@ -846,11 +846,11 @@ async fn agent_for(app: App, raw: V, guest: Option<links::Guest>) -> Result<V> {
     }
     if local && raw["action"] == "stop" {
         let mut c = state.lock().unwrap();
+        // Also what a help session that is over left to be finished.
+        c.close_side();
         if matches!(c.s.role, Role::Local | Role::Asking) {
             c.end(&app);
             emit(&app, "host:forceEnd", V::Null)
-        } else if c.side.is_some() {
-            c.close_side();
         } else if c.s.role == Role::Idle {
             // Cancels a start that is still waiting for the window to load.
             c.epoch += 1;
@@ -1861,7 +1861,9 @@ async fn dispatch(window: tauri::WebviewWindow, ch: &str, a: &V) -> Result<V> {
             }
         }
         "helper:end" if matches!(role, Role::Joining | Role::Helper) => c.end(app),
-        "host:end" | "host:cancel" | "helper:end" | "banner:end" => {}
+        // Stop on the sign of a linked computer that works here while the person helps somebody.
+        "banner:end" => c.close_side(),
+        "host:end" | "host:cancel" | "helper:end" => {}
         "host:invite" => {
             ensure!(role == Role::Idle, "Cannot invite during another session");
             let (key, code) = if a[0].is_null() {
