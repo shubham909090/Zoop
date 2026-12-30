@@ -6,6 +6,10 @@
 
 It works with Claude Code, Codex, Cursor, LM Studio and other MCP apps. Free and open source, for Mac and Windows.
 
+https://github.com/user-attachments/assets/6ffdc29d-47c8-4ac6-8077-c8fe1c827570
+
+*A real recording of Claude Code with Zoop on three test computers, shortened and sped up.*
+
 ## Ask once, on any computer
 
 - *"Switch all my computers to dark mode."*
