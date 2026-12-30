@@ -176,6 +176,14 @@ fn meant<'a>(rows: &'a [V], name: &str) -> Result<&'a V> {
     if let Some(row) = rows.iter().find(named) {
         return Ok(row);
     }
+    // A Mac calls itself "Ann’s MacBook", and nobody types that mark.
+    let plain = |s: &str| s.to_lowercase().replace(['’', '‘', '`'], "'");
+    let mut alike = rows
+        .iter()
+        .filter(|r| plain(string(&r["name"])) == plain(&want));
+    if let (Some(row), None) = (alike.next(), alike.next()) {
+        return Ok(row);
+    }
     // A part of a name may fit another computer after the next change, so it is not enough.
     let all: Vec<_> = rows.iter().map(|r| string(&r["name"])).collect();
     if all.is_empty() {
@@ -1721,6 +1729,14 @@ mod tests {
         let no = meant(&rows, "office").unwrap_err().to_string();
         assert!(no.contains("Office PC 2"));
         assert!(meant(&rows, "").is_err() && meant(&[], "x").is_err());
+
+        let macs = [
+            json!({"id":"a","name":"Ann’s MacBook"}),
+            json!({"id":"b","name":"Ann‘s MacBook"}),
+        ];
+        assert_eq!(meant(&macs[..1], "ann's macbook")?["id"], "a");
+        assert_eq!(meant(&macs, "Ann‘s MacBook")?["id"], "b");
+        assert!(meant(&macs, "Ann's MacBook").is_err());
         Ok(())
     }
     #[test]
