@@ -2875,7 +2875,7 @@ pub mod native {
         fn zoop_window_there(wid: u32) -> i32;
         fn zoop_newest_window() -> u32;
         fn zoop_window_unseen(wid: u32) -> i32;
-        fn zoop_window_over(pid: u32, wid: u32) -> u32;
+        fn zoop_window_over(pid: u32, wid: u32, advice: *mut i32) -> u32;
         fn zoop_full_screen() -> i32;
         fn zoop_passing(pid: u32) -> i32;
         fn zoop_event_end(pid: u32);
@@ -2978,10 +2978,11 @@ pub mod native {
     pub fn plays(pid: u32) -> bool {
         unsafe { zoop_plays(pid) == 1 }
     }
-    /// The window that this one hangs on.
-    pub fn window_over(pid: u32, wid: usize) -> Option<usize> {
-        let page = unsafe { zoop_window_over(pid, wid as u32) } as usize;
-        (page > 0 && page != wid).then_some(page)
+    /// The window that this one hangs on, and whether it is only advice of the browser.
+    pub fn window_over(pid: u32, wid: usize) -> Option<(usize, bool)> {
+        let mut advice = 0;
+        let page = unsafe { zoop_window_over(pid, wid as u32, &raw mut advice) } as usize;
+        (page > 0 && page != wid).then_some((page, advice == 1))
     }
     /// Also when it is hidden, or cannot be read for a moment.
     pub fn window_there(wid: usize) -> bool {

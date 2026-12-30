@@ -1701,9 +1701,9 @@ pub mod beside {
         class_of(wid) == "Windows.UI.Core.CoreWindow"
     }
     /// The window that this one hangs on.
-    pub fn window_over(_: u32, wid: usize) -> Option<usize> {
+    pub fn window_over(_: u32, wid: usize) -> Option<(usize, bool)> {
         let page = unsafe { GetWindow(hwnd(wid), GW_OWNER) }.ok()?.0 as usize;
-        (page > 0).then_some(page)
+        (page > 0).then_some((page, false))
     }
     /// The message or question of a page that is in front in this window of a browser: who asks,
     /// and what.

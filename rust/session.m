@@ -832,17 +832,29 @@ int zoop_window_close(unsigned int pid, unsigned int wid) {
         return cancel.count == 1 && AXUIElementPerformAction((__bridge AXUIElementRef)cancel[0],kAXPressAction)==kAXErrorSuccess;
     }
 }
-static BOOL zoop_has_dialog(AXUIElementRef e, NSString *title, int depth, int *left) {
-    if (depth > 8 || --*left < 0) return NO;
-    NSString *role = zoop_words(e,kAXRoleAttribute);
-    if ([role isEqual:@"AXWebArea"]) return NO;
-    if ([zoop_words(e,kAXSubroleAttribute) hasSuffix:@"Dialog"] && [title isEqual:zoop_words(e,kAXTitleAttribute)]) return YES;
-    for (id kid in zoop_children(e)) if (zoop_has_dialog((__bridge AXUIElementRef)kid,title,depth+1,left)) return YES;
-    return NO;
+// Has this window a part with that title? 1 a dialog, 2 only advice of the browser itself, 0 none.
+// Level by level: they hang close to the window, and its tabs can be many.
+static int zoop_has_dialog(AXUIElementRef window, NSString *title) {
+    NSArray *level = @[(__bridge id)window];
+    for (int depth = 0, left = 400; depth <= 8 && level.count; depth++) {
+        NSMutableArray *next = [NSMutableArray new];
+        for (id it in level) {
+            AXUIElementRef e = (__bridge AXUIElementRef)it;
+            if (--left < 0) return 0;
+            if ([zoop_words(e,kAXRoleAttribute) isEqual:@"AXWebArea"]) continue;
+            NSString *kind = zoop_words(e,kAXSubroleAttribute);
+            BOOL advice = [kind hasSuffix:@"Alert"];
+            if ((advice || [kind hasSuffix:@"Dialog"]) && ([title isEqual:zoop_words(e,kAXTitleAttribute)] ||
+                (advice && [title isEqual:zoop_words(e,kAXDescriptionAttribute)]))) return advice ? 2 : 1;
+            [next addObjectsFromArray:zoop_children(e)];
+        }
+        level = next;
+    }
+    return 0;
 }
 // The window that this one hangs on: the page of a message, in a browser. The message does not say
 // so itself, but the page has it among its parts.
-unsigned int zoop_window_over(unsigned int pid, unsigned int wid) {
+unsigned int zoop_window_over(unsigned int pid, unsigned int wid, int *advice) {
     @autoreleasepool {
         if (!AXIsProcessTrusted()) return 0;
         AXUIElementRef app = AXUIElementCreateApplication((pid_t)pid);
@@ -852,9 +864,11 @@ unsigned int zoop_window_over(unsigned int pid, unsigned int wid) {
         NSString *title = it ? zoop_words((__bridge AXUIElementRef)it,kAXTitleAttribute) : @"";
         if (!title.length || ![all isKindOfClass:NSArray.class]) return 0;
         for (id w in all) {
-            CGWindowID page = 0; int left = 400;
+            CGWindowID page = 0;
             if ([w isEqual:it] || _AXUIElementGetWindow((__bridge AXUIElementRef)w,&page)!=kAXErrorSuccess) continue;
-            if (zoop_has_dialog((__bridge AXUIElementRef)w,title,0,&left)) return page;
+            int found = zoop_has_dialog((__bridge AXUIElementRef)w,title);
+            *advice = found == 2;
+            if (found) return page;
         }
         return 0;
     }

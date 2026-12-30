@@ -384,7 +384,7 @@ fn private_search(value: &str) -> bool {
     SECRET.is_match(value.trim())
 }
 /// The window of each message, when it was seen last, and the window it belongs to.
-type Messages = HashMap<usize, (Instant, Option<usize>)>;
+type Messages = HashMap<usize, (Instant, Option<(usize, bool)>)>;
 pub struct Engine {
     pub web: crate::web::Pool,
     pub fallback: Arc<Mutex<PhotoGuard>>,
@@ -425,7 +425,8 @@ pub struct Engine {
     did: Mutex<Option<(String, crate::tidy::Did, String)>>,
     returning: AtomicBool,
     arrivals: Mutex<Arrivals>,
-    /// The small windows of browsers: since when they are there, and the page of a message.
+    /// The small windows of browsers: since when they are there, and the page of a message, or of
+    /// what is only advice.
     messages: Arc<Mutex<Messages>>,
     /// Where the windows were when they were last listed.
     places: Arc<Mutex<HashMap<String, V>>>,
@@ -1799,23 +1800,38 @@ impl Engine {
             }));
         }
         *self.places.lock().unwrap() = places;
-        let mut known = std::mem::take(&mut *self.messages.lock().unwrap());
+        let (mut known, mut advice) = (std::mem::take(&mut *self.messages.lock().unwrap()), vec![]);
         known.retain(|wid, _| messages.iter().any(|(.., w)| *w == Some(*wid)));
         for (at, pid, wid) in messages {
             let Some(wid) = wid else { continue };
             // One that was no message at first does not become one.
-            let (since, page) = known.get(&wid).copied().unwrap_or((Instant::now(), None));
+            let (first, seen) = (!known.contains_key(&wid), known.get(&wid).copied());
+            let (since, page) = seen.unwrap_or((Instant::now(), None));
+            let look = move || {
+                let over = crate::tidy::native::window_over(pid, wid);
+                // Just made, it can still miss in the page.
+                if first && over.is_none() {
+                    std::thread::sleep(Duration::from_millis(150));
+                    return crate::tidy::native::window_over(pid, wid);
+                }
+                over
+            };
             let page = match page {
                 None if since.elapsed() < Duration::from_secs(3) => {
-                    let look = move || crate::tidy::native::window_over(pid, wid);
                     tokio::task::spawn_blocking(look).await?
                 }
                 known => known,
             };
             known.insert(wid, (since, page));
-            if let Some(page) = page {
-                wins[at]["over"] = json!(format!("w-{page}"));
+            match page {
+                Some((_, true)) => advice.push(at),
+                Some((page, _)) => wins[at]["over"] = json!(format!("w-{page}")),
+                None => {}
             }
+        }
+        // "Make Chrome faster" and the like: that is read as a part of the page's window as well.
+        for at in advice.into_iter().rev() {
+            wins.remove(at);
         }
         self.messages.lock().unwrap().extend(known);
         #[cfg(windows)]
@@ -2222,7 +2238,8 @@ impl Engine {
                 .read_list()
                 .await?
                 .into_iter()
-                .filter(|w| browser(string(&w["app"])) && !protected(w))
+                // A message or a question over a page is no page.
+                .filter(|w| browser(string(&w["app"])) && w["over"].is_null() && !protected(w))
                 .collect())
         };
         let theirs = r["show"] != true && crate::tidy::at_work();
@@ -2518,8 +2535,8 @@ impl Engine {
                     let last = last.unwrap_or(most);
                     #[cfg(target_os = "macos")]
                     let asks = {
-                        let of_it = |(_, page): &(Instant, Option<usize>)| *page == Some(wid);
-                        messages.lock().unwrap().values().any(of_it)
+                        let all = messages.lock().unwrap();
+                        all.values().any(|(_, page)| *page == Some((wid, false)))
                     };
                     #[cfg(windows)]
                     let asks = {
