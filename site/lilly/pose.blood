@@ -20,7 +20,11 @@ fn note(mut figs: [f32], row: u64, i: u64, a: V3, b: f32) {
 
 /// Where her front paws and her head are.
 @derive(Copy)
-pub struct Held { left: V3, right: V3, head: V3, turn: Quat }
+pub struct Held { left: V3, right: V3, head: V3, turn: Quat, hook: Hook }
+
+/// The ring at her collar where the heart hangs. `out` points away from her chest.
+@derive(Copy)
+pub struct Hook { at: V3, face: Quat, out: V3, size: f32 }
 
 /// How she stands, in her own metres: she looks along z, the floor is 0.
 @derive(Copy)
@@ -41,14 +45,20 @@ pub struct Cat {
     /// Toes down is more than 0.
     toe_l: f32 = 0.0
     toe_r: f32 = 0.0
+    heel_l: f32 = 0.0
+    heel_r: f32 = 0.0
     /// 0 on her toes, 1 with the whole foot on the floor.
     flat: f32 = 0.0
+    /// How much higher the middle of her back is.
+    arch: f32 = 0.0
     tail_up: f32 = 0.5
     tail_curl: f32 = 0.15
     tail_side: f32 = 0.0
     eyes: f32 = 1.0
     /// What the tail lies on. Far below, it hangs down.
     floor: f32 = 0.014
+    /// How her chest slopes where her heart hangs: more than 0 faces up.
+    slope: f32 = -0.45
 }
 
 pub fn cat_mix(a: Cat, b: Cat, t: f32) -> Cat {
@@ -57,16 +67,17 @@ pub fn cat_mix(a: Cat, b: Cat, t: f32) -> Cat {
         chest: mix3(a.chest, b.chest, t), chest_up: mix(a.chest_up, b.chest_up, t), chest_turn: mix(a.chest_turn, b.chest_turn, t),
         look: mix(a.look, b.look, t), nod: mix(a.nod, b.nod, t), roll: mix(a.roll, b.roll, t), neck: mix3(a.neck, b.neck, t),
         fl: mix3(a.fl, b.fl, t), fr: mix3(a.fr, b.fr, t), bl: mix3(a.bl, b.bl, t), br: mix3(a.br, b.br, t),
-        toe_l: mix(a.toe_l, b.toe_l, t), toe_r: mix(a.toe_r, b.toe_r, t), flat: mix(a.flat, b.flat, t),
+        toe_l: mix(a.toe_l, b.toe_l, t), toe_r: mix(a.toe_r, b.toe_r, t), heel_l: mix(a.heel_l, b.heel_l, t), heel_r: mix(a.heel_r, b.heel_r, t),
+        flat: mix(a.flat, b.flat, t), arch: mix(a.arch, b.arch, t),
         tail_up: mix(a.tail_up, b.tail_up, t), tail_curl: mix(a.tail_curl, b.tail_curl, t), tail_side: mix(a.tail_side, b.tail_side, t),
-        eyes: mix(a.eyes, b.eyes, t), floor: mix(a.floor, b.floor, t),
+        eyes: mix(a.eyes, b.eyes, t), floor: mix(a.floor, b.floor, t), slope: mix(a.slope, b.slope, t),
     }
 }
 pub fn cat_sits() -> Cat {
     Cat {
         hip: v3(0.0, 0.085, -0.11), hip_up: 0.75, chest: v3(0.0, 0.2, 0.035), chest_up: 0.85,
         fl: v3(0.03, 0.0, 0.095), fr: v3(-0.03, 0.0, 0.095), bl: v3(0.074, 0.0, -0.005), br: v3(-0.074, 0.0, -0.005), flat: 1.0,
-        tail_up: -0.95, tail_curl: 0.2, tail_side: 0.3,
+        tail_up: -0.95, tail_curl: 0.2, tail_side: 0.3, slope: 0.12,
     }
 }
 /// All paws tucked in, like a loaf of bread.
@@ -74,53 +85,237 @@ pub fn cat_loaf() -> Cat {
     Cat {
         hip: v3(0.0, 0.1, -0.13), hip_up: 0.05, chest: v3(0.0, 0.085, 0.045), chest_up: 0.1, neck: v3(0.0, -0.005, -0.01),
         fl: v3(0.034, 0.0, 0.11), fr: v3(-0.034, 0.0, 0.11), bl: v3(0.07, 0.0, -0.1), br: v3(-0.07, 0.0, -0.1), flat: 1.0,
-        tail_up: -0.1, tail_curl: -0.02, tail_side: 0.42,
+        tail_up: -0.1, tail_curl: -0.02, tail_side: 0.42, slope: -0.5,
     }
 }
-/// `k` counts steps, `fast` 0 walks and 1 runs.
-pub fn cat_walks(k: f32, fast: f32) -> Cat {
+/// How far one stride takes her, in her own metres, when she walks (0) and when she gallops (1).
+pub fn stride(fast: f32) -> f32 { mix(0.34, 1.0, fast) }
+/// One paw during a stride: how far in front of its place, how high, and how far it rolls over its toes.
+/// On the floor it goes back exactly as fast as she goes forward, so it never slides.
+fn paw(m: f32, on: f32, wide: f32, high: f32, roll: f32, fold: f32) -> V3 {
+    if m < on {
+        let s: f32 = m / on
+        return v3(mix(wide, -wide, s), 0.0, roll * ramp(0.5, 1.0, s))
+    }
+    let e: f32 = (m - on) / (1.0 - on)
+    // It leaves the floor and comes back to it already going back as fast as the floor does.
+    let pull: f32 = -1.5 * wide * (1.0 - on) / on
+    let z: f32 = mix(-wide, wide, e * e * (3.0 - 2.0 * e)) + pull * e * (1.0 - e) * (1.0 - 2.0 * e)
+    let up: f32 = std.f32.sin(e * std.f32.PI)
+    v3(z, high * up * up, roll * (1.0 - ramp(0.15, 0.9, e)) + fold * up * up)
+}
+/// `k` counts strides, `fast` goes from 0, a walk, to 1, a gallop. `go` is how long her steps are: 0 stands still.
+/// `mark` lifts her paws even without going anywhere, to turn on the spot.
+pub fn cat_walks(k: f32, fast: f32, go: f32, mark: f32) -> Cat {
     let c: Cat = Cat {}
+    // Walking: back left, front left, back right, front right. Galloping: both back ones, then both front ones.
+    let shift: [f32; 4] = [mix(0.75, 0.42, fast), mix(0.25, 0.54, fast), mix(1.0, 1.0, fast), mix(0.5, 0.9, fast)]
+    let lift: f32 = std.f32.max(go, mark)
     let paws: [V3; 4] = [c.fl, c.fr, c.bl, c.br]
-    let toes: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
-    let shift: [f32; 4] = [mix(0.25, 0.12, fast), mix(0.75, 0.0, fast), mix(0.0, 0.55, fast), mix(0.5, 0.65, fast)]
-    let wide: f32 = mix(0.062, 0.125, fast)
+    let rolls: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
     for i in 0..4u64 {
-        let m: f32 = part(k + shift[i])
-        let on: f32 = mix(0.62, 0.42, fast)
-        if m < on { paws[i].z += mix(wide, -wide, m / on) } else {
-            let e: f32 = (m - on) / (1.0 - on)
-            paws[i].z += mix(-wide, wide, e * e * (3.0 - 2.0 * e))
-            paws[i].y = std.f32.sin(e * std.f32.PI) * mix(0.04, 0.07, fast)
-            toes[i] = std.f32.sin(e * std.f32.PI) * 0.9
-        }
-        paws[i].x *= 0.72
+        let front: bool = i < 2
+        // Galloping, her front paws are down for a shorter time, and further back: she only reaches as far as her legs are long.
+        let on: f32 = mix(0.62, if front { 0.22 } else { 0.28 }, fast)
+        let wide: f32 = on * stride(fast) * 0.5 * go
+        let p: V3 = paw(part(k + shift[i]), on, wide, mix(if front { 0.034 } else { 0.026 }, if front { 0.05 } else { 0.034 }, fast) * lift, (if front { 0.55 } else { 0.7 }) * go, if front { 0.45 } else { 0.1 })
+        paws[i].z += p.x + (if front { mix(0.012, -0.02, fast) } else { 0.012 }) * go
+        paws[i].y = p.y
+        paws[i].x *= mix(1.0, 0.74, go)
+        rolls[i] = p.z * lift
     }
     c.fl = paws[0]
     c.fr = paws[1]
     c.bl = paws[2]
     c.br = paws[3]
-    c.toe_l = toes[0]
-    c.toe_r = toes[1]
-    let w: f32 = std.f32.sin(k * std.f32.TAU)
-    c.hip.y += -0.006 + 0.004 * std.f32.sin(k * 2.0 * std.f32.TAU) + 0.035 * fast * w
-    c.chest.y += -0.008 - 0.004 * std.f32.sin(k * 2.0 * std.f32.TAU) - 0.03 * fast * w
-    c.hip_up = -0.25 * fast * w
-    c.chest_up = 0.2 * fast * std.f32.cos(k * std.f32.TAU)
-    c.neck = v3(0.0, -0.012, 0.012)
-    c.tail_up = mix(1.05, 0.25, fast)
-    c.tail_curl = mix(0.05, 0.05, fast)
-    c.tail_side = 0.12 * w
+    c.toe_l = rolls[0]
+    c.toe_r = rolls[1]
+    c.heel_l = rolls[2]
+    c.heel_r = rolls[3]
+    let (w, _) = std.f32.sin_cos(k * std.f32.TAU)
+    let twice: f32 = std.f32.sin((k * 2.0 + 0.1) * std.f32.TAU)
+    // Galloping, she stretches after the back legs have pushed and folds up after the front ones.
+    let long: f32 = std.f32.cos((k - 0.4) * std.f32.TAU) * fast * go
+    let front: f32 = std.f32.cos((k - 0.36) * std.f32.TAU) * fast * go
+    let rear: f32 = std.f32.cos((k - 0.8) * std.f32.TAU) * fast * go
+    let slow: f32 = (1.0 - fast) * go
+    // Low enough that no leg has to stretch further than it is long.
+    c.hip = add(c.hip, v3(0.006 * w * slow, -0.012 * lift - 0.012 * fast + 0.003 * twice * slow + 0.022 * rear, -0.012 * long))
+    c.chest = add(c.chest, v3(-0.005 * w * slow, -0.02 * lift - 0.01 * fast - 0.003 * twice * slow + 0.016 * front, 0.024 * long))
+    c.chest_turn = 0.07 * std.f32.sin((k + 0.1) * std.f32.TAU) * slow
+    c.hip_up = 0.06 * fast - 0.2 * long
+    c.chest_up = 0.02 * fast + 0.13 * front
+    c.arch = 0.006 * fast - 0.017 * long
+    c.neck = v3(0.0, -0.012 * lift - 0.012 * fast * go + 0.002 * twice * slow - 0.014 * front, 0.012 * lift + 0.012 * fast)
+    c.tail_up = mix(mix(0.5, 1.05, go), 0.3 + 0.12 * front, fast)
+    c.tail_curl = mix(0.15, 0.05, go)
+    c.tail_side = 0.1 * w * go * (1.0 - 0.6 * fast)
     c
 }
-/// In the air: `t` from 0, when she takes off, to 1.
-pub fn cat_leaps(t: f32) -> Cat {
-    let k: f32 = 1.0 - 2.0 * t
-    Cat {
-        chest: v3(0.0, 0.215 + 0.05 * k, 0.075), chest_up: 0.55 * k, hip: v3(0.0, 0.215 - 0.05 * k, -0.17), hip_up: 0.5 * k,
-        fl: v3(0.035, 0.12 + 0.07 * k - 0.06 * t, 0.26), fr: v3(-0.035, 0.14 + 0.07 * k - 0.08 * t, 0.24), toe_l: 0.3, toe_r: 0.5,
-        bl: v3(0.045, 0.02 + 0.08 * t, -0.36 + 0.2 * t), br: v3(-0.045, 0.04 + 0.08 * t, -0.33 + 0.2 * t),
-        nod: -0.1, tail_up: 0.25 + 0.4 * t, tail_curl: 0.05,
+
+/// From standing (`a`) to something else (`b`) without sliding: her back paws step under her one after the other before
+/// she sits down on them. Front paws that go up go with her body, the others step last. `t` from 0 to 1.
+pub fn cat_steps(a: Cat, b: Cat, t: f32) -> Cat {
+    let c: Cat = cat_mix(a, b, ramp(0.18, 1.0, t))
+    let from: [V3; 4] = [a.fl, a.fr, a.bl, a.br]
+    let to: [V3; 4] = [b.fl, b.fr, b.bl, b.br]
+    let paws: [V3; 4] = [c.fl, c.fr, c.bl, c.br]
+    let when: [f32; 4] = [0.4, 0.55, 0.0, 0.16]
+    for i in 0..4u64 {
+        let high: f32 = if i < 2 { ramp(0.03, 0.12, to[i].y) } else { 0.0 }
+        let up: f32 = std.f32.sin(clamp01((t - when[i]) / 0.42) * std.f32.PI)
+        let own: V3 = mix3(from[i], to[i], ramp(when[i], when[i] + 0.42, t))
+        own.y += up * up * std.f32.min(0.028, length(sub(to[i], from[i])) * 0.5)
+        paws[i] = mix3(own, paws[i], high)
     }
+    c.fl = paws[0]
+    c.fr = paws[1]
+    c.bl = paws[2]
+    c.br = paws[3]
+    c
+}
+/// Turning round on the spot: her body has done the part `t` of the turn `by`, and her paws follow in small steps.
+pub fn cat_turns(was: Cat, by: f32, t: f32) -> Cat {
+    let c: Cat = was
+    let many: f32 = std.f32.floor(std.f32.abs(by) / 0.8) + 1.0
+    let s: f32 = t * many
+    let paws: [V3; 4] = [c.fl, c.fr, c.bl, c.br]
+    let when: [f32; 4] = [0.0, 0.5, 0.3, 0.05]
+    for i in 0..4u64 {
+        let own: f32 = part(s)
+        let there: f32 = (std.f32.floor(s) + ramp(when[i], when[i] + 0.5, own)) / many
+        let up: f32 = std.f32.sin(clamp01((own - when[i]) * 2.0) * std.f32.PI)
+        paws[i] = rotate(yaw(by * (there - t)), paws[i])
+        paws[i].y += up * up * std.f32.min(0.022, std.f32.abs(by) * 0.05)
+    }
+    c.fl = paws[0]
+    c.fr = paws[1]
+    c.bl = paws[2]
+    c.br = paws[3]
+    c.chest_turn += 0.2 * clamp01(std.f32.abs(by)) * (if by > 0.0 { 1.0 } else { -1.0 }) * std.f32.sin(t * std.f32.PI)
+    c
+}
+
+// ---- jumping ----
+/// Seconds she needs to crouch and push off, and to come to rest again.
+pub const WIND: f32 = 0.42
+pub const SETTLE: f32 = 0.42
+const FALLS: f32 = 9.8
+/// How long she is in the air, when she lands `up` metres higher: as long as anything would be that is thrown like that.
+pub fn flight(up: f32, over: f32) -> f32 { std.f32.sqrt(2.0 * (std.f32.max(0.0, up) + over) / FALLS) + std.f32.sqrt(2.0 * (std.f32.max(0.0, -up) + over) / FALLS) }
+/// Where she is `t` seconds after taking off.
+pub fn flies(a: V3, b: V3, over: f32, t: f32) -> V3 {
+    let all: f32 = flight(b.y - a.y, over)
+    let s: f32 = clamp01(t / all)
+    let v: f32 = std.f32.sqrt(2.0 * FALLS * (std.f32.max(0.0, b.y - a.y) + over))
+    v3(mix(a.x, b.x, s), if s >= 1.0 { b.y } else { a.y + v * s * all - 0.5 * FALLS * s * all * s * all }, mix(a.z, b.z, s))
+}
+fn cat_crouches() -> Cat {
+    Cat {
+        hip: v3(0.0, 0.14, -0.14), hip_up: 0.02, chest: v3(0.0, 0.142, 0.055), chest_up: 0.1, neck: v3(0.0, -0.008, 0.006),
+        fl: v3(0.044, 0.0, 0.125), fr: v3(-0.044, 0.0, 0.125), bl: v3(0.054, 0.0, -0.15), br: v3(-0.054, 0.0, -0.15), flat: 0.8, nod: -0.22, tail_up: 0.05, tail_curl: 0.06,
+    }
+}
+/// `t` counts seconds from the moment she takes off, `air` is how long she flies, `rise` 1 jumps up and 0 down. `was` is
+/// what she did before and `next` what she does after.
+pub fn cat_jumps(was: Cat, next: Cat, t: f32, air: f32, rise: f32) -> Cat {
+    // Stretched, with the back paws still on the floor.
+    let off: Cat = Cat {
+        hip: v3(0.0, mix(0.225, 0.252, rise), mix(-0.075, -0.055, rise)), hip_up: mix(0.05, 0.62, rise),
+        chest: v3(0.0, mix(0.235, 0.372, rise), mix(0.13, 0.108, rise)), chest_up: mix(0.05, 0.62, rise),
+        fl: v3(0.036, mix(0.1, 0.27, rise), mix(0.27, 0.245, rise)), fr: v3(-0.036, mix(0.09, 0.25, rise), mix(0.25, 0.23, rise)), toe_l: 0.5, toe_r: 0.6,
+        bl: v3(0.052, 0.0, -0.152), br: v3(-0.052, 0.0, -0.152), heel_l: 0.8, heel_r: 0.8, nod: -0.12, tail_up: -0.1, tail_curl: 0.05,
+    }
+    // Folded up, high in the air.
+    let up: Cat = Cat {
+        hip: v3(0.0, 0.248, -0.125), hip_up: mix(-0.08, 0.2, rise), chest: v3(0.0, mix(0.235, 0.272, rise), 0.072), chest_up: mix(-0.08, 0.16, rise), arch: 0.018,
+        fl: v3(0.036, mix(0.09, 0.13, rise), 0.21), fr: v3(-0.036, mix(0.08, 0.12, rise), 0.195), toe_l: 0.7, toe_r: 0.8,
+        bl: v3(0.046, 0.075, -0.2), br: v3(-0.046, 0.085, -0.185), heel_l: 0.9, heel_r: 0.9, nod: -0.02, tail_up: 0.35, tail_curl: 0.06,
+    }
+    // The front paws reach for the floor.
+    let down: Cat = Cat {
+        hip: v3(0.0, mix(0.29, 0.262, rise), -0.135), hip_up: mix(-0.42, -0.2, rise), chest: v3(0.0, 0.212, 0.06), chest_up: mix(-0.34, -0.12, rise), arch: 0.008,
+        fl: v3(0.04, 0.022, 0.165), fr: v3(-0.04, 0.034, 0.15), toe_l: -0.12, toe_r: -0.1,
+        bl: v3(0.05, mix(0.13, 0.1, rise), -0.11), br: v3(-0.05, mix(0.14, 0.11, rise), -0.1), heel_l: 0.5, heel_r: 0.5, nod: 0.12, tail_up: 0.75, tail_curl: 0.04,
+    }
+    let soft: Cat = Cat {
+        hip: v3(0.0, 0.2, -0.14), hip_up: -0.2, chest: v3(0.0, 0.158, 0.052), chest_up: -0.08, arch: 0.012,
+        fl: v3(0.044, 0.0, 0.135), fr: v3(-0.044, 0.0, 0.125), bl: v3(0.052, 0.0, -0.13), br: v3(-0.052, 0.0, -0.12), flat: 0.3, nod: 0.06, tail_up: 0.6, tail_curl: 0.08,
+    }
+    let keys: [Cat; 9] = [was, was, cat_crouches(), off, up, down, soft, next, next]
+    let when: [f32; 9] = [-WIND - 0.2, -WIND, -0.14, 0.0, air * 0.45, air * 0.93, air + 0.11, air + SETTLE, air + SETTLE + 0.2]
+    if t <= when[1] { return was }
+    if t >= when[7] { return next }
+    let i: u64 = 1
+    for k in 2..7u64 { if t >= when[k] { i = k } }
+    // A smooth way through all of them, whatever the time between two.
+    let a: Cat = cat_mix(keys[i - 1], keys[i], (t - when[i - 1]) / (when[i] - when[i - 1]))
+    let b: Cat = cat_mix(keys[i], keys[i + 1], (t - when[i]) / (when[i + 1] - when[i]))
+    let d: Cat = cat_mix(keys[i + 1], keys[i + 2], (t - when[i + 1]) / (when[i + 2] - when[i + 1]))
+    let ab: Cat = cat_mix(a, b, (t - when[i - 1]) / (when[i + 1] - when[i - 1]))
+    let bd: Cat = cat_mix(b, d, (t - when[i]) / (when[i + 2] - when[i]))
+    let c: Cat = cat_mix(ab, bd, (t - when[i]) / (when[i + 1] - when[i]))
+    // No paw goes through the floor she stands on, and those that push stay where they are until she is off.
+    if t < 0.0 && t > when[2] {
+        c.bl = mix3(cat_crouches().bl, off.bl, (t - when[2]) / 0.14)
+        c.br = mix3(cat_crouches().br, off.br, (t - when[2]) / 0.14)
+    }
+    if t < 0.0 || t > air {
+        c.fl.y = std.f32.max(0.0, c.fl.y)
+        c.fr.y = std.f32.max(0.0, c.fr.y)
+        c.bl.y = std.f32.max(0.0, c.bl.y)
+        c.br.y = std.f32.max(0.0, c.br.y)
+    }
+    c
+}
+
+/// The silver heart: it swings from her collar and lies down on her fur. `bell` is what the page keeps
+/// between two pictures: where the heart is, how fast it goes, 1 when that is known, and the seconds since then.
+const HANGS: V3 = V3 { x: 0.0, y: 0.147, z: 0.27 }
+const LINK: f32 = 0.036
+pub fn dangle(mut figs: [f32], mut bell: [f32], k: Hook) {
+    if k.size < 0.02 {
+        bell[6] = 0.0
+        return
+    }
+    let long: f32 = LINK * k.size
+    let p: V3 = v3(bell[0], bell[1], bell[2])
+    let v: V3 = v3(bell[3], bell[4], bell[5])
+    let dt: f32 = std.f32.min(0.05, bell[7])
+    // Seen for the first time, or somewhere else at once: it hangs still.
+    if bell[6] < 0.5 || dt <= 0.0 || length(sub(p, k.at)) > long * 5.0 {
+        p = lies(add(k.at, v3(0.0, -long, 0.0)), k, long)
+        v = v3(0.0, 0.0, 0.0)
+    } else {
+        let h: f32 = dt / 6.0
+        for _ in 0..6u64 {
+            v.y -= 8.0 * k.size * h
+            let free: V3 = add(p, mul(v, h))
+            let next: V3 = lies(free, k, long)
+            // In the fur it slows down, in the air it goes on for a while.
+            let held: bool = dot(sub(free, k.at), k.out) < 0.0
+            v = mul(sub(next, p), (1.0 - (if held { 9.0 } else { 3.6 }) * h) / h)
+            p = next
+        }
+        let fast: f32 = length(v) / (2.5 * k.size)
+        if fast > 1.0 { v = mul(v, 1.0 / fast) }
+    }
+    let all: [f32; 7] = [p.x, p.y, p.z, v.x, v.y, v.z, 1.0]
+    for i in 0..7u64 { bell[i] = all[i] }
+    // Hanging still, its back is at her chest; from there it turns the shortest way to where it swings.
+    let q: Quat = qmul(between(v3(0.0, -1.0, 0.0), unit(sub(p, k.at))), yaw(std.f32.atan2(k.out.x, k.out.z)))
+    set(mut figs, 0, 22, q, k.at, HANGS, k.size)
+}
+/// The nearest place that is as far from the collar as the ring is long, and not inside her.
+fn lies(p: V3, k: Hook, long: f32) -> V3 {
+    let d: V3 = sub(p, k.at)
+    let deep: f32 = dot(d, k.out)
+    if deep < 0.0 { d = sub(d, mul(k.out, deep)) }
+    // However wildly she jumps, it does not fly over her collar.
+    d.y = std.f32.min(d.y, long * 0.1)
+    let far: f32 = length(d)
+    if far < long * 0.01 { return add(k.at, mul(rotate(k.face, v3(0.0, -1.0, 0.0)), long)) }
+    add(k.at, mul(d, long / far))
 }
 
 /// Puts her at `at`, turned by `turn`, `size` times life size. Gives back where her front paws are.
@@ -135,7 +330,7 @@ pub fn put_cat(mut figs: [f32], time: f32, at: V3, face: Quat, size: f32, c: Cat
     let r0: V3 = v3(0.0, 0.215, -0.155)
     let r2: V3 = v3(0.0, 0.215, 0.06)
     let turns: [Quat; 3] = [q0, q1, q2]
-    let joints: [V3; 3] = [hip, add(mix3(hip, chest, 0.5), v3(0.0, 0.006 + breath, 0.0)), chest]
+    let joints: [V3; 3] = [hip, add(mix3(hip, chest, 0.5), v3(0.0, 0.006 + breath + c.arch, 0.0)), chest]
     let rests: [V3; 3] = [r0, mix3(r0, r2, 0.5), r2]
     for i in 0..3u64 { set(mut figs, row, i, qmul(face, turns[i]), add(at, mul(rotate(face, joints[i]), size)), rests[i], size) }
     let neck: V3 = v3(0.0, 0.29, 0.195)
@@ -158,14 +353,27 @@ pub fn put_cat(mut figs: [f32], time: f32, at: V3, face: Quat, size: f32, c: Cat
         let floor: V3 = if front { v3(u.a.x * 1.0952, 0.0, 0.12) } else { v3(p.b.x, 0.0, -0.16) }
         if !front {
             // The heel comes down, the sole stays on the floor.
-            qp = blend(yaw(0.0), between(sub(p.a, p.b), v3(0.0, 0.02, -0.06)), c.flat * 0.35)
+            qp = qmul(tilt(if i == 2 { c.heel_l } else { c.heel_r }), blend(yaw(0.0), between(sub(p.a, p.b), v3(0.0, 0.02, -0.06)), c.flat * 0.35))
         }
         let joint: V3 = add(paws[i], rotate(qp, sub(p.a, floor)))
+        if front {
+            // A paw on its way up or down goes round in front of the shoulder. Through it, the leg would fold and flip.
+            // Lying down, she has them folded under her.
+            let by: V3 = sub(joint, top)
+            // On all fours they stay well under the shoulders, and a step also goes back behind them.
+            // It begins softly: a hard edge here would be a twitch each time a paw passes it.
+            let near: f32 = std.f32.sqrt(by.x * by.x + by.y * by.y)
+            let round: f32 = 0.13 * ramp(0.1, 0.17, c.chest.y) * (1.0 - ramp(0.05, 0.19, near))
+            let ahead: f32 = (by.z + round + std.f32.sqrt((by.z - round) * (by.z - round) + 0.0004)) * 0.5
+            joint.z = top.z + mix(by.z, ahead, ramp(0.25, 0.7, c.chest_up))
+        }
         let a: f32 = length(sub(u.b, u.a))
         let b: f32 = length(sub(l.b, l.a))
-        // She cannot reach further than her leg is long (fur hides a little).
+        // She cannot reach further than her leg is long (fur hides a little), and it never snaps straight.
         let far: V3 = sub(joint, top)
-        if length(far) > (a + b) * 1.06 { joint = add(top, mul(unit(far), (a + b) * 1.06)) }
+        let most: f32 = (a + b) * 0.87
+        let more: f32 = length(far) / most - 1.0
+        if more > 0.0 { joint = add(top, mul(unit(far), most * (1.0 + 0.19 * (1.0 - std.f32.exp(-more / 0.19))))) }
         let d: V3 = sub(joint, top)
         let out: f32 = (if i % 2 == 0 { 0.25 } else { -0.25 }) * length(d)
         // Elbows bend back and knees bend forward, a quarter turn away from where the leg points.
@@ -176,19 +384,15 @@ pub fn put_cat(mut figs: [f32], time: f32, at: V3, face: Quat, size: f32, c: Cat
         if front {
             // A wrist gives way before it folds.
             let bent: f32 = 2.0 * std.f32.acos(std.f32.min(1.0, std.f32.abs(r.x * qp.x + r.y * qp.y + r.z * qp.z + r.w * qp.w)))
-            if bent > 1.1 { qp = blend(r, qp, 1.1 / bent * (1.0 - ramp(1.9, 3.0, bent))) }
+            if bent > 0.7 { qp = blend(r, qp, (0.7 + 0.5 * (1.0 - std.f32.exp((0.7 - bent) / 0.5))) / bent * (1.0 - ramp(1.7, 3.0, bent))) }
         }
         set(mut figs, row, 4 + i * 3, qmul(face, q), add(at, mul(rotate(face, top), size)), u.a, size)
         set(mut figs, row, 5 + i * 3, qmul(face, r), add(at, mul(rotate(face, e), size)), l.a, size)
         set(mut figs, row, 6 + i * 3, qmul(face, qp), add(at, mul(rotate(face, joint), size)), p.a, size)
         if front { held[i] = add(at, mul(rotate(face, add(joint, rotate(qp, sub(add(floor, v3(0.0, 0.012, 0.02)), p.a)))), size)) }
     }
-    // The silver heart hangs from her collar, whichever way she is turned.
-    let hook: V3 = add(at, mul(rotate(face, add(add(add(chest, c.neck), rotate(q2, v3(0.0, 0.026, 0.158))), v3(0.0, -0.006, 0.047))), size))
-    let hangs: Quat = qmul(face, qmul(turn(v3(0.0, 0.0, 1.0), 0.09 * std.f32.sin(time * 3.1)), tilt(-0.24)))
-    // Upside down it is lost in her mane.
-    let shows: f32 = if rotate(face, v3(0.0, 1.0, 0.0)).y < -0.3 { 0.02 } else { 1.0 }
-    set(mut figs, row, 22, hangs, hook, v3(0.0, 0.147, 0.27), size * shows)
+    let slope: Quat = qmul(face, tilt(-c.slope))
+    let hook: Hook = Hook { at: add(at, mul(rotate(face, add(add(add(chest, c.neck), rotate(q2, v3(0.0, 0.026, 0.158))), v3(0.0, -0.006, 0.047))), size)), face: slope, out: rotate(slope, v3(0.0, 0.0, 1.0)), size: size }
     let end: V3 = add(hip, rotate(q0, v3(0.0, 0.035, -0.08)))
     let up: f32 = c.tail_up
     let side: f32 = 0.0
@@ -211,7 +415,7 @@ pub fn put_cat(mut figs: [f32], time: f32, at: V3, face: Quat, size: f32, c: Cat
     note(mut figs, row, 3, v3(0.0, 0.0, 0.0), 4.0)
     note(mut figs, row, 4, add(at, mul(rotate(face, v3(0.0, 0.22, 0.0)), size)), 0.55 * size)
     let hq: Quat = qmul(face, look)
-    Held { left: held[0], right: held[1], head: add(at, mul(rotate(face, add(nk, rotate(look, v3(0.0, 0.04, 0.05)))), size)), turn: hq }
+    Held { left: held[0], right: held[1], head: add(at, mul(rotate(face, add(nk, rotate(look, v3(0.0, 0.04, 0.05)))), size)), turn: hq, hook: hook }
 }
 
 test "her paws never jump, wherever they reach" {

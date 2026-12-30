@@ -8,7 +8,7 @@ fn rears(l: V3, r: V3) -> Cat {
     Cat {
         hip: v3(0.0, 0.115, -0.045), hip_up: 1.2, chest: v3(0.0, 0.31, -0.005), chest_up: 1.32, neck: v3(0.0, -0.01, 0.02),
         fl: l, fr: r, toe_l: -0.9, toe_r: -0.9, bl: v3(0.056, 0.0, 0.0), br: v3(-0.056, 0.0, 0.0), flat: 1.0,
-        nod: -0.35, tail_up: -0.7, tail_curl: 0.12, tail_side: 0.25,
+        nod: -0.35, tail_up: -0.7, tail_curl: 0.12, tail_side: 0.25, slope: 0.35,
     }
 }
 /// A quick stroke with the paw: 0 is up, 1 is down. `each` seconds.
@@ -25,9 +25,24 @@ fn stalks() -> Cat {
     }
 }
 
+const WALKS: f32 = 0.62
+/// Strolling in from `start` on the right to 0: where she is after `k` seconds, how long her steps are, and how many
+/// strides that made. The last steps are short.
+fn strolls(start: f32, k: f32) -> V3 {
+    let brake: f32 = 0.26
+    let far: f32 = start - brake * 0.5
+    let when: f32 = far / WALKS
+    if k < when { return v3(start - WALKS * k, 1.0, WALKS * k / stride(0.0)) }
+    let stop: f32 = brake / WALKS
+    let s: f32 = std.f32.min(stop, k - when)
+    let v: f32 = 1.0 - s / stop
+    v3(brake * 0.5 * v * v, clamp01(v * WALKS / 0.42), far / stride(0.0) + s * WALKS / stride(0.0) * (1.0 - 0.25 * s / stop))
+}
+
 /// `inp`: which trick, for how long, where the visitor's hand is (x and y, -1 to 1), petted 0..1,
 /// seconds, then what only that trick needs. `ends` gets where her paws, her head and her feet are.
-pub fn act(inp: [f32], mut figs: [f32], mut ends: [f32]) -> u32 {
+/// `bell` is how her heart swings, see `dangle`.
+pub fn act(inp: [f32], mut figs: [f32], mut ends: [f32], mut bell: [f32]) -> u32 {
     let k: f32 = inp[1]
     let (hx, hy) = (inp[2], inp[3])
     let pet: f32 = inp[4]
@@ -48,11 +63,11 @@ pub fn act(inp: [f32], mut figs: [f32], mut ends: [f32]) -> u32 {
             at = v3(0.0, -0.437 - 0.3 * (1.0 - a), 0.0)
         },
         2 => {
-            // Lies on top of a row, and one paw goes for the button under her.
-            let up: f32 = land(0.0, 0.55, k)
+            // Lies on top of a row, and one paw goes for the button under her. `c1` 1 is gone again.
+            let up: f32 = land(0.0, 0.55, k) * (1.0 - ramp(0.4, 1.0, c1))
             c = cat_loaf()
             c.floor = -1.0
-            let on: f32 = ramp(1.5, 1.9, k)
+            let on: f32 = ramp(1.5, 1.9, k) * (1.0 - ramp(0.0, 0.35, c1))
             let hit: f32 = b
             c.chest = add(c.chest, v3(0.0, 0.0, 0.02 * on))
             c.fr = mix3(c.fr, v3(-0.05, 0.03 - 0.1 * hit, 0.17), on)
@@ -64,68 +79,97 @@ pub fn act(inp: [f32], mut figs: [f32], mut ends: [f32]) -> u32 {
             face = yaw(0.22)
         },
         3 => {
-            // Walks in along the switches, `a` metres still to go, sits down and turns one off.
-            let still: f32 = clamp01(b)
+            // Walks in along the switches from `a` metres away, sits down and turns one off. `b` seconds since she arrived.
+            let w: V3 = strolls(a, k)
             let s: Cat = cat_sits()
             s.fr = mix3(s.fr, v3(-0.02, 0.075 - 0.03 * c1, 0.2 + 0.045 * c1), d)
             s.toe_r = -0.45 * d + 0.5 * c1 * d
             s.look = mix(0.8 + hx * 0.3, 0.1, d)
             s.nod = mix(hy * 0.35, 0.42, d)
             s.roll = 0.18 * std.f32.sin(time * 0.6) * (1.0 - d)
-            c = cat_mix(cat_walks(a / 0.2, 0.0), s, still)
-            at = v3(a, 0.0, 0.0)
-            face = yaw(-1.42 + 0.4 * still)
+            c = cat_steps(cat_walks(w.z, 0.0, w.y, 0.0), s, clamp01(b / 0.95))
+            at = v3(w.x, 0.0, 0.0)
+            face = yaw(-1.42 + 0.4 * ramp(0.0, 0.9, b))
         },
         4 => {
-            // At full tilt after a marble. `a` counts jumps, `b` is where to (1 right, -1 left), `c1` 0..1 a leap.
-            c = cat_mix(cat_walks(a, 1.0), cat_leaps(clamp01(c1)), if c1 > 0.0 && c1 < 1.0 { ramp(0.0, 0.2, c1) * (1.0 - ramp(0.8, 1.0, c1)) } else { 0.0 })
-            face = yaw(1.45 * b)
+            // At full tilt after a marble. `a` counts strides, `c1` 0..1 is a leap: stretched long, and down again.
+            c = cat_walks(a, 1.0, 1.0, 0.0)
+            face = yaw(1.45)
             if c1 > 0.0 && c1 < 1.0 {
-                at = v3(0.0, 0.62 * c1 * (1.0 - c1), 0.0)
-                face = qmul(face, tilt(-0.5 * (1.0 - 2.0 * c1)))
+                let over: f32 = 0.24
+                at = flies(v3(0.0, 0.0, 0.0), v3(0.0, 0.0, 0.0), over, c1 * flight(0.0, over))
+                let fold: f32 = ramp(0.0, 0.45, c1) * (1.0 - ramp(0.55, 1.0, c1))
+                c.bl = add(c.bl, v3(0.0, 0.05 * fold, 0.05 * fold))
+                c.br = add(c.br, v3(0.0, 0.05 * fold, 0.05 * fold))
+                c.fl = add(c.fl, v3(0.0, 0.03 * fold, 0.0))
+                c.fr = add(c.fr, v3(0.0, 0.03 * fold, 0.0))
+                // Nose up at first, nose down at the end.
+                face = qmul(face, tilt(-0.24 * std.f32.sin(c1 * std.f32.TAU) * (1.0 - 0.35 * c1)))
             }
         },
         5 => {
-            // Asleep on somebody's screen, the tail in front of it.
+            // Climbs up behind somebody's screen and falls asleep on it, the tail in front. `b` 1 is gone again.
+            at = v3(0.0, -0.46 * (1.0 - land(0.0, 0.6, k) * (1.0 - ramp(0.25, 1.0, b))), 0.0)
             c = cat_loaf()
             c.floor = -1.0
-            let wake: f32 = std.f32.max(pet, a)
+            let wake: f32 = std.f32.max(std.f32.max(pet, a), std.f32.max(1.0 - ramp(1.3, 2.3, k), ramp(0.0, 0.25, b)))
             c.look = 0.85 * (1.0 - wake) + wake * (0.55 + hx * 0.6) - 0.9
             c.nod = mix(0.42, 0.02 + hy * 0.3, wake)
             c.eyes = mix(0.05, 1.0, wake)
             c.neck = v3(0.0, mix(-0.045, 0.0, wake), 0.0)
-            c.tail_up = -0.9
+            // The tail comes down in front of the screen when she is up.
+            c.tail_up = mix(0.1, -0.9, ramp(0.5, 1.2, k) * (1.0 - ramp(0.0, 0.3, b)))
             c.tail_curl = -0.09
             c.tail_side = 0.62 + 0.1 * std.f32.sin(time * 1.1)
             face = yaw(0.95)
         },
         _ => {
-            // Hunts the pointer. `a` steps taken, `b` where to, `c1` how low she is, `d` a stroke of the paw,
-            // then how much she sleeps, and where the pointer is from here, in metres.
-            let (sleep, px, py) = (inp[10], inp[11], inp[12])
-            let ahead: f32 = std.f32.max(0.1, std.f32.min(0.33, px * b))
+            // Jumps up onto the heading and hunts the pointer. `a` strides taken, `b` where she looks (1 right, -1 left),
+            // `c1` how low she is, `d` a stroke of the paw, then how much she sleeps, where the pointer is from here,
+            // how long her steps are, seconds since she took off and in the air, the turn she is on, how far she is
+            // with it, and how far she has sat down.
+            let (sleep, px, py, go) = (inp[10], inp[11], inp[12], inp[13])
+            let sat: f32 = inp[18]
+            let side: f32 = if b < 0.0 { -1.0 } else { 1.0 }
+            let ahead: f32 = std.f32.max(0.1, std.f32.min(0.33, px * side))
             let high: f32 = std.f32.max(0.04, std.f32.min(0.56, py))
-            let low: Cat = stalks()
-            low.hip.x = 0.011 * std.f32.sin(time * 15.0) * ramp(0.75, 1.0, c1)
-            low.tail_side = 0.22 * std.f32.sin(time * 5.0)
-            c = cat_mix(if inp[13] > 0.02 { cat_mix(cat_sits(), cat_walks(a, 0.0), clamp01(inp[13])) } else { cat_sits() }, low, c1)
-            c.look = std.f32.max(-0.9, std.f32.min(0.9, 0.55 * hx * b))
-            c.nod = -0.55 * std.f32.max(-0.9, std.f32.min(1.0, (py - 0.33) * 2.0)) * (1.0 - 0.4 * c1)
-            // The higher it is, the more of her comes up.
-            let tall: f32 = ramp(0.2, 0.5, high) * d
-            let hit: Cat = cat_mix(cat_sits(), rears(v3(0.03, 0.4, 0.13), v3(-0.02, high, ahead)), tall)
-            hit.fr = v3(-0.02, high, ahead)
-            hit.toe_r = -0.7
-            hit.look = c.look
-            hit.nod = c.nod
-            c = cat_mix(c, hit, d)
-            let l: Cat = cat_loaf()
-            l.look = 0.35
-            l.nod = 0.4
-            l.eyes = 0.05
-            l.neck = v3(0.0, -0.045, 0.0)
-            c = cat_mix(c, l, sleep)
-            face = yaw(b * mix(1.12, 0.95, sleep))
+            // She lands first, then she looks for it.
+            let up: f32 = ramp(inp[15] + SETTLE, inp[15] + SETTLE + 0.5, inp[14])
+            let look: f32 = up * std.f32.max(-0.9, std.f32.min(0.9, 0.55 * hx * b))
+            let nod: f32 = -0.55 * up * std.f32.max(-0.9, std.f32.min(1.0, (py - 0.33) * 2.0)) * (1.0 - 0.4 * c1)
+            if inp[14] < inp[15] + SETTLE {
+                c = cat_jumps(Cat {}, Cat {}, inp[14], inp[15], 1.0)
+            } else {
+                let s: Cat = cat_sits()
+                s.look = look
+                s.nod = nod
+                let w: Cat = cat_walks(a, 0.0, go, 0.0)
+                w.look = look
+                w.nod = nod * 0.6
+                c = cat_steps(w, s, sat)
+                let low: Cat = stalks()
+                low.hip.x = 0.011 * std.f32.sin(time * 15.0) * ramp(0.75, 1.0, c1)
+                low.tail_side = 0.22 * std.f32.sin(time * 5.0)
+                low.look = look
+                low.nod = nod
+                c = cat_steps(c, low, c1)
+                // The higher it is, the more of her comes up.
+                let tall: f32 = ramp(0.2, 0.5, high) * d
+                let hit: Cat = cat_mix(s, rears(v3(0.03, 0.4, 0.13), v3(-0.02, high, ahead)), tall)
+                hit.fr = v3(-0.02, high, ahead)
+                hit.toe_r = -0.7
+                hit.look = look
+                hit.nod = nod
+                c = cat_mix(c, hit, d)
+                let l: Cat = cat_loaf()
+                l.look = 0.35
+                l.nod = 0.4
+                l.eyes = 0.05
+                l.neck = v3(0.0, -0.045, 0.0)
+                c = cat_steps(c, l, sleep)
+                c = cat_turns(c, inp[16], inp[17])
+            }
+            face = yaw(b * mix(1.12, 0.95, ramp(0.0, 1.0, sleep)))
         },
     }
     if pet > 0.0 {
@@ -134,6 +178,7 @@ pub fn act(inp: [f32], mut figs: [f32], mut ends: [f32]) -> u32 {
         c.nod = mix(c.nod, -0.2, pet * 0.6)
     }
     let h: Held = put_cat(mut figs, time, at, face, 1.0, c)
+    dangle(mut figs, mut bell, h.hook)
     let all: [f32; 11] = [h.left.x, h.left.y, h.left.z, h.right.x, h.right.y, h.right.z, h.head.x, h.head.y, h.head.z, at.x, at.y]
     for i in 0..11u64 { ends[i] = all[i] }
     1
@@ -142,9 +187,11 @@ pub fn act(inp: [f32], mut figs: [f32], mut ends: [f32]) -> u32 {
 test "she always ends up somewhere, whatever she does" {
     let figs: Vec<f32> = Vec.filled(ROW, 0.0)
     let ends: Vec<f32> = Vec.filled(12, 0.0)
+    let bell: Vec<f32> = Vec.filled(8, 0.0)
     for i in 1..7u64 { for k in 0..60u64 {
         let t: f32 = k.to_f32() / 60.0
-        let _ = act([i.to_f32(), t * 9.0, 0.5, -0.5, 0.0, 3.0 + t, t, if i == 6 || i == 4 { -1.0 } else { t }, t, t, 0.0, -t, t, t], mut figs, mut ends)
+        bell[7] = 0.016
+        let _ = act([i.to_f32(), t * 9.0, 0.5, -0.5, t, 3.0 + t, t, if i == 6 { -1.0 } else { t }, t, t, 0.0, -t, t, t, t * 2.0, 0.7, 2.2, t, t, 0.0], mut figs, mut ends, mut bell)
         for v in ends { assert v > -9.0 && v < 9.0 }
         for v in figs { assert v > -90.0 && v < 90.0 }
     } }
