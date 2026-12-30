@@ -205,7 +205,8 @@ const DARK_F = `#version 300 es
 precision mediump float; void main() {}`
 
 const WORDS = ['Download for Mac', 'Download for Windows', 'New customer', 'Full name', 'Ana Lopes', 'Email', 'ana@lopes.co', 'Cancel', 'Submit',
-  'Buy stamps', 'Pay rent', 'Call mum', 'Delete', 'Your Mac', 'Office PC', 'Allow', '1', '2', '3', 'Get the report']
+  'Buy stamps', 'Pay rent', 'Call mum', 'Delete', 'Your Mac', 'Shop PC', 'Get the sales', '1', '2', '3', 'Ask once',
+  'Office PC', 'Send the report', 'Dad’s PC', 'Check the printer']
 
 async function start() {
   const code = window.engine.then((r) => { if (!r.ok) throw Error('run.wasm ' + r.status); return r.arrayBuffer() })

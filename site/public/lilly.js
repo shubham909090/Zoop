@@ -229,6 +229,8 @@ export async function lilly(stage) {
     return best
   }
   const WIDTH = () => document.documentElement.clientWidth
+  /** The last of the three computers, as machine.blood puts it: Dad's. */
+  const last = (r) => { const thin = matchMedia('(max-width: 860px)').matches, w = r.w * (thin ? .57 : .29); return { x: thin ? r.x : r.x + r.w - w, y: r.y + r.h - w * .98, w } }
   function begin(what) {
     act = what; k = 0; look = null; pet = 0; soothed = [0, 0]; still = false; m = { a: 0, v: 0, bye: 0 }; bell.all.fill(0)
     const r = page(places.find((x) => x[0] === what)[1].getBoundingClientRect())
@@ -236,7 +238,7 @@ export async function lilly(stage) {
     if (act === ROW) { size = clamp(r.h / 3 * .76 / .22, 190, 430); m.hits = 0 }
     if (act === SWITCH) { size = clamp(r.h * .42 / .43, 170, 330); m.taps = 0; m.far = null }
     if (act === RUN) { size = small ? 210 : 330; m.x = -.7; m.jump = 0 }
-    if (act === NAP) size = clamp(r.w * .41 * .62 / .42, 110, 330)
+    if (act === NAP) size = clamp(last(r).w * .8, 110, 330)
     if (act === HUNT) { size = small ? 230 : 320; m.x = null; m.b = -1; m.dir = -1; m.turn = 1; m.by = 0; m.from = -1; m.low = 0; m.walk = 0; m.sat = 0; m.step = 0; m.hit = -1; m.rest = 0; m.idle = 0; m.sleep = 0 }
     const [, , w, h] = ROOM[act], dpr = Math.min(devicePixelRatio, 3)
     canvas.width = Math.round(w * size * dpr); canvas.height = Math.round(h * size * dpr)
@@ -320,8 +322,8 @@ export async function lilly(stage) {
       if (m.x > far + .7) return false
     }
     if (act === NAP) {
-      const w = r.w * .41, deep = w * .045
-      anchor = stage.at(r.x + r.w - w + w * .43, r.y + 2, deep * 1.6)
+      const pc = last(r)
+      anchor = stage.at(pc.x + pc.w * .43, pc.y + 2, pc.w * .072)
       const d = Math.hypot(hand.x - head[0], hand.y - head[1])
       m.a += ((d < size * .9 && idle < 4000 ? 1 : 0) - m.a) * (1 - Math.exp(-dt * 5))
       if (m.bye >= 1) return false

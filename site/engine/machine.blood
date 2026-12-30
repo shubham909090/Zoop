@@ -89,7 +89,7 @@ pub fn draw(inp: [f32], mut raw: [f32], mut parts: [f32], mut st: [f32]) -> u64 
     knot(mut raw, pen, mut knots)
     let (k1, k2) = (rect(inp, 12), rect(inp, 13))
     if inp[96 + 12 * 3] > 0.0 { lane(mut raw, mut pen, inp, 12) } else {
-        // Straight on beside the words, then off to the first window.
+        // Straight on beside the words, then off to the first computer.
         let under: f32 = std.f32.max(k1.y + k1.h, k2.y + k2.h)
         fall_to(mut raw, mut pen, stem, std.f32.max(base + x, under), z0)
     }
@@ -97,9 +97,7 @@ pub fn draw(inp: [f32], mut raw: [f32], mut parts: [f32], mut st: [f32]) -> u64 
     key(mut parts, mut n, rect(inp, 12), 0.0, CREAM, 0.0, 0.0, 1.0)
     key(mut parts, mut n, rect(inp, 13), 0.0, CREAM, 1.0, 0.0, 2.0)
 
-    window(inp, mut raw, mut pen, mut parts, mut n, mut knots, z0, ball)
-    deletes(inp, mut raw, mut pen, mut parts, mut n, mut knots, z0, ball)
-    switches(inp, mut raw, mut pen, mut parts, mut n, mut knots, z0, wide)
+    computers(inp, mut raw, mut pen, mut parts, mut n, mut knots, z0, ball)
 
     // Round and round, towards you and away.
     let c: Rect = rect(inp, 6)
@@ -121,7 +119,9 @@ pub fn draw(inp: [f32], mut raw: [f32], mut parts: [f32], mut st: [f32]) -> u64 
         color: YELLOW, rough: 0.3,
     })
 
-    computers(inp, mut raw, mut pen, mut parts, mut n, mut knots, z0, ball)
+    window(inp, mut raw, mut pen, mut parts, mut n, mut knots, z0, ball)
+    deletes(inp, mut raw, mut pen, mut parts, mut n, mut knots, z0, ball)
+    switches(inp, mut raw, mut pen, mut parts, mut n, mut knots, z0, wide)
 
     // Three steps, each lit as the ball goes by.
     lane(mut raw, mut pen, inp, 8)
@@ -305,7 +305,7 @@ fn switches(inp: [f32], mut raw: [f32], mut pen: Pen, mut parts: [f32], mut n: u
     knot(mut raw, pen, mut knots)
 }
 
-fn monitor(mut parts: [f32], mut n: u64, r: Rect, body: V3, screen: V3, lit: V3, mark: f32, label: f32) {
+fn monitor(mut parts: [f32], mut n: u64, r: Rect, body: V3, screen: V3, lit: V3, mark: f32, label: f32, inp: [f32]) {
     let deep: f32 = r.w * 0.045
     let mid: f32 = r.x + r.w * 0.5
     let high: f32 = r.h * 0.76
@@ -324,36 +324,53 @@ fn monitor(mut parts: [f32], mut n: u64, r: Rect, body: V3, screen: V3, lit: V3,
     })
     place(mut parts, mut n, Part {
         at: v3(mid, r.y + high * 0.25, deep * 2.8), half: v3(r.w * 0.4, 1.0, 1.0), corner: 1.0, edge: 0.9, color: screen,
-        label: label, size: high * 0.12, cream: 1.0,
+        label: label, size: std.f32.min(high * 0.13, r.w * 0.7 / inp[160 + label.to_u64() * 5 + 4]), cream: 1.0,
     })
 }
 
-/// From your computer to theirs: a jump through the air that ends on Allow.
+/// One question on your computer and three others start at once. The ball then goes past all three.
 fn computers(inp: [f32], mut raw: [f32], mut pen: Pen, mut parts: [f32], mut n: u64, mut knots: f32, z0: f32, ball: f32) {
-    let r: Rect = rect(inp, 7)
+    let a: Rect = rect(inp, 7)
+    let row: Rect = rect(inp, 1)
     lane(mut raw, mut pen, inp, 7)
-    let w: f32 = r.w * 0.41
-    let a = Rect { x: r.x, y: r.y, w: w, h: r.h }
-    let b = Rect { x: r.x + r.w - w, y: r.y, w: w, h: r.h }
-    let high: f32 = r.h * 0.76
-    let deep: f32 = w * 0.045
-    monitor(mut parts, mut n, a, CREAM, INK, v3(0.1, 0.3, 0.22), 6.0, 13.0)
-    monitor(mut parts, mut n, b, INK, v3(0.2, 0.21, 0.25), v3(0.07, 0.42, 0.27), 30.0, 14.0)
-    fall_to(mut raw, mut pen, a.x + w * 0.5, r.y - r.h * 0.22, z0)
+    let mid: f32 = a.x + a.w * 0.5
+    let ky: f32 = a.y + a.h * 0.47
+    let deep: f32 = a.w * 0.045
+    monitor(mut parts, mut n, a, CREAM, INK, v3(0.1, 0.3, 0.22), 6.0, 13.0, inp)
+    fall_to(mut raw, mut pen, mid, a.y - a.h * 0.2, z0)
     knot(mut raw, pen, mut knots)
-    let kx: f32 = b.x + w * 0.5
-    let ky: f32 = r.y + high * 0.62
-    for (x, label, c, m): (f32, f32, V3, f32) in [(a.x + w * 0.5, 19.0f32, YELLOW, 6.0f32), (kx, 15.0f32, GREEN, 30.0f32)] {
-        place(mut parts, mut n, Part {
-            at: v3(x, ky, deep * 3.6), half: v3(w * 0.27, high * 0.12, deep), corner: high * 0.05, edge: deep * 0.45,
-            color: c, moves: PRESS, mark: m, amount: deep * 1.3, label: label,
-            size: std.f32.min(high * 0.1, w * 0.48 / inp[160 + label.to_u64() * 5 + 4]),
-        })
-    }
-    hop(mut raw, mut pen, v3(a.x + w * 0.5, ky, deep * 4.6), r.h * 0.06, ball * 2.0)
+    place(mut parts, mut n, Part {
+        at: v3(mid, ky, deep * 3.6), half: v3(a.w * 0.27, a.h * 0.09, deep), corner: a.h * 0.038, edge: deep * 0.45,
+        color: YELLOW, moves: PRESS, mark: 6.0, amount: deep * 1.3, label: 19.0, size: a.h * 0.076,
+    })
+    hop(mut raw, mut pen, v3(mid, ky, deep * 4.6), a.h * 0.06, ball * 2.0)
     mark(mut raw, pen, 6.0)
-    hop(mut raw, mut pen, v3(kx, ky, deep * 4.6), r.h * 0.42, std.f32.min(r.w * 0.55, 620.0))
-    mark(mut raw, pen, 30.0)
-    hop(mut raw, mut pen, v3(kx + w * 0.3, r.y + r.h * 1.16, z0), r.h * 0.1, ball * 4.0)
-    knot(mut raw, pen, mut knots)
+
+    // Down in steps, or from side to side where the page is narrow.
+    let narrow: bool = inp[5] > 0.5
+    let w: f32 = row.w * if narrow { 0.57 } else { 0.29 }
+    let h: f32 = w * 0.98
+    let d: f32 = w * 0.045
+    for k: u64 in 0..3 {
+        let i: f32 = k.to_f32()
+        let along: f32 = if narrow { (k % 2).to_f32() } else { i * 0.5 }
+        let r = Rect { x: row.x + (row.w - w) * along, y: row.y + (row.h - h) * i * 0.5, w: w, h: h }
+        let id: f32 = 28.0 + i
+        let (name, job) = if k == 0 { (14.0f32, 15.0f32) } else if k == 1 { (20.0f32, 21.0f32) } else { (22.0f32, 23.0f32) }
+        // All three light up together, with the button on your computer.
+        monitor(mut parts, mut n, r, INK, v3(0.2, 0.21, 0.25), v3(0.07, 0.42, 0.27), 6.0, name, inp)
+        let at: V3 = v3(r.x + w * 0.5, r.y + h * 0.47, d * 3.6)
+        place(mut parts, mut n, Part {
+            at: at, half: v3(w * 0.36, h * 0.09, d), corner: h * 0.038, edge: d * 0.45,
+            color: CREAM, moves: LIGHT, mark: id, amount: d * -1.1, to: GREEN, label: job,
+            size: std.f32.min(h * 0.076, w * 0.64 / inp[160 + job.to_u64() * 5 + 4]),
+        })
+        let (high, out) = if k == 0 { (h * 0.1, std.f32.min(row.w * 0.5, 560.0)) } else { (h * 0.3, w * 0.5) }
+        hop(mut raw, mut pen, v3(at.x, at.y, d * 4.2), high, out)
+        mark(mut raw, pen, id)
+        if k == 2 {
+            hop(mut raw, mut pen, v3(at.x + w * 0.2, r.y + h * 1.16, z0), h * 0.1, ball * 4.0)
+            knot(mut raw, pen, mut knots)
+        }
+    }
 }

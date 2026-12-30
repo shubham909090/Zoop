@@ -2,10 +2,10 @@ import fs from 'fs'
 const {instance:{exports:e}}=await WebAssembly.instantiate(fs.readFileSync(new URL('./public/run.wasm',import.meta.url)),{})
 e.__wasm_call_ctors?.()
 const F=n=>{const p=e.blood_alloc(n*4,16)>>>0;return{p,n,get a(){return new Float32Array(e.memory.buffer,p,n)},get u(){return new Uint32Array(e.memory.buffer,p,n)}}}
-const inp=F(400),fin=F(16),raw=F(8*24000),pts=F(13*4096),parts=F(32*160),st=F(256),balls=F(8*320),inst=F(16*640),text=F(16*80),tv=F(8*25*4096),ti=F(6*25*4096),sv=F(6*520),si=F(3200)
+const inp=F(400),fin=F(16),raw=F(8*24000),pts=F(13*5000),parts=F(32*160),st=F(256),balls=F(8*320),inst=F(16*640),text=F(16*80),tv=F(8*25*5000),ti=F(6*25*5000),sv=F(6*520),si=F(3200)
 for(const b of [inp,fin,raw,pts,parts,st,balls,inst,text])b.a.fill(0)
-const W=1440,H=900,doc=8200
-const R=[[60,110,1320,420],[0,0,0,0],[0,0,0,0],[760,1200,560,520],[120,2100,560,420],[700,2900,620,480],[120,3800,480,760],[200,4900,1040,460],[720,5800,90,90],[720,6050,90,90],[720,6300,90,90],[0,7700,1440,500],[80,760,240,64],[340,760,260,64],[400,7200,240,64],[700,7200,240,64]]
+const W=1440,H=900,doc=9300
+const R=[[60,110,1320,420],[60,1750,1320,540],[0,0,0,0],[760,3900,600,560],[60,4800,640,450],[760,5700,600,560],[60,2700,640,1100],[800,1100,520,520],[740,6800,104,104],[740,7000,104,104],[740,7300,104,104],[0,8800,1440,480],[80,760,240,64],[340,760,260,64],[60,7950,240,64],[320,7950,260,64]]
 const a=inp.a;a[0]=W;a[1]=H;a[3]=doc;a[4]=doc-H
 R.forEach((r,i)=>a.set(r,16+i*4)); for(let i=0;i<24;i++)a.set([0,0,1,1,4],160+i*5)
 console.log('shape',e.z_shape(sv.p,sv.n,si.p,si.n))
