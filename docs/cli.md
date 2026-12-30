@@ -37,7 +37,7 @@ zoop on "Office PC" tidy                          # close what was opened there
 zoop computers forget "Office PC"
 ```
 
-A part of the name is enough when only one fits. Window ids and refs belong to the computer they came from. With one linked computer and no help session, `zoop windows` means that computer; with several, Zoop asks which one.
+Use its whole name; `zoop computers` shows it. Window ids and refs belong to the computer they came from. Without `on`, `zoop windows` means the help session and never a linked computer.
 
 | Answer | Meaning |
 | --- | --- |
