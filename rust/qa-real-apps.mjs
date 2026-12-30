@@ -58,7 +58,7 @@ function works(title) {
   if (!win) return;
   // Windows lets nobody but the person take the front, except just after a key.
   const script = `Add-Type -Name U -Namespace Z -MemberDefinition '[DllImport("user32.dll")] public static extern void keybd_event(byte k, byte s, uint f, IntPtr e); [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h); [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();'
-$h = (Get-Process notepad | ? { $_.MainWindowTitle -match '${title}' } | select -First 1).MainWindowHandle
+for ($i = 0; !$h -and $i -lt 40; $i++) { if ($i) { Start-Sleep -Milliseconds 500 }; $h = (Get-Process notepad -ErrorAction SilentlyContinue | ? { $_.MainWindowTitle -match '${title}' } | select -First 1).MainWindowHandle }
 [Z.U]::keybd_event(0x12,0,0,0); [Z.U]::SetForegroundWindow($h) | Out-Null; [Z.U]::keybd_event(0x12,0,2,0); Start-Sleep 1; [Z.U]::GetForegroundWindow() -eq $h`;
   const there = execFileSync('powershell', ['-NoProfile', '-Command', script], { encoding: 'utf8' }).trim();
   console.log(`   [in front] ${title}: ${there}`);
