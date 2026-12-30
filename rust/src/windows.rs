@@ -314,8 +314,17 @@ pub fn shows_files(wid: usize) -> bool {
 
 /// Writes into cells of the sheet that an Excel window shows, as if they were typed there. A write
 /// through accessibility is no way: Excel takes it, says the new value, and the sheet stays empty.
-/// So this goes through Excel's own objects, those of this very window.
-pub fn excel_fill(wid: usize, cells: &[(String, String)], go: &dyn Fn() -> bool) -> Result<()> {
+/// So this goes through Excel's own objects, those of this very window. `read` is what the sheet was
+/// called when its cells were read. Then the cell `next` is chosen, as return does: true if it is.
+pub fn excel_fill(
+    wid: usize,
+    read: &[String],
+    cells: &[(String, String)],
+    next: Option<&str>,
+    go: &dyn Fn() -> bool,
+) -> Result<bool> {
+    use std::mem::ManuallyDrop;
+
     use ::windows::{
         Win32::{
             System::{
@@ -357,7 +366,15 @@ pub fn excel_fill(wid: usize, cells: &[(String, String)], go: &dyn Fn() -> bool)
             };
             let Err(e) = done else { return Ok(out) };
             let code = [e.code().0.cast_unsigned(), why.scode.cast_unsigned()];
-            let said = why.bstrDescription.to_string();
+            // They are ours to free.
+            let [said, ..] = unsafe {
+                [
+                    ManuallyDrop::take(&mut why.bstrDescription),
+                    ManuallyDrop::take(&mut why.bstrSource),
+                    ManuallyDrop::take(&mut why.bstrHelpFile),
+                ]
+            }
+            .map(|s| s.to_string());
             last = if code.iter().any(|c| BUSY.contains(c)) {
                 anyhow!(
                     "A cell is being typed into or Excel asks something. Press return or escape first"
@@ -376,8 +393,8 @@ pub fn excel_fill(wid: usize, cells: &[(String, String)], go: &dyn Fn() -> bool)
     fn object(of: &IDispatch, name: &str, with: &str) -> Result<IDispatch> {
         IDispatch::try_from(&ask(of, name, GET, with)?).context("Excel gave no answer")
     }
-    fn says(cell: &IDispatch) -> Result<String> {
-        Ok(BSTR::try_from(&ask(cell, "FormulaLocal", GET, "")?)
+    fn says(of: &IDispatch, name: &str) -> Result<String> {
+        Ok(BSTR::try_from(&ask(of, name, GET, "")?)
             .map(|s| s.to_string())
             .unwrap_or_default())
     }
@@ -392,16 +409,32 @@ pub fn excel_fill(wid: usize, cells: &[(String, String)], go: &dyn Fn() -> bool)
         object(&unsafe { IDispatch::from_raw(at) }, "ActiveSheet", "")
     };
     let sheet = sheet().map_err(|e| anyhow!("{e}. Nothing was typed."))?;
+    let name = says(&sheet, "Name")?;
+    ensure!(
+        read.is_empty() || read.iter().any(|r| r.contains(&name)),
+        "The sheet \"{name}\" is open now, not the one that was read. Nothing was typed. Read the window again."
+    );
     let one = |name: &str, text: &str| -> Result<()> {
         let cell = object(&sheet, "Range", name)?;
-        // A formula is given in English, as everywhere on the web, and else as it is typed here.
-        let english =
-            text.starts_with('=') && ask(&cell, "Formula", DISPATCH_PROPERTYPUT, text).is_ok();
-        if !english {
-            ask(&cell, "FormulaLocal", DISPATCH_PROPERTYPUT, text)?;
+        // A formula is given in English, as everywhere on the web, and else as it is typed here. An
+        // older Excel has no Formula2, which fills the cells below with what a formula gives.
+        let ways: &[&str] = match text.starts_with('=') {
+            true => &["Formula2", "Formula", "Formula2Local", "FormulaLocal"],
+            false => &["FormulaLocal"],
+        };
+        let mut done = Ok(VARIANT::default());
+        for way in ways {
+            done = ask(&cell, way, DISPATCH_PROPERTYPUT, text);
+            if done.is_ok() {
+                break;
+            }
+        }
+        if let Err(e) = done {
+            ensure!(!text.starts_with('='), "{e}. Look at the formula again");
+            return Err(e);
         }
         ensure!(
-            text.trim().is_empty() || !says(&cell)?.is_empty(),
+            text.trim().is_empty() || !says(&cell, "FormulaLocal")?.is_empty(),
             "Excel did not keep it"
         );
         Ok(())
@@ -414,7 +447,8 @@ pub fn excel_fill(wid: usize, cells: &[(String, String)], go: &dyn Fn() -> bool)
         ensure!(go(), "Access paused or ended. {before}");
         one(name, text).map_err(|e| anyhow!("{name} was not filled. {e}. {before}"))?;
     }
-    Ok(())
+    let choose = |name| ask(&object(&sheet, "Range", name)?, "Select", GET, "");
+    Ok(next.is_some_and(|name| choose(name).is_ok()))
 }
 
 /// Unicode keyboard input to the foreground focus (proven by keyboard_target).
@@ -2527,4 +2561,30 @@ pub mod awake {
             say(EVENT_OBJECT_HIDE);
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "needs a new sheet in Excel, the number of its window in ZOOP_WINDOW"]
+fn excel_keeps_what_it_is_given() -> Result<()> {
+    let wid = std::env::var("ZOOP_WINDOW")?.parse()?;
+    let table = "Book\tPrice\nTent, small\t45.17\nStove\t36.94\nTotal\t=SUM(B2:B3)";
+    let all: Vec<_> = crate::rows::grid((1, 1, 1), table, 1000)?
+        .into_iter()
+        .map(|(at, text)| (crate::rows::cell_name(at), text.to_owned()))
+        .collect();
+    let sheet = ["Sheet Sheet1".to_owned()];
+    ensure!(excel_fill(wid, &sheet, &all, Some("D1"), &|| true)?);
+    let one = |cell: &str, text: &str| [(cell.to_owned(), text.to_owned())];
+    // A formula that gives several, one that is emptied again, and one that cannot be.
+    excel_fill(wid, &sheet, &one("C1", "=SQRT(B2:B3)"), None, &|| true)?;
+    excel_fill(wid, &sheet, &one("A3", ""), None, &|| true)?;
+    let no = excel_fill(wid, &sheet, &one("B1", "=SUM("), None, &|| true).unwrap_err();
+    println!("{no}");
+    ensure!(no.to_string().starts_with("B1 was not filled."));
+    let other = ["Sheet Prices".to_owned()];
+    let no = excel_fill(wid, &other, &one("A1", "x"), None, &|| true).unwrap_err();
+    println!("{no}");
+    ensure!(no.to_string().contains("not the one that was read"));
+    Ok(())
 }

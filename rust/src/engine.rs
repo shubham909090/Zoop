@@ -318,7 +318,7 @@ fn input_result(d: &V, id: &str, reference: &str) -> V {
     } else {
         "unknown"
     };
-    let mut result = json!({"ok":true,"ref":reference,"windowId":id,"delivery":d["disposition"]["delivery"],"effect":d["effect"],"inputPath":path,"filled":d["filled"],"filledTo":d["to"]});
+    let mut result = json!({"ok":true,"ref":reference,"windowId":id,"delivery":d["disposition"]["delivery"],"effect":d["effect"],"inputPath":path,"filled":d["filled"],"filledTo":d["to"],"next":d["next"]});
     if d["foregroundRequested"] == true {
         result["foregroundRequested"] = json!(true);
     }
@@ -675,6 +675,9 @@ struct Window {
     chosen: HashSet<String>,
     /// The cells of a spreadsheet, by ref.
     cells: HashMap<String, rows::Cell>,
+    /// What says the name of the sheet that Excel showed.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    shown_sheet: Vec<String>,
     /// The title of a new document that is in no file yet.
     #[cfg(target_os = "macos")]
     unnamed: Option<String>,
@@ -3242,6 +3245,15 @@ impl Engine {
                 if crate::validation::excel(&owner.1) {
                     rows::excel(&mut d["tree"]);
                 }
+                #[cfg(windows)]
+                if owner.1.eq_ignore_ascii_case("winword.exe") && rows::has_document(&d["tree"]) {
+                    let (pid, wid) = (owner.0 as u32, window_number(&id).unwrap_or(0));
+                    let text = tokio::task::spawn_blocking(move || {
+                        crate::tidy::native::page_text(pid, wid)
+                    });
+                    let text = tokio::time::timeout(Duration::from_secs(4), text).await;
+                    rows::word(&mut d["tree"], text.ok().and_then(Result::ok).flatten());
+                }
                 let cut = rows::cut(&d["tree"]);
                 drop_clutter(&mut d["tree"]);
                 let sid = string(&d["snapshot_id"]).to_owned();
@@ -3317,6 +3329,11 @@ impl Engine {
                             rows::chosen_items(&d["tree"])
                         };
                     }
+                    w.shown_sheet = if crate::validation::excel(&owner.1) {
+                        rows::shown_sheet(&d["tree"])
+                    } else {
+                        Default::default()
+                    };
                     w.cells = if canvas || crate::validation::excel(&owner.1) {
                         rows::cells(&d["tree"])
                     } else {
@@ -4349,6 +4366,7 @@ impl Engine {
             "setValue" if crate::validation::excel(&owner.1) && w.cells.contains_key(reference) => {
                 let text = r["text"].as_str().context("Invalid text")?;
                 ensure!(text.len() <= 131072 && !text.contains('\0'), "Invalid text");
+                let next = rows::next_cell(w.cells[reference], text).map(rows::cell_name);
                 let all = rows::grid(w.cells[reference], text, 1000)?;
                 let all = all.into_iter();
                 let all: Vec<_> = all
@@ -4361,13 +4379,17 @@ impl Engine {
                 );
                 let go = move || system::safe() && !*cancel.borrow();
                 self.check()?;
-                tokio::task::spawn_blocking(move || crate::windows::excel_fill(wid, &all, &go))
-                    .await??;
+                let (read, then) = (w.shown_sheet.clone(), next.clone());
+                let moved = tokio::task::spawn_blocking(move || {
+                    crate::windows::excel_fill(wid, &read, &all, then.as_deref(), &go)
+                })
+                .await??;
                 json!({
                     "steps": [{"mechanism":"semantic_api","outcome":"succeeded","label":"Excel"}],
                     "disposition": {"delivery":"delivered_verified"},
                     "filled": count,
                     "to": last,
+                    "next": next.filter(|_| moved),
                 })
             }
             "setValue" => {

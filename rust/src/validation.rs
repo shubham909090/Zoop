@@ -371,6 +371,10 @@ pub fn canvas(app: &str) -> bool {
 pub fn excel(app: &str) -> bool {
     cfg!(windows) && app.eq_ignore_ascii_case("excel.exe")
 }
+/// They have a ribbon of buttons over what they show.
+pub fn office(app: &str) -> bool {
+    ["excel.exe", "winword.exe", "powerpnt.exe"].contains(&app.to_lowercase().as_str())
+}
 /// Its cells are filled by their names, a whole table at once.
 pub fn sheet(app: &str) -> bool {
     canvas(app) || excel(app)

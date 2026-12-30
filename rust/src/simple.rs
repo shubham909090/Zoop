@@ -1723,6 +1723,63 @@ fn a_share_is_the_same_on_every_calculator() {
         assert_eq!(shares(sum), same);
     }
 }
+/// Office on Windows lists its bars first, with a hundred buttons, and then what the window is for.
+fn content_first(all: &mut Vec<V>) {
+    let inside = |c: &V| c["inside"].as_u64().unwrap_or(0) as usize;
+    let (mut content, mut bars) = (vec![], vec![]);
+    let mut i = 0;
+    while i < all.len() {
+        let size = inside(&all[i]) + 1;
+        if all[i]["role"] == "toolbar" && size < all.len() {
+            // It is not inside of these any more.
+            for (at, c) in &mut content {
+                if *at + inside(c) >= i && inside(c) >= size {
+                    c["inside"] = json!(inside(c) - size);
+                    *at += size;
+                }
+            }
+            bars.extend(all.iter().skip(i).take(size).cloned());
+            i += size;
+        } else {
+            content.push((i, all[i].clone()));
+            i += 1;
+        }
+    }
+    *all = content.into_iter().map(|(_, c)| c).chain(bars).collect();
+}
+#[test]
+fn the_sheet_comes_before_the_buttons() {
+    let part =
+        |role: &str, name: &str, inside: usize| json!({"role":role,"name":name,"inside":inside});
+    let mut all = vec![
+        part("window", "Book1", 8),
+        part("group", "Dock", 3),
+        part("toolbar", "Ribbon", 2),
+        part("toolbar", "Quick Access", 1),
+        part("button", "Save", 0),
+        part("toolbar", "Status Bar", 0),
+        part("group", "Sheet1", 2),
+        part("cell", "A1", 0),
+        part("cell", "B1", 0),
+    ];
+    content_first(&mut all);
+    let all: Vec<_> = all
+        .iter()
+        .map(|c| (string(&c["name"]), c["inside"].as_u64().unwrap()))
+        .collect();
+    let is = [
+        ("Book1", 4),
+        ("Dock", 0),
+        ("Sheet1", 2),
+        ("A1", 0),
+        ("B1", 0),
+        ("Ribbon", 2),
+        ("Quick Access", 1),
+        ("Save", 0),
+        ("Status Bar", 0),
+    ];
+    assert_eq!(all, is);
+}
 type Behind = ((String, String), std::collections::HashSet<String>);
 /// What is in the menu that is open over a window. A Mac tells of it inside of the window.
 fn open_menu(all: &[V]) -> Option<Vec<V>> {
@@ -3111,6 +3168,9 @@ impl Simple {
         if MAC && self.app == "Preview" && !panel && find.is_empty() {
             out += KEEPS;
         }
+        if crate::validation::office(&self.app) && !panel {
+            content_first(&mut all);
+        }
         let canvas = crate::validation::sheet(&self.app) && !panel;
         if canvas && title == self.app {
             out += TEMPLATES;
@@ -3129,6 +3189,17 @@ impl Simple {
                 // The heading over some templates. It is no control, and has the name of one.
                 if c["role"] == "list" && is(c, "disabled") {
                     c["ref"] = V::Null;
+                }
+            }
+            // The letters and numbers at the edge of a sheet read like what is in its cells.
+            if crate::validation::excel(&self.app) {
+                for c in &mut all {
+                    let name = string(&c["name"]);
+                    let edge = name.chars().all(|x| x.is_ascii_uppercase())
+                        || name.chars().all(|x| x.is_ascii_digit());
+                    if c["role"] == "cell" && !c["cell"].is_string() && edge {
+                        (c["ref"], c["name"]) = (V::Null, V::Null);
+                    }
                 }
             }
             // Several tables on a sheet have an A1 each.
@@ -6146,18 +6217,34 @@ impl Simple {
         Ok(found)
     }
     /// Fills a spreadsheet from one cell on.
-    async fn fill(&mut self, first: &Control, text: &str) -> Result<String> {
-        let ask = json!({"op":"setValue","ref":first.reference,"text":text});
+    async fn fill(&mut self, first: &Control, text: &str, enter: bool) -> Result<String> {
+        let excel = crate::validation::excel(&self.app);
+        // Return goes on to the cell below, and the next text goes there.
+        let line = if excel && enter && !text.ends_with(['\n', '\t']) {
+            "\n"
+        } else {
+            ""
+        };
+        let ask = json!({"op":"setValue","ref":first.reference,"text":format!("{text}{line}")});
         let done = self.act(first, ask).await?;
         self.boxed = None;
-        Ok(match done["filled"].as_u64() {
+        let stayed = excel && enter && done["next"].is_null();
+        let said = match done["filled"].as_u64() {
             Some(n) if n > 1 => format!(
                 "Filled {n} cells, {} to {}.",
                 first.cell,
                 string(&done["filledTo"])
             ),
-            _ => format!("Typed into {}.", first.cell),
-        })
+            _ => {
+                let cell = done["filledTo"].as_str().filter(|c| !c.is_empty());
+                format!("Typed into {}.", cell.unwrap_or(&first.cell))
+            }
+        };
+        let stayed = match stayed {
+            true => " For the next cell, say its name as control.",
+            false => "",
+        };
+        Ok(said + stayed)
     }
     /// Types into a dropdown and leaves it, which is when its app takes the text. In a panel return
     /// would press its main button.
@@ -6634,7 +6721,7 @@ impl Simple {
             .filter(|c| !c.cell.is_empty() && crate::validation::sheet(&self.app))
             && !text.trim().is_empty()
         {
-            let done = self.fill(c, &text).await?;
+            let done = self.fill(c, &text, enter).await?;
             return self.after(&done, 250).await;
         }
         if let Some(c) = into.as_ref().filter(|c| is_field(&c.role)) {

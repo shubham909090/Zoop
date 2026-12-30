@@ -362,6 +362,37 @@ pub fn excel(n: &mut V) {
         excel(c);
     }
 }
+/// Word says of a document only that it has pages, and each of them looks like an empty box. With
+/// its text it is a text box like that of any other editor. When it cannot be read, it is none.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn word(n: &mut V, text: Option<String>) -> bool {
+    if role(n) == "document" {
+        n["children"] = json!([]);
+        if let Some(text) = text {
+            // Word ends a line with \r, a cell of a table with \u{7} and a page with \u{c}.
+            let text = text
+                .replace("\r\n", "\n")
+                .replace(['\r', '\u{b}', '\u{c}'], "\n");
+            let text = text.replace('\u{7}', "\t");
+            n["role"] = json!("textarea");
+            n["value"] = json!(text.strip_suffix('\n').unwrap_or(&text));
+        }
+        return true;
+    }
+    let mut inside = n["children"].as_array_mut().into_iter().flatten();
+    inside.any(|c| word(c, text.clone()))
+}
+/// Excel calls what the cells of the open sheet are in "Sheet Prices", in the words of the person.
+pub fn shown_sheet(tree: &V) -> Vec<String> {
+    let mut all = vec![];
+    all_in(tree, &mut all);
+    let open = |n: &&V| {
+        let states = n["states"].as_array();
+        n["role"] == "group" && states.is_some_and(|s| s.iter().any(|s| s == "selected"))
+    };
+    let all = all.into_iter().filter(open);
+    all.map(|n| string(&n["name"]).to_owned()).collect()
+}
 /// The items of a list that are chosen already. To choose one again does nothing, and a person who
 /// clicks it means something: Office opens what its start screen has there.
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -424,6 +455,20 @@ pub fn grid((table, left, top): Cell, text: &str, most: usize) -> Result<Vec<(Ce
         "That is more than {most} cells, so nothing was typed. Fill them in parts."
     );
     Ok(out)
+}
+/// Where a person is who typed this from a cell on: below it after return, next to it after tab.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn next_cell((table, left, top): Cell, text: &str) -> Option<Cell> {
+    let row = top + text.matches('\n').count() as u32;
+    if text.trim().is_empty() {
+        return None;
+    }
+    let last = text.rsplit('\n').next()?;
+    match text.chars().last()? {
+        '\n' => Some((table, left, row)),
+        '\t' => Some((table, left + last.matches('\t').count() as u32, row)),
+        _ => None,
+    }
 }
 /// The same with the ref of each cell.
 pub fn block<'a>(
@@ -775,6 +820,33 @@ mod tests {
         n("statictext", s)
     }
     #[test]
+    fn a_document_of_word_has_its_text() {
+        let tree = json!({"role":"window","children":[{"role":"group","children":[
+            {"role":"document","name":"Letter","ref_id":"@1","children":[
+                {"role":"unknown","children":[{"role":"textfield","name":"Page 1 content","ref_id":"@2"}]}]}]},
+            {"role":"button","name":"Save"}]});
+        let read = |text: Option<&str>| {
+            let mut tree = tree.clone();
+            assert!(word(&mut tree, text.map(str::to_owned)));
+            assert_eq!(tree["children"][1]["name"], "Save");
+            tree["children"][0]["children"][0].take()
+        };
+        let one = read(Some("Dear Ana,\rthe books are here.\r"));
+        assert_eq!(one["value"], "Dear Ana,\nthe books are here.");
+        assert_eq!(
+            (&one["role"], &one["ref_id"]),
+            (&json!("textarea"), &json!("@1"))
+        );
+        assert_eq!(read(Some("\r"))["value"], "");
+        // Never called empty when that is not known.
+        let one = read(None);
+        assert_eq!(
+            (&one["role"], &one["value"]),
+            (&json!("document"), &V::Null)
+        );
+        assert!(!one.to_string().contains("Page 1"));
+    }
+    #[test]
     fn a_sheet_of_excel_is_read_and_filled_like_one_of_numbers() -> Result<()> {
         let cell = |name: &str, value: &str, id: &str| json!({"role":"cell","name":name,"value":value,"ref_id":id});
         let mut tree = json!({"role":"window","children":[{"role":"table","name":"Sheet1","children":[
@@ -803,6 +875,17 @@ mod tests {
         ];
         assert_eq!(all, is.map(|(at, t)| (at.to_owned(), t)));
         assert_eq!(grid(cells["@1"], "", 9)?.len(), 1);
+        let next = |text| next_cell((1, 2, 3), text).map(cell_name);
+        for (text, cell) in [
+            ("Ana", None),
+            ("Ana\n", Some("B4")),
+            ("Ana\t5\r\nBen\t6\r\n", Some("B5")),
+            ("Ana\t", Some("C3")),
+            ("Ana\t5\nBen\t", Some("C4")),
+            ("\n", None),
+        ] {
+            assert_eq!(next(text).as_deref(), cell, "{text:?}");
+        }
         assert!(grid(cells["@1"], "1\t2\t3", 2).is_err());
         Ok(())
     }
