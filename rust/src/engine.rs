@@ -2658,9 +2658,10 @@ impl Engine {
                 self.pages_before(string(&r["for"]), "", &before).await?;
             }
             let since = crate::tidy::Since::now();
-            // Which app shows a file or a page is only known afterwards.
-            let of = if path || page { "" } else { name };
-            let mut hold = behind
+            // Which app shows a file is only known afterwards.
+            let of = if path { "" } else { name };
+            // Settings shows no page when it loses the front this early.
+            let mut hold = (behind && !page)
                 .then(|| crate::tidy::Hold::new(&before, of))
                 .flatten();
             let app = tokio::task::spawn_blocking(move || {

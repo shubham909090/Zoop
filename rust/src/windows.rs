@@ -830,6 +830,11 @@ pub fn front() -> (usize, u32) {
     unsafe { GetWindowThreadProcessId(front, Some(&mut pid)) };
     (front.0 as usize, pid)
 }
+/// The frame of a Store app that is not in it yet.
+pub fn empty_frame(wid: usize) -> bool {
+    class(::windows::Win32::Foundation::HWND(wid as *mut _)) == "ApplicationFrameWindow"
+        && inside(wid, "Windows.UI.Core.CoreWindow").is_none()
+}
 /// A person who types stays where they are. With one of these they choose another window.
 pub fn goes_elsewhere() -> bool {
     use ::windows::Win32::UI::Input::KeyboardAndMouse::{

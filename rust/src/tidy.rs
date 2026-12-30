@@ -241,8 +241,9 @@ impl Hold {
                 return false;
             }
             let (front, pid) = crate::windows::front();
-            // A Store app that loses the front while it starts never gets its window.
-            if front != wid && pid != 0 && !others.contains(&pid) && !native::unframed(front) {
+            // A Store app that loses the front while it starts can stay without its window.
+            let taken = front != wid && pid != 0 && !others.contains(&pid);
+            if taken && !native::unframed(front) && !crate::windows::empty_frame(front) {
                 let _own = Own::new();
                 if times > 20 || !crate::windows::come(wid) {
                     return false;
