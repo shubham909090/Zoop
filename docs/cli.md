@@ -5,6 +5,7 @@ New here? Start with the [short page](../cli/README.md). This one covers every m
 | Target | Start | Inspect | Agent bridge |
 | --- | --- | --- | --- |
 | Another computer, CLI helper | `zoop join` | `zoop peer session` | `zoop peer mcp` |
+| A linked computer | `zoop computers` | `zoop on "NAME" session` | `zoop mcp` (with `computer`) or `zoop mcp local` (with `use_computer`) |
 | This computer, CLI only | `zoop here start` | `zoop here session` | `zoop here mcp` |
 | Another computer, desktop helper | Join in the app | `zoop session` | `zoop mcp` |
 | This computer, desktop controls | `zoop local start` (starts the app in the background; choose **Always allow** once) | `zoop local session` | Use the local CLI |
@@ -18,6 +19,34 @@ Keep the same prefix throughout a task. A missing peer never redirects a command
 - **Both apps running?** Set `PAIRKITE_PROFILE` to the absolute profile folder of the intended app before starting your agent. The clients refuse to guess between multiple profiles. Run `zoop session` to confirm the target and permissions before acting.
 
 The apps share the remote protocol. History and saved devices stay in the profile where you made them. A standalone helper uses a fresh invite.
+
+## Linked computers
+
+Computers that are linked once can be used at any time, without an invite and without **Allow**. This needs the Zoop app on both, version 0.9 or newer. [How to link them](guide.md#your-own-computers)
+
+```sh
+zoop computers                                    # name, system, online or not, what is allowed
+zoop computers add 7K4M-92QX                      # the code Zoop shows there; its user presses Allow once
+zoop on "Office PC" windows --group
+zoop on "Office PC" launch "Excel"
+zoop on "Office PC" snapshot w-1 --query Total
+zoop on "Office PC" files send ./report.xlsx      # to its Downloads/Zoop, or give a folder
+zoop on "Office PC" files fetch "~/Desktop/a.pdf"
+zoop on "Office PC" terminal "dir"                # when commands are allowed there
+zoop on "Office PC" tidy                          # close what was opened there
+zoop computers forget "Office PC"
+```
+
+A part of the name is enough when only one fits. Window ids and refs belong to the computer they came from. With one linked computer and no help session, `zoop windows` means that computer; with several, Zoop asks which one.
+
+| Answer | Meaning |
+| --- | --- |
+| `COMPUTER_OFFLINE` | Asleep, off, nobody logged in, or no internet. Nothing was done. |
+| `COMPUTER_LOCKED` | Its screen is locked. Files and commands still work when they are allowed. |
+| `NOT_ALLOWED` | That switch is off. Its user can turn it on there, on the page of this computer. |
+| `STOPPED_THERE` | The person there pressed **Stop**. |
+| `CONNECTION_LOST` | The step may be done or not. Look before going on. |
+| `NEEDS_HELP_SESSION` | Watching live, recording and administrator commands need an invite. |
 
 ## Help another computer
 

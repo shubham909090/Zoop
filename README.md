@@ -55,21 +55,32 @@ Has your model got vision? Add `--vision` and it can also take a screenshot and 
 
 An 8B model did all of these in our test. With a bigger one, ask for more: *"Click through the sign-up form in Chrome and tell me what breaks."*
 
-## Help on another computer
+## All your computers, from one
 
-Zoop is also **AnyDesk for AI agents**. Your agent can help on a friend's or customer's computer, and they don't need an AI subscription.
+Link your computers once, and your agent can work on any of them: *"Take the report from the office PC and put it in Numbers here."*
 
-1. On the computer getting help, choose **Create invite** and send it privately. It works for 15 minutes.
-2. On yours, paste it into **Give help** and choose **Join**. Compare the six digits on a call.
-3. The owner chooses what to allow: see screens, use apps, run commands, share files. They see a banner the whole time, and can take control or end it at any moment.
+1. On the computer to be used, open Zoop and choose **Show code**.
+2. On yours, type that code into Zoop, or give it to your agent.
+3. Press **Allow** there, once, and choose what is permitted.
 
-Saved computers skip the invite, and the owner still approves every connection. Zoop connects the two directly, or through an [encrypted fallback](docs/guide.md#networking).
+From then on it is simply there, also after a restart, whenever it is on and somebody is logged in. It never asks again, unless you want it to: each computer has a page with switches for seeing, using apps, copying files, running commands and **Ask me first**. While another computer works there, a small sign says so, with **Stop**.
+
+```sh
+zoop computers                                   # which there are, and whether they are online
+zoop on "Office PC" windows --group              # any command, on that one
+zoop on "Office PC" files fetch "~/report.xlsx"  # copy a file here
+```
+
+It goes between a Mac and a Windows PC as well, and each link is between two computers only: nobody gets on to the next one through it.
+
+**Helping somebody?** Zoop is also AnyDesk for AI agents. They choose **Create an invite**, you paste it, and they allow what they want to. They see a banner the whole time, can take control or end it, and don't need an AI subscription. [More about help sessions](docs/guide.md#pair-once)
 
 ## Before you say Allow
 
 - **It can read any open window**, also behind others. Close private ones first. With an online model, what it reads goes to that company.
 - **It can send messages, delete things and change settings** without asking again. Passwords, codes and payments stay with you.
 - **Running commands** gives an agent your account's rights. Ending a session cannot undo a change.
+- **A linked computer comes in without asking.** Link only computers you trust, and remove one you no longer do.
 
 [Privacy](PRIVACY.md) (no accounts, no tracking) · [Security](SECURITY.md)
 

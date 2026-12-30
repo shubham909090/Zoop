@@ -2,12 +2,40 @@
 
 Older installs may appear as Pairkite or WindowHarbor. The owner approves access in [Zoop](../README.md#start-in-a-minute) or the older Electron app (0.6.x). Helpers can join from either app or the [standalone Node CLI](cli.md). Use a fresh invite when changing apps. Older clients may lack live viewing, audio or worker assignments.
 
+## Your own computers
+
+Link them once. After that your agent can work on either, without an invite and without **Allow**.
+
+1. On the computer to be used, open Zoop and choose **Show code**. The code works once, for ten minutes.
+2. On the other computer, type it under **Use another computer from here** and press **Link**. Or tell your agent the code: it runs `zoop computers add 7K4M-92QX`.
+3. Back on the first one, choose what is permitted and press **Allow**. This is the only time.
+
+Zoop now starts when you log in on that computer, in the background, so it can be reached. You can turn that off in **Settings**. There is also **Keep this computer awake**: a computer that sleeps, is off or has nobody logged in cannot be used.
+
+**Your computers** on the home screen shows each one: online, locked, offline, or working here now. Click one to rename it, to see what you can do there, and to change what it may do here:
+
+| Switch | What it allows |
+| --- | --- |
+| See your windows | Read open windows, also behind others |
+| Use your apps | Click, type and open things. This includes a terminal app. |
+| Copy files | To and from this computer, in your account |
+| Run commands | As you, without asking |
+| Ask me first | A question each time it starts to work here. Your yes lasts until it did nothing for 30 minutes. |
+
+To use two computers in both directions, link them and turn on the switches on each side. A link is between two computers. If A can use B, and B can use C, A gets no way to C.
+
+While another computer works on yours, a small sign says which one and what it does. **Stop** ends it at once. From then on it has to ask you first, until you turn that off on its page. When the computer is locked, only copying files and commands work. Watching live, recording and administrator commands need a help session.
+
+**For agents:** put `zoop on "Office PC"` in front of any command that works as `zoop local`, for example `zoop on "Office PC" snapshot w-1`. The `remote_*` tools take `computer: "Office PC"`. The plain tools (`zoop mcp local`) get `use_computer` and `copy_file` as soon as a computer is linked.
+
 ## Pair once
 
-1. The person receiving help chooses **Create invite**. Send the private invite directly to the helper. It expires after 15 minutes.
-2. The helper pastes it under **Give help** and presses **Join** or Enter. Compare the six digits on a trusted call. Decline if they differ.
+This is for helping another person, once or often.
+
+1. The person receiving help chooses **Create an invite**. Send the private invite directly to the helper. It expires after 15 minutes.
+2. The helper pastes it under **Use another computer from here** and presses **Join** or Enter. Compare the six digits on a trusted call. Decline if they differ.
 3. The host chooses access. To run several commands with one approval, enable **Run commands** and leave **For this session** on. To review each request separately, switch **For this session** off. Press **Allow session commands** or **Allow** to start.
-4. Leave **Remember this helper** on to reuse the pairing. The helper can turn off **Remember computers I help** under **Settings**.
+4. **Remember this computer** is on: the two computers are linked with exactly these choices, and nobody is asked the next time. Turn it off to allow this one session. You can change or remove it later on the home screen. With an older version, or the command line, on the other side it is called **Remember this helper**, and each new session still needs **Allow**.
 
 The 26-character invite lets the computers find each other and prove they have the same private key. The six digits let you double-check the connection with the other person. Treat the invite like a temporary password.
 
@@ -20,6 +48,8 @@ For work in one project, turn on **Run commands** and use **Choose folder** at a
 To quit a Mac app on request, use `zoop window quit w-123 "Test Editor"` with its actual ID and exact name. It asks the whole app to quit normally. Check `confirmed`. A pending request may be waiting for a save decision.
 
 ## Return to a saved computer
+
+Linked computers need none of this. It is for devices saved with a version before 0.9, or with the command line on the other side.
 
 The host chooses **Get help** next to the helper in **Saved**. The helper chooses **Help** next to the host. If the helper tried first, wait for the host to be ready and use **Try again**. The saved device key replaces the invitation. Review the preselected permissions. **Allow session commands** grants shell access for this session without further prompts. To avoid this, turn off **Run commands** before pressing **Allow**. Opening the app alone grants no access.
 
