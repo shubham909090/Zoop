@@ -41,7 +41,7 @@ function zoop(...args) {
 }
 const start = (...args) => (win || args.length > 1
   ? spawn(app, args, { detached: true, stdio: 'ignore' }).unref()
-  : execFileSync('open', ['-g', '-a', '/Applications/Zoop.app', '--args', ...args]));
+  : execFileSync('open', ['-n', '-g', '-a', '/Applications/Zoop.app', '--args', ...args]));
 const stopUsual = () => (win
   ? execFileSync('powershell', ['-NoProfile', '-Command', `Get-CimInstance Win32_Process -Filter "Name='zoop.exe'" | ? { $_.CommandLine -notmatch 'user-data-dir|mcp' } | % { Stop-Process -Id $_.ProcessId -Force }`])
   : execFileSync('sh', ['-c', `ps -axo pid=,command= | grep -E '^ *[0-9]+ /Applications/Zoop[.]app/Contents/MacOS/zoop( |$)' | grep -v user-data-dir | awk '{print $1}' | xargs kill`]));
@@ -126,6 +126,11 @@ if (win) {
   await pause(1500);
   start('--background');
   start(`--user-data-dir=${mine}`, '--background');
+  // macOS asks each of them about the local network, in front of everything else.
+  for (let i = 0; i < 12; i++) {
+    await pause(1000);
+    try { execFileSync('osascript', ['-e', 'tell application "System Events" to tell process "UserNotificationCenter" to click button "Allow" of window 1'], { stdio: 'ignore', timeout: 10_000 }); console.log('  allowed the local network'); } catch { /* No question on the screen. */ }
+  }
 }
 
 // ---- use it

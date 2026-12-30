@@ -46,6 +46,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <key>LSUIElement</key><true/>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSAccessibilityUsageDescription</key><string>Read and interact with windows during an approved session.</string>
+<key>NSLocalNetworkUsageDescription</key><string>Your own computers reach each other directly on the same network. Without it they still connect, over the internet.</string>
 <key>NSMicrophoneUsageDescription</key><string>Share your microphone only when you enable it for live viewing and approved recordings.</string>
 <key>NSAudioCaptureUsageDescription</key><string>Include computer sound only in recordings you allow.</string>
 <key>NSScreenCaptureUsageDescription</key><string>Share displays only after you approve screen sharing.</string>

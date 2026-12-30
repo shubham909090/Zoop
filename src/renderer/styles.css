@@ -866,7 +866,7 @@ button:active:not(:disabled) { transform:scale(.985); }
 .local-now .live-dot { color: var(--ok-dot); }
 .join input.plain:not(:placeholder-shown) { -webkit-text-security: none; letter-spacing: .06em; text-transform: uppercase; }
 .sas.link-code { font-size: clamp(38px, 11vw, 56px); letter-spacing: .06em; padding-left: .06em; user-select: all; }
-[data-view="link-code"] .secondary, [data-view="link-wait"] .secondary { min-width: 120px; margin-top: 18px; }
+[data-view="link-wait"] .secondary { min-width: 120px; margin-top: 18px; }
 [data-view="link-allow"] .lead { margin-bottom: 16px; }
 .computer-page { width: var(--col); max-width: 100%; display: flex; flex-direction: column; align-items: center; }
 .computer-page section { width: 100%; display: flex; flex-direction: column; align-items: center; margin-top: 22px; }

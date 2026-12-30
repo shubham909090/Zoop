@@ -266,6 +266,11 @@ export function computersView(api: HarborApi, page: Page) {
   tie('c', () => void saveLets());
   $('code-start').onclick = () => void showCode();
   $('code-stop').onclick = () => leaveCode();
+  $('code-copy').onclick = () => {
+    void api.copy($('link-code').textContent ?? '');
+    $('code-copy').textContent = 'Copied';
+    setTimeout(() => ($('code-copy').textContent = 'Copy code'), 2000);
+  };
   $('link-yes').onclick = (event) => event.isTrusted && void reply(true);
   $('link-no').onclick = () => void reply(false);
   $('link-stop').onclick = () => {

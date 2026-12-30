@@ -377,14 +377,20 @@ async fn line(app: &App, id: &str, name: &str) -> Result<Connection> {
     let to: PublicKey = id.parse().ok().context("computers.json is damaged")?;
     // Heard of a moment ago, but its address is not known yet: right after linking, or after it
     // was started. That is not offline.
-    let lately = book()?.row(id).is_some_and(|r| now().saturating_sub(r["seen"].as_u64().unwrap_or(0)) < 120_000);
+    let lately = book()?
+        .row(id)
+        .is_some_and(|r| now().saturating_sub(r["seen"].as_u64().unwrap_or(0)) < 120_000);
     let until = Instant::now() + SECOND * 12;
     let c = loop {
         let call = timeout(until - Instant::now(), ep.connect(to, LINK)).await;
         if let Ok(Ok(c)) = call {
             break c;
         }
-        ensure!(lately && until > Instant::now() + SECOND * 2, "{}", offline(name));
+        ensure!(
+            lately && until > Instant::now() + SECOND * 2,
+            "{}",
+            offline(name)
+        );
         tokio::time::sleep(SECOND).await;
     };
     links
@@ -1535,6 +1541,10 @@ pub fn give_up(app: &App) {
 }
 /// Types in the code that another computer shows. `mine` is what that one may do here in return.
 pub async fn add(app: &App, said: &str, mine: &V) -> Result<V> {
+    ensure!(
+        !["WH1-", "WH2-"].iter().any(|w| said.trim().starts_with(w)),
+        "That is an invite, for one help session. To link the computer, choose Show code in Zoop there and use that code. (INVALID_CODE)"
+    );
     let code = read_code(said).context(
         "That is no link code. It has eight letters and digits, like 7K4M-92QX. (INVALID_CODE)",
     )?;
@@ -1722,7 +1732,10 @@ mod tests {
         let no = say_which(&windows).unwrap_err().to_string();
         assert!(no.contains("Office PC") && no.ends_with("(WHICH_COMPUTER)"));
         let session = say_which(&json!({"kind":"session"}))?.unwrap();
-        assert_eq!((&session["connected"], &session["computers"][0]), (&json!(false), &json!("Office PC")));
+        assert_eq!(
+            (&session["connected"], &session["computers"][0]),
+            (&json!(false), &json!("Office PC"))
+        );
         Ok(())
     }
     #[test]

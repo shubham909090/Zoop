@@ -27,8 +27,28 @@ UninstPage instfiles
 Section
   SetShellVarContext current
   SetRegView 64
-  IfFileExists "$INSTDIR\*.*" exists
   Call RequireWebView2
+  IfFileExists "$INSTDIR\zoop.exe" 0 fresh
+  ; An older Zoop is closed and replaced. Settings and linked computers are kept elsewhere.
+  ; Get-Process does not see the paths of 64-bit programs from this 32-bit one.
+  nsExec::Exec `powershell -NoProfile -Command "Get-CimInstance Win32_Process | Where-Object { $$_.ExecutablePath -like \"$INSTDIR\*\" -or $$_.ExecutablePath -like \"$APPDATA\Zoop Lab\Updates\*\" } | ForEach-Object { Stop-Process -Id $$_.ProcessId -Force }"`
+  Pop $0
+  StrCpy $1 0
+  free:
+    ClearErrors
+    Delete "$INSTDIR\zoop.exe"
+    Delete "$INSTDIR\cli\zoop.exe"
+    Delete "$INSTDIR\WebView2Loader.dll"
+    Delete "$INSTDIR\agent-desktop-win32-x64.exe"
+    Delete "$INSTDIR\PairkitePoint.exe"
+    IfErrors 0 copy
+    IntOp $1 $1 + 1
+    IntCmp $1 20 inuse
+    Sleep 500
+    Goto free
+  fresh:
+  IfFileExists "$INSTDIR\*.*" exists
+  copy:
   SetOutPath "$INSTDIR"
 !ifdef ZOOP_DISTRIBUTION
   !define SRC "../release/signed/win32-x64"
@@ -59,13 +79,15 @@ Section
   CreateShortcut "$SMPROGRAMS\${PRODUCT}.lnk" "$INSTDIR\zoop.exe"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${UNINSTALL_KEY}" "DisplayName" "${PRODUCT}"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${UNINSTALL_KEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
-!ifdef ZOOP_DISTRIBUTION
   IfSilent done
   ExecShell "open" "$INSTDIR\zoop.exe"
-!endif
   Goto done
+  inuse:
+  MessageBox MB_OK "${PRODUCT} is still in use. Close it, then run this again." /SD IDOK
+  SetErrorLevel 1
+  Abort
   exists:
-  MessageBox MB_OK "Remove the previous ${PRODUCT} installation first." /SD IDOK
+  MessageBox MB_OK "There are other files in $INSTDIR. Move them away, then run this again." /SD IDOK
   SetErrorLevel 1
   Abort
   done:

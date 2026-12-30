@@ -727,7 +727,8 @@ impl Local {
     /// What was sent together with a step that failed was meant for after that step, maybe even
     /// for another computer. So it is not done.
     async fn step(&self, sent: std::time::Instant, name: &str, args: &V) -> Told {
-        if let Some(refused) = simple::together(&mut self.place.lock().unwrap().failed, sent, name) {
+        if let Some(refused) = simple::together(&mut self.place.lock().unwrap().failed, sent, name)
+        {
             return refused;
         }
         let done = self.act(sent, name, args).await;
@@ -869,7 +870,11 @@ impl Local {
         };
         let all = linked();
         let name = |p: &Option<String>| match p {
-            Some(id) => all.iter().find(|f| f.id == *id).map(|f| f.name.clone()).unwrap_or_default(),
+            Some(id) => all
+                .iter()
+                .find(|f| f.id == *id)
+                .map(|f| f.name.clone())
+                .unwrap_or_default(),
             None => "this computer".to_owned(),
         };
         Ok(format!(
@@ -1763,10 +1768,16 @@ async fn what_was_sent_with_a_failed_move_is_not_done_where_it_was() {
         place: Default::default(),
     };
     let sent = std::time::Instant::now();
-    let no = l.step(sent, "use_computer", &json!({"name":"Nowhere at all"})).await;
+    let no = l
+        .step(sent, "use_computer", &json!({"name":"Nowhere at all"}))
+        .await;
     assert!(no.2 && no.0.contains("Nowhere at all"), "{}", no.0);
     for name in ["open_app", "type_text", "use_computer", "clean_up"] {
         let then = l.step(sent, name, &json!({"name":"this computer"})).await;
-        assert!(then.2 && then.0.starts_with("Not done"), "{name}: {}", then.0);
+        assert!(
+            then.2 && then.0.starts_with("Not done"),
+            "{name}: {}",
+            then.0
+        );
     }
 }
