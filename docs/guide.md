@@ -22,7 +22,7 @@ Zoop now starts when you log in on that computer, in the background, so it can b
 | Run commands | As you, without asking |
 | Ask me first | A question each time it starts to work here. Your yes lasts until it did nothing for 30 minutes. |
 
-To use two computers in both directions, link them and turn on the switches on each side. A link is between two computers. If A can use B, and B can use C, A gets no way to C.
+To use two computers in both directions, link them and turn on the switches on each side. Until then the one that uses the other gives nothing in return: the computer you work on cannot see, open or change anything on yours. A link is between two computers and is not passed on. If A can use B, and B can use C, Zoop gives A no way to C. Only somebody who may use a terminal or run commands on B can do there all that you can, also use B's own links.
 
 A Mac asks once whether Zoop may find devices on your local network. With **Allow** two computers in the same place talk directly, which is faster. Without it they still connect, over the internet.
 
