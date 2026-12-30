@@ -5807,10 +5807,22 @@ impl Simple {
         let wins = self.windows().await?;
         let title = |w: &V| (string(&w["windowId"]).to_owned(), w["title"].clone());
         let titles: HashMap<String, V> = wins.iter().map(title).collect();
-        self.engine(json!({"op":"press","windowId":folder,"key":key}))
-            .await?;
+        let press = json!({"op":"press","windowId":folder,"key":key});
+        // Finder can miss a key right after it went to a folder. A document opens only once.
+        #[cfg(target_os = "macos")]
+        let mut more = match self.picked.as_slice() {
+            [one] => {
+                let mut more = press.clone();
+                more["picked"] = json!(one);
+                Some(more)
+            }
+            _ => None,
+        };
+        #[cfg(not(target_os = "macos"))]
+        let mut more: Option<V> = None;
+        self.engine(press).await?;
         let done = format!("Opened \"{file}\".{again}");
-        let start = tokio::time::Instant::now();
+        let mut start = tokio::time::Instant::now();
         let mut other = None;
         while start.elapsed() < Duration::from_secs(9) {
             tokio::time::sleep(Duration::from_millis(200)).await;
@@ -5859,6 +5871,15 @@ impl Simple {
                     continue;
                 }
                 return Ok(self.of_file(format!("{done}\n{}", now?)));
+            }
+            // Nothing came of it.
+            let as_before = |w: &V| titles.get(string(&w["windowId"])) == Some(&w["title"]);
+            if start.elapsed() > Duration::from_millis(2500)
+                && let Some(more) = more.take()
+                && wins.iter().all(as_before)
+            {
+                self.engine(more).await?;
+                start = tokio::time::Instant::now();
             }
             // Its window has another name.
             if other.is_none() && start.elapsed() > Duration::from_secs(3) {

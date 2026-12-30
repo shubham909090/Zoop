@@ -407,10 +407,10 @@ impl Simple {
         Ok(one(self))
     }
     /// Reads the list until this is in it, or not any more. What was made or got a new name is
-    /// selected, so Finder tells its full path.
+    /// selected, so Finder tells its full path. `key` is what this was asked with.
     #[cfg(target_os = "macos")]
-    async fn until(&mut self, id: &str, path: &str, there: bool) -> Result<()> {
-        let start = tokio::time::Instant::now();
+    async fn until(&mut self, id: &str, path: &str, there: bool, mut key: Option<V>) -> Result<()> {
+        let mut start = tokio::time::Instant::now();
         let (_, name) = split(path).context("Path")?;
         loop {
             self.read(id, "", 1).await?;
@@ -424,12 +424,28 @@ impl Simple {
             if done {
                 return Ok(());
             }
+            if start.elapsed() > Duration::from_millis(2500)
+                && let Some(key) = key.take()
+                && self.missed().await?
+            {
+                self.engine(key).await?;
+                start = tokio::time::Instant::now();
+            }
             ensure!(
                 start.elapsed() < Duration::from_secs(8),
                 "Finder did not finish this. Look at the window before you go on."
             );
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
+    }
+    /// Finder can miss a key right after it went to a folder. If nothing came of it, and it neither
+    /// asks nor shows how far it is, the key can be sent once more.
+    #[cfg(target_os = "macos")]
+    async fn missed(&mut self) -> Result<bool> {
+        let wins = self.windows().await?;
+        let new = |w: &V| !self.known.contains_key(string(&w["windowId"]));
+        let busy = |w: &V| w["app"] == "Finder" && new(w);
+        Ok(!wins.iter().any(|w| busy(w) || finder_asks(&w)))
     }
     #[cfg(target_os = "macos")]
     fn renaming(&self, id: &str) -> bool {
@@ -705,9 +721,11 @@ impl Simple {
         if plan.what == What::Folder {
             self.in_list(&id, &plan.name).await?;
             ensure!(!named(self, &id, &plan.name), taken(&plan.name));
+            self.read(&id, "", 1).await?;
+            let before = labels(self.listed(&id));
             self.engine(key("cmd+shift+n")).await?;
-            self.name_it(&id, "", &plan.name, false).await?;
-            self.until(&id, &goal, true).await?;
+            self.name_it(&id, Err(&before), &plan.name, false).await?;
+            self.until(&id, &goal, true, None).await?;
             return Ok(labels(self.listed(&id)));
         }
         let one = self.in_list(&id, was).await?;
@@ -764,12 +782,13 @@ impl Simple {
             }
             What::Rename => {
                 self.engine(on(&id, "return", &real)).await?;
-                self.name_it(&id, &plan.from, &plan.name, other).await?;
-                self.until(&id, &goal, true).await?;
+                self.name_it(&id, Ok(&plan.from), &plan.name, other).await?;
+                self.until(&id, &goal, true, None).await?;
             }
             What::Delete => {
-                self.engine(on(&id, "cmd+delete", &real)).await?;
-                self.until(&id, &plan.from, false).await?;
+                let key = on(&id, "cmd+delete", &real);
+                self.engine(key.clone()).await?;
+                self.until(&id, &plan.from, false, Some(key)).await?;
             }
             What::Copy if here => {
                 self.engine(on(&id, "cmd+d", &real)).await?;
@@ -779,8 +798,8 @@ impl Simple {
                 };
                 let copy = self.copied(&id, &from, &before).await?;
                 self.engine(on(&id, "return", &copy)).await?;
-                self.name_it(&id, &copy, &plan.name, other).await?;
-                self.until(&id, &goal, true).await?;
+                self.name_it(&id, Ok(&copy), &plan.name, other).await?;
+                self.until(&id, &goal, true, None).await?;
             }
             _ => {
                 let mut copy = on(&id, "cmd+c", &real);
@@ -795,26 +814,33 @@ impl Simple {
                     What::Copy => "cmd+v",
                     _ => "cmd+option+v",
                 };
-                self.engine(json!({"op":"press","windowId":to,"key":paste,"copies":copied}))
-                    .await?;
+                let key = json!({"op":"press","windowId":to,"key":paste,"copies":copied});
+                self.engine(key.clone()).await?;
                 let there = format!("{}{SEP}{was}", plan.folder);
-                self.until(&to, &there, true).await?;
+                self.until(&to, &there, true, Some(key)).await?;
                 if plan.name != was {
                     let one = self.in_list(&to, was).await?.context("The file is gone.")?;
                     let real = self.pick(&to, &one, &there).await?;
                     self.engine(on(&to, "return", &real)).await?;
-                    self.name_it(&to, &there, &plan.name, other).await?;
-                    self.until(&to, &goal, true).await?;
+                    self.name_it(&to, Ok(&there), &plan.name, other).await?;
+                    self.until(&to, &goal, true, None).await?;
                 }
                 return Ok(labels(self.listed(&to)));
             }
         }
         Ok(labels(self.listed(&id)))
     }
-    /// Writes a name into the box that Finder opens, for the file `now`, or for a new folder. `other`:
-    /// it gets another ending, which Finder does not select in the box, and asks about.
+    /// Writes a name into the box that Finder opens, for this file, or for a new folder next to
+    /// these. `other`: it gets another ending, which Finder does not select in the box, and asks
+    /// about.
     #[cfg(target_os = "macos")]
-    async fn name_it(&mut self, id: &str, now: &str, name: &str, other: bool) -> Result<()> {
+    async fn name_it(
+        &mut self,
+        id: &str,
+        now: std::result::Result<&str, &[String]>,
+        name: &str,
+        other: bool,
+    ) -> Result<()> {
         let press = |k: &str, v: &str| json!({"op":"press","windowId":id,k:v});
         let mut round = 0;
         // Nothing is typed before the box is there. Finder can miss the first return.
@@ -825,15 +851,26 @@ impl Simple {
                 Err(e) if round > 11 => return Err(e),
                 Err(_) => round += 1,
             }
-            if round % 4 == 0
-                && let Some((_, file)) = split(now)
-            {
-                self.read(id, "", 1).await?;
-                if let Some(c) = self.in_list(id, file).await? {
-                    let real = self.pick(id, &c, now).await?;
-                    let mut again = press("key", "return");
-                    again["picked"] = json!(real);
-                    self.engine(again).await?;
+            if round % 4 != 0 {
+                continue;
+            }
+            self.read(id, "", 1).await?;
+            match now {
+                Ok(now) => {
+                    let (_, file) = split(now).context("Path")?;
+                    if let Some(c) = self.in_list(id, file).await? {
+                        let real = self.pick(id, &c, now).await?;
+                        let mut again = press("key", "return");
+                        again["picked"] = json!(real);
+                        self.engine(again).await?;
+                    }
+                }
+                Err(before) => {
+                    let all = self.listed(id);
+                    let same = all.iter().map(|c| &c.label).eq(before);
+                    if same && round == 8 && self.missed().await? {
+                        self.engine(press("key", "cmd+shift+n")).await?;
+                    }
                 }
             }
         }
