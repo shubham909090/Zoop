@@ -501,6 +501,23 @@ public static class Watch {
     need(seen.last, 'their window did not come back');
     need(win || seen.ms < 50, 'their window went away');
   });
+  // Then the other windows are on another Space, and bringing one here slides the whole screen away.
+  if (!win) await job('an agent types, and the person has an app over the whole screen', async () => {
+    const full = (on) => execFileSync('osascript', ['-e', `tell application "System Events" to tell process "TextEdit" to set value of attribute "AXFullScreen" of window 1 to ${on}`], { timeout: 20_000 });
+    const text = JSON.parse(zoopBack('local', 'windows', '--app', 'Script Editor')).windows[0]?.windowId;
+    show(notes);
+    await pause(1500);
+    full(true);
+    await pause(3000);
+    const seen = await away(async () => {
+      need(!zoopBack('local', 'type', text, ' and more').refused, 'cannot type');
+      need(/and more/.test(zoopBack('local', 'snapshot', text)), 'the text is not there');
+    });
+    full(false);
+    await pause(2000);
+    console.log(`  something else was in front for ${seen.ms} ms`);
+    need(seen.last && seen.ms < 50, 'their window went away');
+  });
   local.end();
 }
 const bad = results.filter(Boolean).length;

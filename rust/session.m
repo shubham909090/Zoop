@@ -1717,6 +1717,13 @@ static BOOL zoop_tell(unsigned int pid, unsigned int wid, uint8_t kind, uint8_t 
 }
 // The app takes itself for the one in front again no more.
 void zoop_rest(unsigned int pid, unsigned int wid) { if (!zoop_front(pid)) zoop_tell(pid,wid,0x0d,2); }
+// Chrome, and what is made from it, does nothing with a key while its window is on another Space.
+static BOOL zoop_chromium(pid_t pid) {
+    NSURL *in = [NSRunningApplication runningApplicationWithProcessIdentifier:pid].bundleURL;
+    for (NSString *name in [NSFileManager.defaultManager contentsOfDirectoryAtPath:[in.path stringByAppendingPathComponent:@"Contents/Frameworks"] error:nil])
+        if ([name hasSuffix:@" Framework.framework"]) return YES;
+    return NO;
+}
 // This window takes keys as if it were in front, and the person's stays there. As focus without raise
 // in yabai and in cua. 0 when it does not, or when keys sent to the app would not reach what is open
 // in it: a panel or a menu.
@@ -1726,7 +1733,7 @@ int zoop_wake(unsigned int pid, unsigned int wid) {
         BOOL shown = NO;
         for (NSDictionary *item in (NSArray *)CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly|kCGWindowListExcludeDesktopElements,kCGNullWindowID)))
             shown |= [item[(id)kCGWindowNumber] unsignedIntValue]==wid;
-        if (!shown || zoop_menu_open(pid)) return 0;
+        if ((!shown && zoop_chromium((pid_t)pid)) || zoop_menu_open(pid)) return 0;
         AXUIElementRef app = AXUIElementCreateApplication((pid_t)pid);
         AXUIElementSetMessagingTimeout(app, 0.4);
         BOOL (^there)(void) = ^{
