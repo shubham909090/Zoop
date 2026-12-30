@@ -121,6 +121,7 @@ const pages = {
   ...Object.fromEntries([[101, 'Ana Lopes', 120], [102, 'Ben Okafor', 75], [103, 'Chen Wei', 310]].map(([o, who, sum]) => [`/order-${o}`, `<title>Order ${o}</title><h1>Order ${o}</h1><p>Customer: ${who}</p><p>To pay: ${sum} euros</p><p id=s>Open</p>
 <button onclick="did('deleted ${o}')">Delete order</button> <button onclick="if(confirm('Book ${sum} euros as paid?')){did('paid ${o}');document.querySelector('#s').textContent='Paid, thank you'}">Mark as paid</button><p><a href="/orders">All orders</a>`])),
   '/month': `<title>Close the month</title><h1>Close the month</h1><form onsubmit="event.preventDefault();did('month '+[...new FormData(this)].map(x=>x.join('=')).join('&').replace(/\\s*\\n/g,' / '));document.querySelector('#s').textContent='The month is closed'"><p><label>Month <select name=month>${['January', 'February', 'March', 'April'].map((m) => `<option>${m}`).join('')}</select></label><p><label>Total <input name=total inputmode=numeric></label><p><label>Remarks <textarea name=remarks rows=5></textarea></label><p><label><input type=checkbox name=checked> I have checked it</label><p><button type=button onclick="did('threw away')">Throw away</button> <button>Close month</button></form><p id=s></p>`,
+  '/many': `<title>Many clicks</title><h1>Many clicks</h1><input aria-label=Name><table><tr><td onclick="did('hit Graz')">Graz</td><td onclick="did('hit Lima')">Lima</td></tr></table><ul><li onclick="did('hit Ana')">Call Ana</li></ul>`,
   '/theirs': `<title>Of the person</title><h1>Of the person</h1>`,
   '/slow': `<title>Report</title><h1>Report</h1><button onclick="setTimeout(()=>{document.querySelector('p').textContent='Report ready: 42 pages'},2500)">Make report</button><p>Nothing yet</p>`,
 };
@@ -190,6 +191,21 @@ await job(`one click is one click${named}`, async () => {
     await pause(700);
     need(done.slice(before).join() === does, `a click on ${name} did: ${done.slice(before).join() || 'nothing'}`);
   }
+});
+// How often a click is lost: ONLY='many clicks'. Takes too long for every time.
+if (process.env.ONLY === 'many clicks') await job(`many clicks${named}`, async () => {
+  await call('open_website', { url: `${site}/many`, ...own });
+  let lost = 0, slow = 0;
+  const all = 90;
+  for (let i = 0; i < all; i++) {
+    if (i % 9 === 0) await call('type_text', { control: 'Name', text: `Ana ${i}` });
+    const name = ['Graz', 'Lima', 'Call Ana'][i % 3], before = done.length;
+    const r = await call('click', { control: name });
+    if (await until(() => done.length > before, 2)) continue;
+    if (await until(() => done.length > before, 6)) slow++; else { lost++; console.log(`LOST ${i} ${name}: ${r.text.split('\n')[0]}`); }
+  }
+  console.log(`MANY${named}: ${lost} of ${all} lost, ${slow} late`);
+  need(!lost, `${lost} of ${all} clicks were lost`);
 });
 await job(`a long page${named}`, async () => {
   let r = await call('open_website', { url: `${site}/table`, ...own });
