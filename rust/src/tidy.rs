@@ -2893,6 +2893,7 @@ pub mod native {
         fn zoop_let_go(x: f64, y: f64);
         fn zoop_peek(pid: u32, wid: u32) -> i32;
         fn zoop_raise(pid: u32, wid: u32) -> i32;
+        fn zoop_started(path: *const c_char) -> i32;
         fn zoop_took_front(app: *const c_char, to: u32) -> i32;
         fn zoop_top(pid: *mut u32, name: *mut c_char, n: usize) -> u32;
         fn zoop_give_front(pid: u32, wid: u32) -> i32;
@@ -3108,6 +3109,11 @@ pub mod native {
     /// Puts the window of the app in front over those of other apps.
     pub fn raise(pid: u32, wid: usize) -> bool {
         unsafe { zoop_raise(pid, wid as u32) == 1 }
+    }
+    /// The app at this place runs, and is done with starting.
+    pub fn started(path: &std::path::Path) -> bool {
+        let path = std::ffi::CString::new(path.as_os_str().as_encoded_bytes());
+        path.is_ok_and(|p| unsafe { zoop_started(p.as_ptr()) } == 1)
     }
     /// This app is in front now, instead of the app `to`.
     pub fn took_front(app: &std::ffi::CStr, to: u32) -> bool {

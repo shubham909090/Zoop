@@ -1658,6 +1658,15 @@ int zoop_raise(unsigned int pid, unsigned int wid) {
 }
 // Some apps put themselves in front when something is opened in them, whatever the person is doing.
 // Whether `app` is in front now instead of the app `to`.
+// This app is ready: a window that it makes by itself is there, or is about to come.
+int zoop_started(const char *path) {
+    @autoreleasepool {
+        NSString *at = [[NSString stringWithUTF8String:path ?: ""] stringByResolvingSymlinksInPath];
+        for (NSRunningApplication *r in NSWorkspace.sharedWorkspace.runningApplications)
+            if (r.finishedLaunching && [r.bundleURL.path.stringByResolvingSymlinksInPath isEqual:at]) return 1;
+        return 0;
+    }
+}
 int zoop_took_front(const char *app, unsigned int to) {
     @autoreleasepool {
         static OSStatus (*front)(ProcessSerialNumber *); static dispatch_once_t once;

@@ -2815,6 +2815,8 @@ impl Engine {
             let started = Instant::now();
             let mut asked = r["show"] == true;
             let mut theirs = before.clone();
+            #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+            let mut up: Option<Instant> = None;
             loop {
                 let wins: Vec<V> = self
                     .read_list()
@@ -2835,8 +2837,14 @@ impl Engine {
                     return Ok(json!({"ok":true,"app":app,"windows":wins,"behind":behind,
                         "next":if wins.is_empty() {"Opened, but no window yet: it may be loading or run without one. List windows again before acting."} else {"Use one of these window IDs."}}));
                 }
-                // Some apps make their first window only when they come to the front.
-                if !asked && started.elapsed() > Duration::from_millis(2500) {
+                // Some apps make their first window only when they come to the front. One that still
+                // starts is only slow.
+                #[cfg(target_os = "macos")]
+                if up.is_none() && crate::tidy::native::started(&paths[0]) {
+                    up = Some(Instant::now());
+                }
+                let waited = up.is_some_and(|up| up.elapsed() > Duration::from_millis(1500));
+                if !asked && (waited || started.elapsed() > Duration::from_secs(6)) {
                     asked = true;
                     if self.pause().await.is_ok() {
                         theirs = self.read_list().await?;
