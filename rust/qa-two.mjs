@@ -183,7 +183,7 @@ await job('the other way round nothing works: no windows, apps, typing, files or
   writeFileSync(got + '.src', 'from the other side');
   const tries = [
     ['windows'], ['snapshot', id], ['launch', editor], ['type', id, 'typed back'], ['tidy'],
-    ['files', 'list', box], ['files', 'fetch', secret, got], ['files', 'send', got + '.src', left],
+    ['files', 'ls', box], ['files', 'fetch', secret, got], ['files', 'send', got + '.src', left],
     ['terminal', `echo hi > "${left}"`],
   ];
   // Its own book says it may do all of this. Only what the other side wrote down counts.
