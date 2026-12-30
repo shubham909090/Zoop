@@ -40,7 +40,7 @@ See [release verification](../RELEASE.md) and [how preview updates work](guide.m
 The [Node CLI](cli.md) works with the desktop app, and on its own for joining another computer (`zoop join`) or testing this one (`zoop here`). The owner always approves access in a desktop app.
 
 ```sh
-npm i -g https://github.com/shubham909090/Zoop/releases/latest/download/zoop-cli.tgz   # Node 22+
+npm i -g @zoophq/cli   # Node 22+
 zoop help
 ```
 

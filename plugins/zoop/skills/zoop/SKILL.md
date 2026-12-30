@@ -6,7 +6,7 @@ license: MIT
 
 # Zoop: use the apps on this computer
 
-> **`zoop` not found?** Ask the person to install the app from https://github.com/shubham909090/Zoop/releases/latest and run `npm i -g https://github.com/shubham909090/Zoop/releases/latest/download/zoop-cli.tgz` (Node 22 or newer). Once is enough.
+> **`zoop` not found?** Ask the person to install the app from https://github.com/shubham909090/Zoop/releases/latest and run `npm i -g @zoophq/cli` (Node 22 or newer). Once is enough.
 
 Run these with your shell. Everything happens behind the window the person is using, and they can keep working. If you have tools named `open_app`, `read_window` and `click` from Zoop, use those instead and skip this page.
 

@@ -92,6 +92,15 @@ nav a.star { padding-block: 0; text-decoration: none }
 .key.dark { background: var(--ink); color: var(--cream) }
 .key.mint { background: var(--mint) }
 .key:hover { filter: brightness(1.06) }
+.watch { margin-bottom: 14px }
+.watch a { display: inline-flex; align-items: center; gap: 12px; min-height: 48px; font-size: 1.3125rem; font-weight: 700 }
+.watch svg { width: 46px; height: 46px; padding: 11px 9px 11px 13px; border-radius: 50%; background: var(--ink); fill: var(--mint); transition: transform .4s cubic-bezier(.16, 1, .3, 1) }
+.watch a:hover svg { transform: scale(1.1) }
+.film { margin: auto; padding: 0; border: 0; width: min(1280px, 94vw, 158vh); max-width: none; max-height: none; background: none; color: var(--cream); overflow: visible }
+.film::backdrop { background: rgb(23 24 31 / .9) }
+.film video { display: block; width: 100%; height: auto; border-radius: clamp(10px, 1.4vw, 20px); background: var(--ink) }
+.film button { display: block; margin: 14px 0 0 auto; padding: 12px 20px; border: 0; border-radius: 14px; background: var(--cream); color: var(--ink); font: 700 1.0625rem/1.2 "Gabarito", ui-rounded, system-ui, sans-serif; cursor: pointer }
+@media (prefers-reduced-motion: reduce) { .watch svg { transition: none } }
 /* The drawn key is the button then; this one only takes the clicks and says what it is. */
 .gl .key { background: none; color: transparent; filter: none; position: relative }
 .gl .key::after { content: ""; position: absolute; inset: -12px }

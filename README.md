@@ -89,7 +89,7 @@ Each link is between two computers only: nobody gets on to the next one through 
 Works with the desktop app, and on its own for joining another computer. Needs Node 22 or newer.
 
 ```sh
-npm i -g https://github.com/shubham909090/Zoop/releases/latest/download/zoop-cli.tgz
+npm i -g @zoophq/cli
 zoop local windows     # this computer
 zoop join              # help another one, with an invite
 zoop help
