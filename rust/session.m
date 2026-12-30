@@ -94,14 +94,16 @@ static id zoop_attr(AXUIElementRef element, CFStringRef name) {
 // keyboard.
 static _Thread_local pid_t zoop_behind;
 void zoop_at(unsigned int pid) { zoop_behind = (pid_t)pid; }
-// What has the cursor, or nil.
-static id zoop_cursor(void) {
-    AXUIElementRef from = zoop_behind ? AXUIElementCreateApplication(zoop_behind) : AXUIElementCreateSystemWide();
+// What has the cursor in this app, or nil. 0: in the one that is typed into.
+static id zoop_cursor_of(pid_t app) {
+    if (!app) app = zoop_behind;
+    AXUIElementRef from = app ? AXUIElementCreateApplication(app) : AXUIElementCreateSystemWide();
     AXUIElementSetMessagingTimeout(from, 0.4);
     id at = zoop_attr(from,kAXFocusedUIElementAttribute);
     CFRelease(from);
     return at && CFGetTypeID((__bridge CFTypeRef)at)==AXUIElementGetTypeID() ? at : nil;
 }
+static id zoop_cursor(void) { return zoop_cursor_of(0); }
 // Private but stable since 10.x; every window manager (yabai, AltTab, Hammerspoon) uses it.
 extern AXError _AXUIElementGetWindow(AXUIElementRef, CGWindowID *);
 // Why the last keyboard check refused, in plain words, so a refusal explains itself.
@@ -527,11 +529,8 @@ static BOOL zoop_of_page(AXUIElementRef box) {
 int zoop_part(int pid, const double *at, const char *words, const char *with) {
     @autoreleasepool {
         if (!AXIsProcessTrusted()) return -2;
-        AXUIElementRef from = pid ? AXUIElementCreateApplication((pid_t)pid) : AXUIElementCreateSystemWide();
-        AXUIElementSetMessagingTimeout(from, 0.6);
-        id focused = zoop_attr(from,kAXFocusedUIElementAttribute);
-        CFRelease(from);
-        if (!focused || CFGetTypeID((__bridge CFTypeRef)focused)!=AXUIElementGetTypeID()) return -2;
+        id focused = zoop_cursor_of(pid);
+        if (!focused) return -2;
         AXUIElementRef box = (__bridge AXUIElementRef)focused;
         if ([zoop_attr(box,kAXSubroleAttribute) isEqual:(__bridge id)kAXSecureTextFieldSubrole]) return -2;
         // The editor of a page follows only what is typed.
@@ -651,6 +650,8 @@ uint64_t zoop_box_mark(const char *text) {
         id box = AXIsProcessTrusted() ? zoop_cursor() : nil;
         NSString *all = box ? zoop_attr((__bridge AXUIElementRef)box,kAXValueAttribute) : nil, *part = @(text ?: "");
         if (![all isKindOfClass:NSString.class] || (part.length && [all containsString:part])) return 0;
+        // The editor of some pages keeps its text elsewhere, and this is always empty.
+        if (!all.length && zoop_of_page((__bridge AXUIElementRef)box)) return 0;
         return ((uint64_t)all.length + 1) << 40 ^ (all.hash & 0xffffffffff);
     }
 }
@@ -707,11 +708,8 @@ const char *zoop_focused_input(int of) {
         zoop_labels[0] = 0;
         if (!AXIsProcessTrusted()) return NULL;
         // Of one app, which can be behind, or wherever the keyboard is.
-        AXUIElementRef sys = of ? AXUIElementCreateApplication((pid_t)of) : AXUIElementCreateSystemWide();
-        AXUIElementSetMessagingTimeout(sys, 0.4);
-        id focused = zoop_attr(sys,kAXFocusedUIElementAttribute);
-        CFRelease(sys);
-        if (!focused || CFGetTypeID((__bridge CFTypeRef)focused)!=AXUIElementGetTypeID()) return NULL;
+        id focused = zoop_cursor_of(of);
+        if (!focused) return NULL;
         AXUIElementRef elem = (__bridge AXUIElementRef)focused;
         NSString *role = zoop_attr(elem,kAXRoleAttribute);
         NSString *sub = zoop_attr(elem,kAXSubroleAttribute);

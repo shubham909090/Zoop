@@ -453,6 +453,10 @@ public static class Watch {
     await job(`a page opens, and the person goes on in ${who}`, async () => {
       if (!existsSync(`${watch}.m`)) {
         writeFileSync(`${watch}.m`, WATCH);
+        // Not the page that asks a new user to sign in.
+        const profile = win ? join(process.env.LOCALAPPDATA, 'Google/Chrome/User Data') : join(homedir(), 'Library/Application Support/Google/Chrome');
+        mkdirSync(profile, { recursive: true });
+        if (!existsSync(join(profile, 'First Run'))) writeFileSync(join(profile, 'First Run'), '');
         if (!win) execFileSync('clang', ['-w', '-fobjc-arc', '-framework', 'Cocoa', '-framework', 'Carbon', `${watch}.m`, '-o', watch]);
         show(browser, 'https://example.com/?first');
         await pause(10_000);
@@ -500,6 +504,31 @@ public static class Watch {
     console.log(`  something else was in front for ${seen.ms} ms`);
     need(seen.last, 'their window did not come back');
     need(win || seen.ms < 50, 'their window went away');
+  });
+  // What the person has the cursor in must not count, neither for yes nor for no.
+  if (!win) await job('typing behind looks at its own window: a list in front, a code in the page', async () => {
+    const own = (...args) => zoopBack('local', ...args);
+    writeFileSync(join(box, 'code.html'), '<!doctype html><title>Code page</title><input id=c aria-label="Verification code" size=40><script>c.focus()</script>');
+    show(browser, join(box, 'code.html'));
+    await pause(4000);
+    const page = JSON.parse(own('windows', '--app', chrome)).windows.find((w) => /Code page/.test(w.title))?.windowId;
+    const text = JSON.parse(own('windows', '--app', 'Script Editor')).windows[0]?.windowId;
+    show('Finder', box);
+    await pause(2500);
+    const seen = await away(async () => {
+      need(!own('type', text, ' from behind a list').refused, 'cannot type behind a list');
+      need(/behind a list/.test(own('snapshot', text)), 'the text is not there');
+      // The cursor goes into the field without the window coming forward, as after a click there.
+      const field = own('snapshot', page, '--query', 'Verification').match(/@\S+:e\d+(?= textfield)/)?.[0];
+      need(field, 'no field');
+      own('click', field);
+      show(notes);
+      await pause(1500);
+      const no = own('type', page, '123456');
+      need(no.refused && /OWNER_INPUT_REQUIRED/.test(no), 'it typed a code');
+      need(!/123456/.test(own('snapshot', page)), 'the code is there');
+    });
+    console.log(`  away: ${seen.ms} ms`);
   });
   // Then the other windows are on another Space, and bringing one here slides the whole screen away.
   if (!win) await job('an agent types, and the person has an app over the whole screen', async () => {

@@ -1230,6 +1230,8 @@ impl Engine {
     pub fn revoke(&self) {
         self.web.stop();
         self.cancel.send_replace(true);
+        #[cfg(target_os = "macos")]
+        self.sleep(None);
         if let Ok(mut s) = self.shell.try_lock() {
             s.clear();
         }
@@ -2402,6 +2404,19 @@ impl Engine {
             };
             if since.elapsed() > Duration::from_millis(patience) {
                 break;
+            }
+        }
+        // The browser shows something of its own first, or is slow. The person goes on all the same.
+        if theirs {
+            let now = self.live_windows().await?;
+            let new = |w: &&V| w["focused"] == true && browser(string(&w["app"]));
+            if let Some(w) = now.iter().find(new)
+                && !all
+                    .iter()
+                    .any(|a| a["focused"] == true && a["windowId"] == w["windowId"])
+            {
+                self.lend(&all, w);
+                self.give_back().await;
             }
         }
         // A long page keeps the browser busy, and then it does not tell what it shows.
@@ -4327,6 +4342,7 @@ impl Engine {
                                 .lock()
                                 .unwrap()
                                 .insert(format!("{id}\n{line}"));
+                            done["disposition"]["delivery"] = json!("unknown");
                             done["next"] = json!(
                                 "That box says the same as before. Read the window, and only if the text is not there, type it again."
                             );
@@ -4790,7 +4806,13 @@ impl Engine {
                     }))
         {
             tokio::time::sleep(Duration::from_millis(80)).await;
-            let mut chosen = system::ask(behind, system::selection).await?;
+            // Not what is selected in another window: the person can have gone there just now.
+            let at = (owner.0 as u32, window_number(&id).unwrap_or(0));
+            let read = move || {
+                let here = cfg!(test) || system::keyboard_target(at.0, at.1);
+                here.then(system::selection).flatten()
+            };
+            let mut chosen = system::ask(behind, read).await?;
             // A window that only just came to the front can miss it. Twice does no harm.
             if !cfg!(test) && matches!(key, "cmd+a" | "ctrl+a") && chosen.as_deref() == Some("") {
                 self.check()?;
@@ -4801,7 +4823,7 @@ impl Engine {
                     system::ask(behind, move || system::real_key(behind, 0, &key)).await?;
                 }
                 tokio::time::sleep(Duration::from_millis(150)).await;
-                chosen = system::ask(behind, system::selection).await?;
+                chosen = system::ask(behind, read).await?;
             }
             if let Some(text) = chosen {
                 out["selected"] = json!(text);
@@ -4815,7 +4837,13 @@ impl Engine {
                 || matches!(key, "pageup" | "pagedown");
             if moves {
                 tokio::time::sleep(Duration::from_millis(60)).await;
-                if let Some((n, of, text)) = system::ask(behind, system::cursor_line).await? {
+                let at = (owner.0 as u32, window_number(&id).unwrap_or(0));
+                let read = move || {
+                    system::keyboard_target(at.0, at.1)
+                        .then(system::cursor_line)
+                        .flatten()
+                };
+                if let Some((n, of, text)) = system::ask(behind, read).await? {
                     out["line"] = json!({"n":n,"of":of,"text":text});
                 }
             }
@@ -4992,7 +5020,7 @@ impl Engine {
         let failed = |done: &Result<V>| done.as_ref().map_or(true, |d| d["ok"] == false);
         // It was behind all the time, and nothing closed there.
         #[cfg(target_os = "macos")]
-        let kept = matches!(&*self.awake.lock().unwrap(), Some(a) if a.window == id);
+        let kept = matches!(&*self.awake.lock().unwrap(), Some(a) if a.window == id && !system::in_front(a.pid));
         #[cfg(windows)]
         let kept = false;
         let steps = match &old {

@@ -1173,14 +1173,17 @@ pub fn say_which(v: &V) -> Result<Option<V>> {
 }
 /// A request of an agent here for another computer.
 pub async fn on(app: &App, name: &str, v: &V) -> Result<V> {
-    let every = meant(book()?.rows(), name).cloned();
-    if every.is_err() && name.trim().eq_ignore_ascii_case("all") {
-        let open = live::wanted(&v["request"]).context(
-            "Only watch works for all computers at once. For everything else name one computer. Nothing was done.",
-        )?;
+    // Also when one of them has that name: all of them are open then, or closed.
+    let all = name.trim().eq_ignore_ascii_case("all");
+    if all && let Some(open) = live::wanted(&v["request"]) {
         return show_all(app, open).await;
     }
-    let row = every?;
+    let row = meant(book()?.rows(), name).cloned();
+    ensure!(
+        !all || row.is_ok(),
+        "Only watch works for all computers at once. For everything else name one computer. Nothing was done."
+    );
+    let row = row?;
     let (id, name) = (
         string(&row["id"]).to_owned(),
         string(&row["name"]).to_owned(),

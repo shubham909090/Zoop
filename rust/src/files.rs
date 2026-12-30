@@ -324,7 +324,8 @@ pub struct Uploads(HashMap<String, Part>, HashMap<String, (V, Instant)>);
 pub fn write(ups: &mut Uploads, r: &V, live: &Live) -> Result<V> {
     // One piece can take minutes over a very slow line.
     ups.0.retain(|_, p| p.updated.elapsed().as_secs() < 600);
-    ups.1.retain(|_, (_, at)| at.elapsed().as_secs() < 95);
+    // The sender notices a lost line only after up to ten minutes, and then asks once more.
+    ups.1.retain(|_, (_, at)| at.elapsed().as_secs() < 900);
     let id = s(&r["id"]);
     ensure!(uuid::Uuid::parse_str(id).is_ok(), "Invalid transfer id.");
     // The answer to the last piece was lost on the way, and the piece came again.

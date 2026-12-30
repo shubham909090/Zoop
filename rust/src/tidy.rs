@@ -195,6 +195,8 @@ pub struct Awake {
     pub pid: u32,
     wid: usize,
     pub window: String,
+    /// When keys went there last.
+    used: Instant,
     /// What a key opens can come up over the person's window.
     hold: Option<Hold>,
 }
@@ -1218,12 +1220,13 @@ impl Engine {
         let on = blocking(move || native::wake(pid, wid)).await?;
         let mut awake = self.awake.lock().unwrap();
         match awake.as_mut() {
-            Some(a) if on => a.hold = hold,
+            Some(a) if on => (a.hold, a.used) = (hold, Instant::now()),
             _ if on => {
                 *awake = Some(Awake {
                     pid,
                     wid,
                     window,
+                    used: Instant::now(),
                     hold,
                 });
             }
@@ -1249,22 +1252,28 @@ impl Engine {
         0
     }
     /// It stays awake between the steps of an agent, so that what they opened in it stays open too.
+    /// Not when the person goes there: then the cursor is where they put it.
     #[cfg(target_os = "macos")]
     pub async fn wait_to_sleep(&self) {
-        loop {
-            let quiet = self.last.lock().unwrap().elapsed();
-            if quiet > Duration::from_secs(15) {
-                let _turn = self.exclusive().await;
-                if self.last.lock().unwrap().elapsed() > Duration::from_secs(15) {
-                    return self.sleep(None);
-                }
-            }
-            if quiet > Duration::from_secs(1)
-                && let Some(a) = self.awake.lock().unwrap().as_mut()
-            {
+        const LONG: Duration = Duration::from_secs(15);
+        let used = || {
+            let mut awake = self.awake.lock().unwrap();
+            let a = awake.as_mut()?;
+            if a.used.elapsed() > Duration::from_secs(1) {
                 a.hold = None;
             }
-            tokio::time::sleep(Duration::from_millis(500)).await;
+            Some((a.pid, a.used.elapsed()))
+        };
+        while let Some((pid, quiet)) = used() {
+            if native::front_app().0 == pid {
+                self.sleep(None);
+            } else if quiet > LONG {
+                let _turn = self.exclusive().await;
+                if used().is_some_and(|(_, quiet)| quiet > LONG) {
+                    self.sleep(None);
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
         }
     }
     /// A step waited until the user paused. What came up meanwhile is theirs. The windows now.
