@@ -7,7 +7,7 @@
       "name": "zoop",
       "source": "./plugins/zoop",
       "description": "Give Claude Code hands: it uses the real apps on your Mac or Windows PC in the background, or a friend's with their permission.",
-      "version": "0.8.2",
+      "version": "0.9.0",
       "category": "productivity",
       "keywords": ["computer-use", "desktop", "automation", "remote-desktop"]
     }

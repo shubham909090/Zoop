@@ -1,6 +1,6 @@
 {
   "name": "zoop",
-  "version": "0.8.2",
+  "version": "0.9.0",
   "description": "Give Claude Code hands: it opens, reads, clicks and types in the real apps on your Mac or Windows PC, or a friend's with their permission. Works from text, not screenshots. Asks once, then stays in the background.",
   "author": { "name": "Zoop", "url": "https://github.com/shubham909090/Zoop" },
   "homepage": "https://getzoop.vercel.app/",
