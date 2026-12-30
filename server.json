@@ -2,7 +2,7 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.shubham909090/zoop",
   "title": "Zoop",
-  "description": "Use the apps on your Mac or Windows PC from any AI model, even small text-only ones.",
+  "description": "One AI, all your computers: it opens, clicks and types on your linked Macs and Windows PCs.",
   "websiteUrl": "https://getzoop.vercel.app/",
   "repository": {
     "url": "https://github.com/shubham909090/Zoop",

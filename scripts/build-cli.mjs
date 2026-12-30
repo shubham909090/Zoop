@@ -42,8 +42,8 @@ writeFileSync(
     {
       name: '@zoophq/cli',
       version,
-      description: 'Computer use for any AI model, even small, open and text-only ones: use the apps on a Mac or Windows PC over MCP or the command line',
-      keywords: ['computer-use', 'mcp', 'mcp-server', 'local-llm', 'ollama', 'lm-studio', 'open-source-models', 'small-language-models', 'qwen', 'llama', 'gemma', 'claude', 'claude-code', 'codex', 'ai-agents', 'agent', 'desktop-automation', 'gui-agent', 'remote-desktop', 'accessibility', 'macos', 'windows', 'cli'],
+      description: 'One AI, all your computers: your agent opens, clicks and types on your linked Macs and PCs, over MCP or the command line. Works with Claude Code, Codex and small local models',
+      keywords: ['computer-use', 'mcp', 'mcp-server', 'remote-control', 'peer-to-peer', 'local-llm', 'ollama', 'lm-studio', 'open-source-models', 'small-language-models', 'qwen', 'llama', 'gemma', 'claude', 'claude-code', 'codex', 'ai-agents', 'agent', 'desktop-automation', 'gui-agent', 'remote-desktop', 'accessibility', 'macos', 'windows', 'cli'],
       homepage: 'https://getzoop.vercel.app/',
       bugs: 'https://github.com/shubham909090/Zoop/issues',
       mcpName: 'io.github.shubham909090/zoop',
