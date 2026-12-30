@@ -375,11 +375,18 @@ async fn line(app: &App, id: &str, name: &str) -> Result<Connection> {
     }
     let ep = home(app).await?;
     let to: PublicKey = id.parse().ok().context("computers.json is damaged")?;
-    let call = timeout(SECOND * 12, ep.connect(to, LINK)).await;
-    let c = call
-        .ok()
-        .and_then(Result::ok)
-        .with_context(|| offline(name))?;
+    // Heard of a moment ago, but its address is not known yet: right after linking, or after it
+    // was started. That is not offline.
+    let lately = book()?.row(id).is_some_and(|r| now().saturating_sub(r["seen"].as_u64().unwrap_or(0)) < 120_000);
+    let until = Instant::now() + SECOND * 12;
+    let c = loop {
+        let call = timeout(until - Instant::now(), ep.connect(to, LINK)).await;
+        if let Ok(Ok(c)) = call {
+            break c;
+        }
+        ensure!(lately && until > Instant::now() + SECOND * 2, "{}", offline(name));
+        tokio::time::sleep(SECOND).await;
+    };
     links
         .lines
         .lock()
@@ -504,7 +511,7 @@ async fn answer(app: &App, id: &str, v: &V) -> Result<V> {
                 let same = b.row(id).is_some_and(|r| {
                     r["uses"] == lets(&v["lets"])
                         && r["version"] == v["me"]["version"]
-                        && now() - r["seen"].as_u64().unwrap_or(0) < 60_000
+                        && now().saturating_sub(r["seen"].as_u64().unwrap_or(0)) < 60_000
                 });
                 if !same {
                     // The name it had here first stays: agents know it by that one.
