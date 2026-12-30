@@ -793,6 +793,7 @@ impl Local {
             }
             "show_screen" => {
                 let on = match word(&["computer", "name"]) {
+                    Some(name) if name.trim().eq_ignore_ascii_case("all") => Ok(Some("all".into())),
                     Some(name) => which(&name).map(|f| f.map(|f| f.id)),
                     None => Ok(self.now()),
                 };
@@ -877,11 +878,23 @@ impl Local {
         )?;
         let r = json!({"op":"visual","action":"watch","stop":stop});
         let v = local_call(json!({"on":on,"request":{"kind":"engine","request":r}})).await?;
+        if let Some(all) = v["watching"].as_array() {
+            let names: Vec<_> = all.iter().map(string).collect();
+            let not: Vec<_> = v["not_shown"].as_array().into_iter().flatten().collect();
+            let not: String = not
+                .iter()
+                .map(|n| format!("\n{}", string(&n["why"])))
+                .collect();
+            return Ok(format!(
+                "The user now sees these screens live, side by side: {}. Go on with the task.{not}",
+                names.join(", ")
+            ));
+        }
         Ok(match v["watching"].as_str() {
             Some(name) => format!(
                 "The user now sees the screen of {name} live in a window on this computer. Go on with the task."
             ),
-            None => "The window with the live screen is closed.".to_owned(),
+            None => "The live view is closed.".to_owned(),
         })
     }
     async fn copy(
@@ -980,8 +993,8 @@ fn far_tools(all: &[Far]) -> Vec<V> {
             "inputSchema":{"type":"object","properties":{"name":text("Its name, or: this computer")},"required":["name"]}}),
         json!({"name":"copy_file","description":"Copy a file from one computer to another.",
             "inputSchema":{"type":"object","properties":{"path":text("Full path of the file"),"from":text("The computer it is on. Default: the one you use now"),"to":text("The computer it goes to. Default: the one you use now"),"folder":text("Full path of the folder it goes to. Default: Downloads/Zoop")},"required":["path"]}}),
-        json!({"name":"show_screen","description":"Show the user the screen of another computer live, in a window here. Use it when the user wants to see or watch that computer.",
-            "inputSchema":{"type":"object","properties":{"computer":text("Its name. Default: the one you use now"),"stop":{"type":"boolean","description":"true closes the window"}}}}),
+        json!({"name":"show_screen","description":"Show the user the screen of another computer live, in a window here. Use it when the user wants to see or watch a computer, or all of them side by side.",
+            "inputSchema":{"type":"object","properties":{"computer":text("Its name, or: all. Default: the one you use now"),"stop":{"type":"boolean","description":"true closes the window"}}}}),
     ]
 }
 fn worker() -> &'static str {

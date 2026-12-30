@@ -377,6 +377,15 @@ $b.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke(
   await job('the second time nobody is asked', async () => {
     await join();
     await until(() => { need(!seen('Allow'), 'it asked again'); return seen('End session'); }, 90, 'not connected');
+    // Two live screens at once lie side by side.
+    need(!zoop('watch').refused, 'no live window');
+    const all = zoop('on', 'all', 'watch');
+    need(!all.refused && JSON.parse(all).watching.length === 1, 'not all of them are shown');
+    await pause(3000);
+    picture('live-two');
+    need(JSON.parse(zoop('on', 'all', 'watch', '--stop')).closed === 2, 'two windows were expected');
+    press('Not now');
+    await pause(1000);
     await end();
   });
 }

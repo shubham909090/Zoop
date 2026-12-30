@@ -96,6 +96,9 @@ export function computersView(api: HarborApi, page: Page) {
         return item;
       }),
     );
+    // Side by side, those that let this computer see them.
+    if (!$<HTMLButtonElement>('computers-watch').disabled)
+      $('computers-watch').hidden = all.filter((c) => c.online === true && c.uses?.see === true).length < 2;
     if (page.view() === 'computer') renderPage();
   }
   /** `look` asks each computer whether it is there. That takes a moment, so the list comes first. */
@@ -293,20 +296,21 @@ export function computersView(api: HarborApi, page: Page) {
     clearTimeout(copied);
     copied = setTimeout(() => ($('computer-copy').textContent = 'Copy for agent'), 2500);
   };
-  $('computer-watch').onclick = async () => {
-    const button = $<HTMLButtonElement>('computer-watch');
-    if (!open) return;
+  async function watch(id: string, button: HTMLButtonElement): Promise<void> {
+    const text = button.textContent;
     button.disabled = true;
     button.textContent = 'Connecting…';
     try {
-      await api.links.watch(open);
+      await api.links.watch(id);
     } catch (error) {
       page.notice('No picture', plain(error));
     } finally {
       button.disabled = false;
-      button.textContent = 'See its screen';
+      button.textContent = text;
     }
-  };
+  }
+  $('computer-watch').onclick = () => void (open && watch(open, $<HTMLButtonElement>('computer-watch')));
+  $('computers-watch').onclick = () => void watch('all', $<HTMLButtonElement>('computers-watch'));
   let sure: ReturnType<typeof setTimeout> | undefined;
   $('computer-forget').onclick = async () => {
     const button = $('computer-forget');

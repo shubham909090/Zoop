@@ -31,10 +31,11 @@ zoop on "Office PC" files fetch "~/Desktop/report.xlsx"   # copies it here, to D
 zoop on "Office PC" files send ./report.xlsx              # copies it there
 zoop on "Office PC" terminal "dir"                        # when commands are allowed there
 zoop on "Office PC" watch                                 # your user sees its screen live in a window here; --stop closes it
+zoop on all watch                                         # the screens of all of them, side by side
 zoop on "Office PC" tidy
 ```
 
-**The user wants to see the other screen** ("show me", "let me watch", "share the screen"): run `watch` yourself (MCP `remote_visual` with `action: "watch"`), nobody has to press a button. On a linked computer nothing asks, a small sign there says that somebody watches. In a help session the person there is asked once. Go on working meanwhile: it is for your user's eyes, you do not get the pictures. `UPDATE_NEEDED` means the other computer has an older Zoop.
+**The user wants to see the other screen** ("show me", "let me watch", "share the screen"): run `watch` yourself (MCP `remote_visual` with `action: "watch"`), nobody has to press a button. Several screens lie side by side: `watch` each one they name, or `zoop on all watch` (`computer: "all"`) for every one. On a linked computer nothing asks, a small sign there says that somebody watches. In a help session the person there is asked once. Go on working meanwhile: it is for your user's eyes, you do not get the pictures. `UPDATE_NEEDED` means the other computer has an older Zoop.
 
 To link a new one, the person presses **Show code** in Zoop on that computer and tells you the code. Run `zoop computers add 7K4M-92QX`; they press Allow there once. This code is made to be given to you and works once. Invites (WH2-…) are not: never ask for those.
 

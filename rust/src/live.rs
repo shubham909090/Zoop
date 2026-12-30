@@ -452,16 +452,89 @@ pub fn is_window(label: &str) -> bool {
 fn label(id: &str) -> String {
     format!("live-{}", id.chars().take(16).collect::<String>())
 }
-/// Opens the window that shows the screen of a linked computer, or of the one in the help session.
-pub fn show(app: &App, id: Option<&str>, name: &str) -> Result<()> {
+/// The windows for the screens of other computers, the oldest first.
+fn windows(app: &App) -> Vec<tauri::WebviewWindow> {
+    static OPENED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(vec![]);
+    let mut all = app.webview_windows();
+    let mut opened = OPENED.lock().unwrap();
+    opened.retain(|l| all.contains_key(l));
+    let new = all.keys().filter(|l| is_window(l) && !opened.contains(l));
+    let new: Vec<_> = new.cloned().collect();
+    opened.extend(new);
+    opened.iter().filter_map(|l| all.remove(l)).collect()
+}
+/// How many next to each other, so that each screen is as large as it can be.
+fn columns(n: usize, wide: f64, high: f64) -> usize {
+    let size = |cols: usize| {
+        let rows = n.div_ceil(cols);
+        (wide / cols as f64 / 16.).min(high / rows as f64 / 10.)
+    };
+    (1..=n.max(1))
+        .max_by(|a, b| size(*a).total_cmp(&size(*b)).then(b.cmp(a)))
+        .unwrap_or(1)
+}
+/// Several screens lie side by side. One alone keeps its own size and place.
+fn arrange(all: &[tauri::WebviewWindow]) -> Result<bool> {
+    if all.len() < 2 {
+        return Ok(false);
+    }
+    let on = match all[0].current_monitor()? {
+        Some(m) => Some(m),
+        None => all[0].primary_monitor()?,
+    };
+    let Some(m) = on else { return Ok(false) };
+    let (area, gap) = (m.work_area(), 10. * m.scale_factor());
+    let (wide, high) = (area.size.width as f64 - gap, area.size.height as f64 - gap);
+    let cols = columns(all.len(), wide, high);
+    let rows = all.len().div_ceil(cols);
+    let (w, h) = (wide / cols as f64, high / rows as f64);
+    for (i, one) in all.iter().enumerate() {
+        let (outer, inner) = (one.outer_size()?, one.inner_size()?);
+        let frame = |a: u32, b: u32| a.saturating_sub(b) as f64;
+        let at = |n: usize, side: f64, from: i32| from + (gap + n as f64 * side).round() as i32;
+        one.set_size(tauri::PhysicalSize::new(
+            (w - gap - frame(outer.width, inner.width)).max(1.).round() as u32,
+            (h - gap - frame(outer.height, inner.height))
+                .max(1.)
+                .round() as u32,
+        ))?;
+        one.set_position(tauri::PhysicalPosition::new(
+            at(i % cols, w, area.position.x),
+            at(i / cols, h, area.position.y),
+        ))?;
+    }
+    Ok(true)
+}
+/// Opens the windows that show the screens of these linked computers, or of the one in the help
+/// session (none).
+pub fn show(app: &App, which: &[(Option<&str>, &str)]) -> Result<()> {
+    let before = windows(app).len();
+    let mut shown = vec![];
+    for (id, name) in which {
+        shown.push(made(app, *id, name)?);
+    }
+    let all = windows(app);
+    if all.len() > before {
+        arrange(&all)?;
+    }
+    for w in &shown {
+        w.show()?;
+        w.unminimize()?;
+    }
+    dock(app);
+    // The front goes to one of them, once.
+    shown.first().map_or(Ok(()), |w| Ok(w.set_focus()?))
+}
+fn made(app: &App, id: Option<&str>, name: &str) -> Result<tauri::WebviewWindow> {
     let label = id.map_or(SESSION.to_owned(), label);
     if app.get_webview_window(&label).is_none() {
         let page = tauri::WebviewUrl::App("live.html".into());
         let made = tauri::WebviewWindowBuilder::new(app, &label, page)
             .title(format!("{name} · Live"))
             .inner_size(1120., 660.)
-            .min_inner_size(420., 280.)
+            .min_inner_size(260., 170.)
             .center()
+            .visible(false)
             .incognito(true)
             .build();
         // Two requests at once: the other one made it.
@@ -469,14 +542,13 @@ pub fn show(app: &App, id: Option<&str>, name: &str) -> Result<()> {
             made?;
         }
     }
-    let w = app
-        .get_webview_window(&label)
-        .context("The window did not open")?;
-    w.show()?;
-    dock(app);
-    w.unminimize()?;
-    w.set_focus()?;
-    Ok(())
+    app.get_webview_window(&label)
+        .context("The window did not open")
+}
+/// Closes all of them. How many there were.
+pub fn close_all(app: &App) -> usize {
+    let all = windows(app);
+    all.iter().filter(|w| w.destroy().is_ok()).count()
 }
 pub fn close(app: &App, id: Option<&str>) -> bool {
     let label = id.map_or(SESSION.to_owned(), label);
@@ -530,6 +602,9 @@ pub async fn window(w: &tauri::WebviewWindow, ch: &str, a: &V) -> Result<V> {
         }
         // The window gets the shape of the screen in it, as large as there is room.
         "shape" => {
+            if windows(app).len() > 1 {
+                return Ok(V::Null);
+            }
             let side = |i: usize| a[i].as_f64().filter(|n| (100. ..60000.).contains(n));
             let (wide, high) = (side(0).context("Width")?, side(1).context("Height")?);
             if let Some(m) = w.current_monitor()? {
@@ -572,7 +647,7 @@ pub fn session(app: &App, open: bool) -> Result<V> {
     if !open {
         return Ok(json!({"ok":true,"watching":false,"closed":close(app, None)}));
     }
-    show(app, None, &name)?;
+    show(app, &[(None, &name)])?;
     Ok(opened(
         &name,
         "The person there is asked once to share the screen.",
@@ -607,6 +682,14 @@ pub fn dock(app: &App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn screens_side_by_side_are_as_large_as_they_can_be() {
+        let on = |n| columns(n, 1512., 900.);
+        assert_eq!([1, 2, 3, 4, 5, 6, 9].map(on), [1, 2, 2, 2, 3, 3, 3]);
+        assert_eq!([1, 2, 3].map(|n| columns(n, 900., 1512.)), [1, 1, 1]);
+        assert_eq!(columns(3, 3440., 1400.), 3);
+    }
 
     /// Something like a page of text: dark strokes on white, thin as real letters.
     fn page(w: u32, h: u32, shift: u32) -> RgbImage {

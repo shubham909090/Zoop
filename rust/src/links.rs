@@ -1173,7 +1173,14 @@ pub fn say_which(v: &V) -> Result<Option<V>> {
 }
 /// A request of an agent here for another computer.
 pub async fn on(app: &App, name: &str, v: &V) -> Result<V> {
-    let row = meant(book()?.rows(), name)?.clone();
+    let every = meant(book()?.rows(), name).cloned();
+    if every.is_err() && name.trim().eq_ignore_ascii_case("all") {
+        let open = live::wanted(&v["request"]).context(
+            "Only watch works for all computers at once. For everything else name one computer. Nothing was done.",
+        )?;
+        return show_all(app, open).await;
+    }
+    let row = every?;
     let (id, name) = (
         string(&row["id"]).to_owned(),
         string(&row["name"]).to_owned(),
@@ -1238,12 +1245,22 @@ pub async fn on(app: &App, name: &str, v: &V) -> Result<V> {
 /// Opens the window that shows the screen of a linked computer, or closes it. Whether that one can
 /// show it is found out first, so nobody looks at an empty window.
 pub async fn show_screen(app: &App, id: &str, open: bool) -> Result<V> {
+    if id == "all" {
+        return show_all(app, open).await;
+    }
     let row = book()?.row(id).cloned().context("Not linked")?;
     let name = string(&row["name"]);
     if !open {
         return Ok(json!({"ok":true,"watching":false,"closed":live::close(app, Some(id))}));
     }
-    let at = timeout(SECOND * 18, hello(app, &row))
+    let more = showable(app, &row, 18).await?;
+    live::show(app, &[(Some(id), name)])?;
+    Ok(live::opened(name, more))
+}
+/// Whether this computer can show its screen here now, and what to say about it.
+async fn showable(app: &App, row: &V, most: u32) -> Result<&'static str> {
+    let name = string(&row["name"]);
+    let at = timeout(SECOND * most, hello(app, row))
         .await
         .with_context(|| offline(name))??;
     ensure!(
@@ -1255,13 +1272,49 @@ pub async fn show_screen(app: &App, id: &str, open: bool) -> Result<V> {
         "{name} has Zoop {}, which cannot show its screen to a linked computer yet. Update Zoop there. (UPDATE_NEEDED)",
         string(&at["version"])
     );
-    live::show(app, Some(id), name)?;
-    let more = if at["locked"] == true {
+    Ok(if at["locked"] == true {
         "It is locked now. The picture comes when somebody unlocks it."
     } else {
         ""
-    };
-    Ok(live::opened(name, more))
+    })
+}
+/// The screens of all linked computers that let this one see them, side by side, or none of them.
+async fn show_all(app: &App, open: bool) -> Result<V> {
+    if !open {
+        return Ok(json!({"ok":true,"watching":false,"closed":live::close_all(app)}));
+    }
+    let rows = book()?.rows().to_vec();
+    ensure!(
+        !rows.is_empty(),
+        "No computer is linked yet. On the other computer open Zoop and choose Show code, then run zoop computers add CODE here. (NO_COMPUTER)"
+    );
+    let asked = rows.iter().map(|row| {
+        let (app, row, most) = (app.clone(), row.clone(), if lately(row) { 14 } else { 5 });
+        tokio::spawn(async move { showable(&app, &row, most).await })
+    });
+    let asked: Vec<_> = asked.collect();
+    let (mut ready, mut not) = (vec![], vec![]);
+    for (row, one) in rows.iter().zip(asked) {
+        let name = string(&row["name"]);
+        match one.await? {
+            Ok(_) => ready.push((Some(string(&row["id"])), name)),
+            Err(e) => not.push(json!({"name":name,"why":e.to_string()})),
+        }
+    }
+    let why = |n: &V| string(&n["why"]).to_owned();
+    ensure!(
+        !ready.is_empty(),
+        "{}",
+        not.iter().map(why).collect::<Vec<_>>().join("\n")
+    );
+    live::show(app, &ready)?;
+    let names: Vec<_> = ready.iter().map(|(_, name)| *name).collect();
+    Ok(json!({
+        "ok": true,
+        "watching": names,
+        "not_shown": not,
+        "next": "The screens are side by side on this computer now, live, for your user to look at. Go on with the task as usual. Close them with zoop on all watch --stop (computer all, stop true).",
+    }))
 }
 /// The window for a computer goes by the start of its id.
 fn seen_in(id: &str) -> Result<V> {

@@ -43,7 +43,7 @@ A read prints lines like `@s1:e5 textfield "Address" = "trello.com" focused`: re
 - Wait for something slow: `zoop local wait-for w-1 "Done" 120`. Don't loop.
 - Long web page: always search it, `snapshot w-1 --query "word" --deep`.
 - Several known steps in one go: `zoop local batch click REF1 set-value REF2 "Rome" snapshot w-1`.
-- Another computer of this person: `zoop computers` lists them. Write `zoop on "Office PC"` instead of `zoop local`. To show them its screen: `zoop on "Office PC" watch`.
+- Their other computers: `zoop computers`. Write `zoop on "Office PC"` instead of `zoop local`. To show them its screen: `zoop on "Office PC" watch`, or `on all watch`.
 - A picture, only when a read misses something: `zoop local photo w-1`. The file deletes itself after ten minutes.
 
 ## Rules
