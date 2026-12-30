@@ -147,13 +147,19 @@ impl Hold {
         use std::sync::atomic::{AtomicBool, Ordering};
         let theirs = wins.iter().find(|w| w["focused"] == true)?;
         let (pid, wid) = (pid_of(theirs), number(string(&theirs["windowId"])));
-        let app = std::ffi::CString::new(app).ok()?;
+        let (name, app) = (app.to_owned(), std::ffi::CString::new(app).ok()?);
         if cfg!(test) || pid == 0 || wid == 0 {
             return None;
         }
         // They work in that very app: then only its new window gives way.
         let (same, newest) = (native::took_front(&app, 0), native::newest_window());
-        let other = if same { 0 } else { pid };
+        // Another window of that app counts only when it came up over theirs just now.
+        let first = !same && native::top().0 == wid;
+        let over = move || {
+            let (top, of, called) = native::top();
+            let theirs = !same && of == pid;
+            !theirs && top != 0 && (top > newest || first && called == name)
+        };
         let on = std::sync::Arc::new(AtomicBool::new(true));
         let still = on.clone();
         std::thread::spawn(move || {
@@ -167,7 +173,7 @@ impl Hold {
                     return;
                 }
                 let took = !same && native::took_front(&app, pid);
-                if took || looks % 3 == 0 && native::new_on_top(newest, other) {
+                if took || looks % 3 == 0 && over() {
                     if times > 20 || !native::give_front(pid, wid) {
                         return;
                     }
@@ -2815,7 +2821,7 @@ pub mod native {
         fn zoop_peek(pid: u32, wid: u32) -> i32;
         fn zoop_raise(pid: u32, wid: u32) -> i32;
         fn zoop_took_front(app: *const c_char, to: u32) -> i32;
-        fn zoop_new_on_top(newest: u32, not: u32) -> i32;
+        fn zoop_top(pid: *mut u32, name: *mut c_char, n: usize) -> u32;
         fn zoop_give_front(pid: u32, wid: u32) -> i32;
         fn zoop_wake(pid: u32, wid: u32) -> i32;
         fn zoop_rest(pid: u32, wid: u32);
@@ -3034,9 +3040,11 @@ pub mod native {
     pub fn took_front(app: &std::ffi::CStr, to: u32) -> bool {
         unsafe { zoop_took_front(app.as_ptr(), to) == 1 }
     }
-    /// A window made after this one lies over all others, and is not of the app `not`.
-    pub fn new_on_top(newest: usize, not: u32) -> bool {
-        unsafe { zoop_new_on_top(newest as u32, not) == 1 }
+    /// The window that lies over all others, with its app: the process, and its name.
+    pub fn top() -> (usize, u32, String) {
+        let (mut pid, mut buf) = (0, [0 as c_char; 256]);
+        let wid = unsafe { zoop_top(&mut pid, buf.as_mut_ptr(), buf.len()) };
+        (wid as usize, pid, text(&buf))
     }
     /// A question of macOS itself is on the screen. No app comes to the front until it is answered.
     pub fn system_asks() -> bool {

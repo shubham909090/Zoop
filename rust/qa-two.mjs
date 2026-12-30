@@ -493,7 +493,7 @@ public static class Watch {
         need(!own('type', text, 'typed behind ').refused, 'cannot type');
         need(/"selected": "typed behind/.test(own('press', text, 'cmd+a')), 'the shortcut did not come');
         own('type', text, 'all new');
-        need(/= "all new"/.test(own('snapshot', text)), 'the text is not there');
+        need(/"script source[^\n]*all new/.test(own('snapshot', text)), 'the text is not there');
       }
       need(!own('press', page, `${cmd}+l`).refused, 'cannot go to the address');
       need(!own('type', page, 'example.com/?typed-behind').refused, 'cannot type the address');

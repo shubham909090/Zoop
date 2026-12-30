@@ -1674,15 +1674,17 @@ int zoop_took_front(const char *app, unsigned int to) {
         return r && ([r.bundleURL.lastPathComponent.stringByDeletingPathExtension isEqual:name] || [r.localizedName isEqual:name]);
     }
 }
-// Whether a window that was made after this one lies over all others now, and is not of the app `not`.
-int zoop_new_on_top(unsigned int newest, unsigned int not) {
+// The window that lies over all others, with its app and the name of that. 0: none.
+unsigned int zoop_top(unsigned int *pid, char *name, size_t capacity) {
     @autoreleasepool {
         NSArray *rows = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly|kCGWindowListExcludeDesktopElements,kCGNullWindowID));
         for (NSDictionary *item in rows) {
             CGRect at = CGRectZero;
             CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)item[(id)kCGWindowBounds],&at);
-            if ([item[(id)kCGWindowLayer] intValue]==0 && at.size.height > 100)
-                return [item[(id)kCGWindowNumber] unsignedIntValue] > newest && [item[(id)kCGWindowOwnerPID] unsignedIntValue]!=not;
+            if ([item[(id)kCGWindowLayer] intValue]!=0 || at.size.height <= 100) continue;
+            *pid = [item[(id)kCGWindowOwnerPID] unsignedIntValue];
+            snprintf(name, capacity, "%s", [item[(id)kCGWindowOwnerName] UTF8String] ?: "");
+            return [item[(id)kCGWindowNumber] unsignedIntValue];
         }
         return 0;
     }
