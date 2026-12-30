@@ -389,9 +389,7 @@ async fn line(app: &App, id: &str, name: &str) -> Result<Connection> {
     let to: PublicKey = id.parse().ok().context("computers.json is damaged")?;
     // Heard of a moment ago, but its address is not known yet: right after linking, or after it
     // was started. That is not offline.
-    let lately = book()?
-        .row(id)
-        .is_some_and(|r| now().saturating_sub(r["seen"].as_u64().unwrap_or(0)) < 120_000);
+    let lately = book()?.row(id).is_some_and(lately);
     let until = Instant::now() + SECOND * 12;
     let c = loop {
         let call = timeout(until - Instant::now(), ep.connect(to, LINK)).await;
@@ -411,6 +409,9 @@ async fn line(app: &App, id: &str, name: &str) -> Result<Connection> {
         .unwrap()
         .insert(id.to_owned(), (c.clone(), Instant::now()));
     Ok(c)
+}
+fn lately(row: &V) -> bool {
+    now().saturating_sub(row["seen"].as_u64().unwrap_or(0)) < 120_000
 }
 fn offline(name: &str) -> String {
     format!(
@@ -1353,8 +1354,13 @@ pub async fn list(app: &App, look: bool) -> Result<V> {
         for row in rows.clone() {
             let app = app.clone();
             all.spawn(async move {
-                let at = timeout(SECOND * 14, hello(&app, &row)).await;
-                (string(&row["id"]).to_owned(), at.ok().and_then(Result::ok))
+                let id = string(&row["id"]).to_owned();
+                // One that was not there for a while is most likely off: nobody waits long for it.
+                // The call goes on all the same, so that a slow one is there the next time.
+                let most = if lately(&row) { 14 } else { 5 };
+                let call = tokio::spawn(async move { hello(&app, &row).await });
+                let at = timeout(SECOND * most, call).await;
+                (id, at.ok().and_then(Result::ok).and_then(Result::ok))
             });
         }
         while let Some(Ok((id, at))) = all.join_next().await {

@@ -12,6 +12,9 @@ const emit = (ch: string, data: unknown) => {
 const media = new Media(emit, () => {});
 const ws = new AgentWorkspace();
 let epoch = -1;
+// Agents on this computer while its user helps somebody else.
+const beside = new AgentWorkspace();
+let lane = -1;
 /** The last choice is the primary action. Commands are shown verbatim; prose is not. */
 function ask(question: string, detail: string, choices: string[], code = false) {
   const dialog = document.createElement('dialog');
@@ -89,8 +92,12 @@ const ready = tauri.event.listen('zoop', async ({ payload: { channel, data } }: 
   } else if (channel === 'reset') {
     ws.reset();
     document.querySelectorAll<HTMLDialogElement>('dialog.native-review').forEach((d) => d.close());
-  } else if (channel === 'workspace') {
-    if (epoch !== data.epoch) {
+  } else if (channel === 'workspace' || channel === 'here') {
+    const work = channel === 'here' ? beside : ws;
+    if (work === beside && lane !== data.lane) {
+      beside.reset();
+      lane = data.lane;
+    } else if (work === ws && epoch !== data.epoch) {
       ws.reset();
       epoch = data.epoch;
     }
@@ -104,8 +111,8 @@ const ready = tauri.event.listen('zoop', async ({ payload: { channel, data } }: 
         }
       };
       const result = request.op === 'visual'
-        ? await ws.visual(request, dispatch)
-        : await ws.run(data.request, dispatch, (windowId) =>
+        ? await work.visual(request, dispatch)
+        : await work.run(data.request, dispatch, (windowId) =>
             dispatch({op: 'visual', action: 'photo', windowId, savePhoto: request.savePhoto === true}),
           );
       await call('answer', data.id, result);

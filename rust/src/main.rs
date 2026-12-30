@@ -397,8 +397,16 @@ impl Session {
     }
 }
 type Reply = oneshot::Sender<Result<V>>;
+/// What agents do on this computer while its user helps somebody else. It has nothing in common
+/// with that session, so neither can stop or see the other.
+struct Side {
+    s: Session,
+    engine: Arc<engine::Engine>,
+    epoch: u64,
+}
 struct Core {
     s: Session,
+    side: Option<Side>,
     recorder: recording::Recorder,
     capture: capture::Capture,
     epoch: u64,
@@ -420,6 +428,50 @@ struct Core {
 }
 type State = Mutex<Core>;
 impl Core {
+    /// The person here helps somebody: what agents do on this computer goes beside that.
+    fn helping(&self) -> bool {
+        matches!(self.s.role, Role::Joining | Role::Helper)
+    }
+    fn open_side(&mut self, name: &str) {
+        if self.side.is_some() {
+            return;
+        }
+        self.seq += 1;
+        let s = Session {
+            role: Role::Local,
+            name: name.into(),
+            grants: grants(&json!({"interact":true})),
+            quiet: true,
+            ..Default::default()
+        };
+        let mut engine = engine::Engine::new(self.binary.clone());
+        engine.fallback = s.fallback.clone();
+        self.side = Some(Side {
+            s,
+            engine: Arc::new(engine),
+            epoch: self.seq,
+        });
+    }
+    /// The session of this computer beside a help session, or the one there is.
+    fn lane(&self, side: bool) -> Result<&Session> {
+        Ok(match (&self.side, side) {
+            (Some(side), true) => &side.s,
+            (None, true) => bail!("Session changed. Nothing was sent."),
+            _ => &self.s,
+        })
+    }
+    /// After the help session it is not needed, once its last step is done.
+    fn tidy_side(&mut self) {
+        if !self.pending.values().any(|(kind, _)| *kind == "here") {
+            self.close_side();
+        }
+    }
+    fn close_side(&mut self) {
+        if let Some(side) = self.side.take() {
+            side.engine.revoke();
+            self.pending.retain(|_, (kind, _)| *kind != "here");
+        }
+    }
     fn reset(&mut self, app: &App) {
         self.reset_to(app, None)
     }
@@ -431,7 +483,7 @@ impl Core {
         self.s.running.clear();
         emit(app, "host:running", json!(""));
         self.epoch += 1;
-        self.pending.clear();
+        self.pending.retain(|_, (kind, _)| *kind == "here");
         self.engine.revoke();
         tidy::forget_remote();
         let mut next = engine::Engine::new(self.binary.clone());
@@ -462,6 +514,7 @@ impl Core {
         self.recorder.finish(app, true);
         self.recorder = Default::default();
         self.capture.stop(app);
+        self.tidy_side();
         system::presence(app, false);
         self.s.project = None;
         self.reset(app);
@@ -588,11 +641,35 @@ async fn agent_for(app: App, raw: V, guest: Option<links::Guest>) -> Result<V> {
     let raw = &raw;
     let state = app.state::<State>();
     let local = raw["kind"] == "device";
+    let beside = local && matches!(string(&raw["action"]), "start" | "run") && {
+        let mut c = state.lock().unwrap();
+        if !c.helping() {
+            c.tidy_side();
+        }
+        c.helping()
+    };
+    if beside {
+        ensure!(
+            guest.is_some() || local_trusted(),
+            "The user is helping somebody with Zoop right now. Agents can use this computer meanwhile only after the user chose Allow once: run zoop local start when the help session is over."
+        );
+        views(&app).await?;
+        let mut c = state.lock().unwrap();
+        let name = guest.as_ref().map_or("Local agent", |g| &g.name);
+        ensure!(
+            system::safe() && c.helping(),
+            "Session changed. Nothing was sent."
+        );
+        c.open_side(name);
+        if guest.is_none() && raw["action"] == "start" {
+            return Ok(c.lane(true)?.status(true));
+        }
+    }
     if let Some(guest) = &guest {
         links::still(&app, guest, &["see", "apps"])?;
         guest_start(&app, guest).await?;
         if raw["action"] == "start" {
-            let mut status = state.lock().unwrap().s.status(true);
+            let mut status = state.lock().unwrap().lane(beside)?.status(true);
             let missing = missing_permissions(false, true);
             if !missing.is_empty() {
                 status["accessibility"] = json!(false);
@@ -772,6 +849,8 @@ async fn agent_for(app: App, raw: V, guest: Option<links::Guest>) -> Result<V> {
         if matches!(c.s.role, Role::Local | Role::Asking) {
             c.end(&app);
             emit(&app, "host:forceEnd", V::Null)
+        } else if c.side.is_some() {
+            c.close_side();
         } else if c.s.role == Role::Idle {
             // Cancels a start that is still waiting for the window to load.
             c.epoch += 1;
@@ -877,7 +956,7 @@ async fn agent_for(app: App, raw: V, guest: Option<links::Guest>) -> Result<V> {
         loop {
             let v = {
                 let c = state.lock().unwrap();
-                let mut v = c.s.status(local);
+                let mut v = c.lane(beside)?.status(local);
                 if !local {
                     v["appVersion"] = json!(VERSION);
                     v["barReady"] = json!(c.banner_ready);
@@ -906,6 +985,7 @@ async fn agent_for(app: App, raw: V, guest: Option<links::Guest>) -> Result<V> {
             "point" | "gesture" | "photo"
         )
     {
+        ensure!(!beside, "{NO_PICTURES}");
         return recording::receive(
             &app,
             if local { Role::Local } else { Role::Helper },
@@ -915,10 +995,11 @@ async fn agent_for(app: App, raw: V, guest: Option<links::Guest>) -> Result<V> {
     }
     let p = {
         let mut c = state.lock().unwrap();
-        c.s.authorize(
+        let s = c.lane(beside)?;
+        s.authorize(
             if local { Role::Local } else { Role::Helper },
             if req["request"]["op"] == "team" {
-                if c.s.grants["view"] == true {
+                if s.grants["view"] == true {
                     "status"
                 } else {
                     "terminal"
@@ -930,12 +1011,14 @@ async fn agent_for(app: App, raw: V, guest: Option<links::Guest>) -> Result<V> {
         ensure!(
             c.pending
                 .values()
-                .filter(|(k, _)| *k == "workspace")
+                .filter(|(k, _)| matches!(*k, "workspace" | "here"))
                 .count()
                 < 16,
             "Queue full"
         );
-        c.ask(&app, "workspace", json!({"request":req}))?
+        let lane = c.side.as_ref().filter(|_| beside).map(|side| side.epoch);
+        let kind = if beside { "here" } else { "workspace" };
+        c.ask(&app, kind, json!({"request":req,"lane":lane}))?
     };
     // A large copy over a slow link may need up to an hour.
     let copying = req["request"]["op"] == "files"
@@ -955,7 +1038,7 @@ async fn guest_start(app: &App, guest: &links::Guest) -> Result<()> {
     }
     views(app).await?;
     let mut c = state.lock().unwrap();
-    if c.s.role == Role::Local {
+    if c.s.role == Role::Local || c.helping() && c.side.is_some() {
         return Ok(());
     }
     ensure!(
@@ -976,6 +1059,7 @@ async fn guest_start(app: &App, guest: &links::Guest) -> Result<()> {
     }
     Ok(())
 }
+const NO_PICTURES: &str = "The user is helping somebody with Zoop right now, and pictures belong to that session. Read the window with snapshot instead.";
 // Labels come from a closed set. Never send argv, typed text or a window title to the bar.
 fn activity_label(r: &V) -> &'static str {
     match string(&r["op"]) {
@@ -1031,6 +1115,12 @@ async fn step(app: &App, ch: &str, a: &V) -> Result<V> {
     } else {
         format!("{who} · ")
     };
+    let here = ch == "step" && {
+        let c = state.lock().unwrap();
+        let kind = c.pending.get(&a[0].as_u64().context("Missing request")?);
+        kind.is_some_and(|(kind, _)| *kind == "here")
+    };
+    ensure!(!here || op != "visual", "{NO_PICTURES}");
     if ch == "step" && op == "visual" {
         let role = {
             let c = state.lock().unwrap();
@@ -1060,7 +1150,9 @@ async fn step(app: &App, ch: &str, a: &V) -> Result<V> {
             || string(&r["action"]) == "read" && r["offset"] != 0);
     let (engine, epoch, remote, review) = {
         let mut c = state.lock().unwrap();
-        let role = if ch == "step" {
+        let role = if here {
+            Role::Local
+        } else if ch == "step" {
             ensure!(
                 c.pending
                     .get(&a[0].as_u64().context("Missing request")?)
@@ -1091,7 +1183,7 @@ async fn step(app: &App, ch: &str, a: &V) -> Result<V> {
                 }
             );
         }
-        c.s.authorize(role, op)?;
+        c.lane(here)?.authorize(role, op)?;
         ensure!(
             role == Role::Local || !matches!(op, "look" | "point"),
             "Words in a picture are read only on this computer. Use a screenshot."
@@ -1109,12 +1201,15 @@ async fn step(app: &App, ch: &str, a: &V) -> Result<V> {
             } else {
                 None
             };
-        (c.engine.clone(), c.epoch, remote, review)
+        match c.side.as_ref().filter(|_| here) {
+            Some(side) => (side.engine.clone(), side.epoch, remote, review),
+            None => (c.engine.clone(), c.epoch, remote, review),
+        }
     };
     if let Some(p) = review {
         ensure!(wait(app, p, 90).await? == 1, "Command denied")
     }
-    let activity = if remote.is_none() && op != "visual" && !chunk {
+    let activity = if remote.is_none() && op != "visual" && !chunk && !here {
         let mut c = state.lock().unwrap();
         ensure!(c.epoch == epoch);
         c.seq += 1;
@@ -1131,7 +1226,7 @@ async fn step(app: &App, ch: &str, a: &V) -> Result<V> {
     let started = std::time::Instant::now();
     // Status, the browser lanes and approved shell work need no desktop control.
     if remote.is_none() && !matches!(op, "web" | "status" | "terminal" | "shell" | "files") {
-        let local = state.lock().unwrap().s.role == Role::Local;
+        let local = here || state.lock().unwrap().s.role == Role::Local;
         // The texts of a window have their places without any picture.
         let texts = r["texts"] == true && (!r["to"].is_object() || r["to"]["texts"] == true);
         let picture = op == "visual" || matches!(op, "look" | "point") && !texts;
@@ -1174,7 +1269,14 @@ async fn step(app: &App, ch: &str, a: &V) -> Result<V> {
     }
     .map_err(only_some);
     let mut c = state.lock().unwrap();
-    ensure!(epoch == c.epoch, "Session changed. Do not replay.");
+    let same = match &c.side {
+        Some(side) if here => side.epoch == epoch,
+        _ => !here && c.epoch == epoch,
+    };
+    ensure!(same, "Session changed. Do not replay.");
+    if here {
+        return v;
+    }
     if let Some(id) = activity {
         c.s.running.remove(&id);
         if c.banner(app).is_err() {
@@ -1561,6 +1663,9 @@ async fn dispatch(window: tauri::WebviewWindow, ch: &str, a: &V) -> Result<V> {
         "app:localTrust" => {
             if a[0].is_boolean() {
                 set_local_trust(a[0] == true)?;
+                if a[0] == false {
+                    c.close_side();
+                }
                 if a[0] == false && c.s.role == Role::Local && c.s.expires == 0 {
                     c.end(app);
                     emit(app, "host:forceEnd", V::Null)
@@ -2386,6 +2491,7 @@ fn start() -> Result<()> {
     };
     let binary = engine_binary();
     let core = Core {
+        side: None,
         engine: Arc::new(engine::Engine::new(binary.clone())),
         binary,
         network,

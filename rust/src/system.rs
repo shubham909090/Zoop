@@ -173,6 +173,7 @@ pub fn poll(app: &App, c: &mut Core) {
         let _ = c.sync_screen(app);
     }
     if events & 1 != 0 {
+        c.close_side();
         c.devices.lock();
         c.history.revoke();
         if c.s.role != Role::Idle {

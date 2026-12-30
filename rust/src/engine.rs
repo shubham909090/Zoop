@@ -3317,6 +3317,17 @@ impl Engine {
                     let text = tokio::time::timeout(Duration::from_secs(4), text).await;
                     rows::word(&mut d["tree"], text.ok().and_then(Result::ok).flatten());
                 }
+                // The dropdowns of Windows' own apps do not say what is chosen in them.
+                #[cfg(windows)]
+                if !browser(&owner.1) && !menu && !rows::silent_dropdowns(&mut d["tree"]).is_empty()
+                {
+                    let wid = window_number(&id).unwrap_or(0);
+                    let told = tokio::task::spawn_blocking(move || windows::chosen(wid));
+                    let told = tokio::time::timeout(Duration::from_secs(2), told).await;
+                    if let Ok(Ok(Ok(told))) = told {
+                        rows::tell_chosen(&mut d["tree"], told);
+                    }
+                }
                 let cut = rows::cut(&d["tree"]);
                 drop_clutter(&mut d["tree"]);
                 let sid = string(&d["snapshot_id"]).to_owned();

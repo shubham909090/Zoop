@@ -318,6 +318,30 @@ fn walk<'a>(node: &'a V, parent: usize, all: &mut Vec<Node<'a>>, hidden: &dyn Fn
     }
     all[at].end = all.len();
 }
+/// The dropdowns that do not say what is chosen in them, in their order.
+#[cfg(any(windows, test))]
+pub fn silent_dropdowns(n: &mut V) -> Vec<&mut V> {
+    if role(n) == "combobox" {
+        let silent = string(&n["value"]).is_empty();
+        return if silent { vec![n] } else { vec![] };
+    }
+    let inside = n["children"].as_array_mut().into_iter().flatten();
+    inside.flat_map(silent_dropdowns).collect()
+}
+/// `told` is each dropdown of the window with what is chosen in it. One that has the name of
+/// another one stays silent: which is which is not known for sure.
+#[cfg(any(windows, test))]
+pub fn tell_chosen(tree: &mut V, told: Vec<(String, String)>) {
+    for one in silent_dropdowns(tree) {
+        let name = string(&one["name"]).to_owned();
+        let mut same = told.iter().filter(|(n, _)| *n == name);
+        if let (Some((_, now)), None) = (same.next(), same.next())
+            && !now.is_empty()
+        {
+            one["value"] = json!(now);
+        }
+    }
+}
 /// A long list of which only the rows on screen were read: how many, and how many it has. None
 /// when it was read whole, and when anything else was left out too.
 pub fn cut(tree: &V) -> Option<(u64, u64)> {
@@ -809,6 +833,24 @@ mod tests {
     use super::*;
     fn n(role: &str, name: &str) -> V {
         json!({"role":role,"name":name})
+    }
+    #[test]
+    fn a_dropdown_tells_what_is_chosen() {
+        let drop = |name: &str, value: &str| json!({"role":"combobox","name":name,"value":value});
+        let mut tree = json!({"role":"window","children":[drop("Mode",""),
+            {"role":"group","children":[drop("Size","Small"),drop("Font",""),drop("Font","")]},drop("Gone","")]});
+        assert_eq!(silent_dropdowns(&mut tree).len(), 4);
+        let told = [
+            ("Mode", "Dark"),
+            ("Size", "Large"),
+            ("Font", "A"),
+            ("Font", "B"),
+        ];
+        tell_chosen(&mut tree, told.map(|(a, b)| (a.into(), b.into())).to_vec());
+        assert_eq!(tree["children"][0]["value"], "Dark");
+        let inside = &tree["children"][1]["children"];
+        assert!(inside[0]["value"] == "Small" && inside[1]["value"] == "");
+        assert_eq!(tree["children"][2]["value"], "");
     }
     fn b(name: &str, id: u32) -> V {
         json!({"role":"button","name":name,"ref_id":format!("@s:e{id}")})

@@ -1262,6 +1262,41 @@ pub enum Choice {
     Missing(Vec<String>),
 }
 pub const CLOSED: &str = "its list did not open";
+/// The dropdowns of a window in their order: the name, and what is chosen in it.
+pub fn chosen(wid: usize) -> Result<Vec<(String, String)>> {
+    use ::windows::Win32::{
+        Foundation::HWND,
+        System::{
+            Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx},
+            Variant::VARIANT,
+        },
+        UI::Accessibility::*,
+    };
+    unsafe {
+        CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
+        let _com = Apartment;
+        let ui: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
+        let root = ui.ElementFromHandle(HWND(wid as *mut _))?;
+        let kind = VARIANT::from(UIA_ComboBoxControlTypeId.0);
+        let kind = ui.CreatePropertyCondition(UIA_ControlTypePropertyId, &kind)?;
+        let all = root.FindAll(TreeScope_Descendants, &kind)?;
+        let mut told = vec![];
+        for i in 0..all.Length()?.min(40) {
+            let one = all.GetElement(i)?;
+            let now = || -> Result<String> {
+                let of: IUIAutomationSelectionPattern =
+                    one.GetCurrentPatternAs(UIA_SelectionPatternId)?;
+                Ok(of
+                    .GetCurrentSelection()?
+                    .GetElement(0)?
+                    .CurrentName()?
+                    .to_string())
+            };
+            told.push((one.CurrentName()?.to_string(), now().unwrap_or_default()));
+        }
+        Ok(told)
+    }
+}
 /// Chooses in the one dropdown of the window that is open, and closes it. An error means that
 /// nothing was chosen.
 pub fn choose(wid: usize, option: &str, go: &dyn Fn() -> bool) -> Result<Choice> {

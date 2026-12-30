@@ -334,6 +334,9 @@ if ($f) { $f.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern
   await job('help with an invite: one Allow, and it is remembered', async () => {
     execFileSync('powershell', ['-NoProfile', '-Command', `Get-CimInstance Win32_Process -Filter "Name='zoop.exe'" | ? { $_.CommandLine -match 'user-data-dir' } | % { Stop-Process -Id $_.ProcessId -Force }`]);
     await pause(1500);
+    // The person here let agents use this computer before.
+    const kept = join(mine, 'preferences.json');
+    writeFileSync(kept, JSON.stringify({ ...(existsSync(kept) ? JSON.parse(readFileSync(kept, 'utf8')) : { sounds: true, remember: true }), localTrust: true }));
     start(`--user-data-dir=${mine}`);
     start();
     await pause(4000);
@@ -344,7 +347,15 @@ if ($f) { $f.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern
     const said = zoop('watch');
     need(!said.refused, 'no live window');
     const name = JSON.parse(said).watching;
-    await until(() => press('Share screen'), 30, 'nobody was asked to share the screen');
+    // Pressed once. The number of the button tells whether it is still the same question.
+    console.log(await until(() => {
+      const out = hand(`$f = { All | ? { $_.Current.Name -eq 'Share screen' -and $_.Current.ControlType.ProgrammaticName -eq 'ControlType.Button' } | select -First 1 }
+$b = & $f; if (!$b) { exit }
+"button $($b.GetRuntimeId() -join '.') enabled $($b.Current.IsEnabled) offscreen $($b.Current.IsOffscreen) at $($b.Current.BoundingRectangle)"
+$b.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+1..6 | % { Start-Sleep -Milliseconds 500; $n = & $f; if ($n) { "after $($_ * 500) ms: $($n.GetRuntimeId() -join '.')" } else { "after $($_ * 500) ms: gone" } }`);
+      return out;
+    }, 30, 'nobody was asked to share the screen'));
     const words = (other) => hand(`(All | % { $_.Current.Name } | ? { $_ -match 'screen|shar|moment|control|picture' } | select -Unique) -join ' | '`, { other });
     await until(() => live(name) || console.log(`    here: ${words(false)}\n    there: ${words(true)}`), 25, 'no picture in the live window');
     await pause(3000);
@@ -352,7 +363,12 @@ if ($f) { $f.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern
     need(!zoop('photo').refused, 'no picture');
     need(!zoop('launch', editor).refused, 'nothing works after a picture');
     need(JSON.parse(zoop('watch', '--stop')).closed === true, 'the live window was gone');
+    // Meanwhile agents use the computer of the helper as ever, and neither work disturbs the other.
+    const own = JSON.parse(zoop('local', 'windows')).windows?.[0]?.windowId;
+    need(own && !zoop('local', 'snapshot', own).refused, 'the own computer cannot be used while helping');
+    need(!zoop('windows').refused && !zoop('local', 'snapshot', own).refused, 'one of the two stopped');
     await end();
+    need(!zoop('local', 'windows').refused, 'the own computer cannot be used after helping');
     const v = await until(() => { const v = JSON.parse(zoop('computers')); return v.computers?.length === 1 && v; }, 30, 'not remembered');
     there = v.computers[0].name;
     await until(() => !zoop('on', there, 'windows').refused, 60, 'cannot use it without an invite');
