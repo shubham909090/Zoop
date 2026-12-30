@@ -3934,6 +3934,13 @@ impl Engine {
                     if !on {
                         bail!("The cursor did not go to that text box. No key sent.");
                     }
+                    if r["end"] == true {
+                        ensure!(
+                            tokio::task::spawn_blocking(system::cursor_to_end).await?,
+                            "{}",
+                            crate::validation::NO_END
+                        );
+                    }
                 }
                 let pid = u32::try_from(owner.0)?;
                 let wid = id

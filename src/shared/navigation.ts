@@ -32,10 +32,11 @@ export type Navigation =
   | { op: 'scroll'; ref: string; to: string }
   // part: words in that text box, which are selected first. What is typed takes their place.
   | { op: 'press'; windowId: string; key: string; into?: string; part?: string; picked?: string; copies?: number }
-  | { op: 'press'; windowId: string; text: string; into?: string; part?: string }
+  // end: the cursor goes behind all of its text first, or nothing is typed.
+  | { op: 'press'; windowId: string; text: string; into?: string; part?: string; end?: true }
   // A table cell by cell, or several lines, where nothing takes them in one go.
   // over: what is in the box goes first.
-  | { op: 'press'; windowId: string; block: string; as: 'cells' | 'lines'; into?: string; part?: string; over?: true };
+  | { op: 'press'; windowId: string; block: string; as: 'cells' | 'lines'; into?: string; part?: string; over?: true; end?: true };
 
 // Only group navigation that doesn't type, submit, close a tab or open another window.
 export function isTabNavigation(key: string): boolean {
@@ -139,6 +140,7 @@ export function navigation(r: Record<string, unknown>): Navigation {
       if(r.force!==undefined)throw Error('Force is not supported.');
       // The cursor goes to this text box first.
       const inBox:{into?:string;part?:string}=r.into===undefined ? {} : {into:field('into')};
+      const end=r.end===true && inBox.into ? {end:true as const} : {};
       if(r.part!==undefined){
         if(typeof r.part!=='string' || !r.part.trim() || r.part.length>2000 || r.part.split('\n').some(l=>/[\p{Cc}\p{Zl}\p{Zp}]/u.test(l)) || !inBox.into)
           throw new Error('Give words that are in the text box.');
@@ -149,7 +151,7 @@ export function navigation(r: Record<string, unknown>): Navigation {
         const text=r.text;
         if(r.key!==undefined || typeof text!=='string' || !text || text.length>2000 || /[\p{C}\p{Zl}\p{Zp}]/u.test(text))
           throw new Error('Type one line of printable text (up to 2000 characters). Press return or tab separately.');
-        return { op: 'press', windowId: field('windowId'), text, ...inBox };
+        return { op: 'press', windowId: field('windowId'), text, ...inBox, ...end };
       }
       if(r.block!==undefined){
         // A table: tabs between its cells, new lines between its rows. Or several lines of text.
@@ -158,7 +160,7 @@ export function navigation(r: Record<string, unknown>): Navigation {
         if(r.key!==undefined || typeof block!=='string' || !block.trim() || block.length>20000 || parts.length>600 ||
           parts.some(p=>p.length>2000 || /[\p{C}\p{Zl}\p{Zp}]/u.test(p)) || (r.as!=='cells' && r.as!=='lines'))
           throw new Error('Give a block of printable text as cells or lines (up to 600 parts of 2000 characters).');
-        return { op: 'press', windowId: field('windowId'), block, as: r.as, ...inBox, ...(r.over === true ? { over: true as const } : {}) };
+        return { op: 'press', windowId: field('windowId'), block, as: r.as, ...inBox, ...end, ...(r.over === true ? { over: true as const } : {}) };
       }
       const key = field('key').toLowerCase().replace(/(^|\+)enter$/, '$1return');
       if(key.endsWith('+q') && key.split('+').includes('cmd'))throw Error('For a requested Mac app quit use window quit <windowId> "<exact app name>". Never force quit.');

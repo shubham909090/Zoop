@@ -2177,9 +2177,14 @@ pub mod beside {
                 TextPatternRangeEndpoint_End,
             )
             .ok()?;
-            all.Select().ok()
+            all.Select().ok()?;
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            let now = text.GetSelection().ok()?.GetElement(0).ok()?;
+            let end = TextPatternRangeEndpoint_End;
+            now.CompareEndpoints(TextPatternRangeEndpoint_Start, &all, end)
+                .ok()
         })
-        .is_some()
+        .is_some_and(|off| off == 0)
     }
     /// Selects the one place with these words in the text box in use. A line that is them comes
     /// before a longer one that has them.

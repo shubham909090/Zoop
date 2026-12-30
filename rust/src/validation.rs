@@ -1,6 +1,9 @@
 use crate::*;
 use regex::Regex;
 
+/// The box does not say where its cursor is, or does not let it be put there.
+pub const NO_END: &str = "The cursor did not go to the end of that text box. No key sent.";
+
 // Same rule as src/shared/repairs.ts: no control, format or separator characters except \n and \t.
 pub static HIDDEN: std::sync::LazyLock<Regex> =
     std::sync::LazyLock::new(|| Regex::new(r"[^\P{C}\n\t]|[\p{Zl}\p{Zp}]").unwrap());

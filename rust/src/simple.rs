@@ -141,6 +141,10 @@ fn writes(app: &str) -> bool {
     ];
     APPS.contains(&app.to_lowercase().trim_end_matches(".exe"))
 }
+/// Words that were to go to the end of a text went to another place in it.
+fn astray(all: &str, new: &str) -> bool {
+    all.contains(new) && !all.trim_end().ends_with(new.trim_end())
+}
 /// A document that was never saved, by the name it has until then.
 fn unsaved(app: &str, title: &str) -> bool {
     let first = title.trim_start_matches('*').split(" - ").next();
@@ -7130,12 +7134,6 @@ impl Simple {
         let at = c.inner.as_ref().unwrap_or(&c.reference).clone();
         let had = self.texts.iter().find(|(r, _)| *r == at);
         let had = had.map_or(String::new(), |(_, all)| all.clone());
-        let end = if MAC { "cmd+down" } else { "ctrl+end" };
-        self.act(
-            &c,
-            json!({"op":"press","windowId":window,"key":end,"into":at}),
-        )
-        .await?;
         let lines = had.contains('\n')
             || c.role.contains("area")
             || c.role == "document"
@@ -7144,13 +7142,39 @@ impl Simple {
             true => new.to_owned(),
             false => format!("\n{new}"),
         };
-        if text.contains('\n') {
-            return self.type_more(&window, None, &text, false).await;
+        let mut press = match text.contains('\n') {
+            true => json!({"op":"press","windowId":window,"block":text,"as":"lines"}),
+            false => json!({"op":"press","windowId":window,"text":text}),
+        };
+        let mut there = press.clone();
+        (there["into"], there["end"]) = (json!(at), json!(true));
+        match self.act(&c, there).await {
+            // The editor of a page only knows the key for it.
+            Err(e) if e.to_string().contains(validation::NO_END) => {
+                let end = if MAC { "cmd+down" } else { "ctrl+end" };
+                let end = json!({"op":"press","windowId":window,"key":end,"into":at});
+                self.act(&c, end).await?;
+                self.engine(press.take()).await?;
+            }
+            done => drop(done?),
         }
-        self.engine(json!({"op":"press","windowId":window,"text":text}))
-            .await?;
+        self.boxed = None;
+        self.on(&window);
         self.cursor = Some(window.clone());
-        self.after("Added it at the end.", 300).await
+        let place = self.place_of(&c);
+        let shown = self.after("Added it at the end.", 400).await?;
+        let now = self.same_box(&place);
+        let now = now.map(|c| c.inner.as_ref().unwrap_or(&c.reference));
+        let now = now.and_then(|at| self.texts.iter().find(|(r, _)| r == at));
+        if now.is_some_and(|(_, all)| astray(all, new)) {
+            let undo = if MAC { "cmd+z" } else { "ctrl+z" };
+            return Ok(shown.replacen(
+                "Added it at the end.",
+                &format!("It was typed, but not at the end of the text. If it is in a wrong place, take it back with press_key {undo}, and look at the text again."),
+                1,
+            ));
+        }
+        Ok(shown)
     }
     /// The text box with these words, and how they are written there.
     /// `only`: in this one.
@@ -10126,9 +10150,12 @@ mod tests {
         assert!(!failed, "{text}");
         let sent = log.lock().unwrap()[n..].to_vec();
         let press: Vec<_> = sent.iter().filter(|r| r["op"] == "press").collect();
-        assert_eq!((press.len(), &press[0]["into"]), (2, &json!("@a:1")));
+        // In one go, and only with the cursor behind all of the text.
+        assert_eq!((press.len(), &press[0]["into"]), (1, &json!("@a:1")));
+        assert_eq!(press[0]["end"], true);
+        assert!(astray("Bus: 5Plan\nRoom", "Bus: 5") && !astray("Plan\nBus: 5\n", "Bus: 5"));
         assert_eq!(
-            (&press[1]["block"], &press[1]["as"]),
+            (&press[0]["block"], &press[0]["as"]),
             (&json!("\nBus: 5"), &json!("lines"))
         );
         assert_eq!(like(plan, "Room: 7"), "Room: 4");
