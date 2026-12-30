@@ -157,8 +157,8 @@ await job('its windows, an app, typing and reading back', async () => {
       id = zoop('on', there, 'windows', '--app', editor).match(/w-\d+/)[0];
     }
   }
-  zoop('on', there, 'type', id, 'hello from the other computer');
-  await until(() => /hello from the other computer/i.test(zoop('on', there, 'snapshot', id)), 20, 'the text is not there');
+  zoop('on', there, 'type', id, 'hello from the other computer\nand a second line');
+  await until(() => /hello from the other computer[\s\S]{1,6}and a second line/i.test(zoop('on', there, 'snapshot', id)), 20, 'the text is not there');
 });
 /** What the whole screen looks like now, for the person who reads the results. */
 function picture(name) {
