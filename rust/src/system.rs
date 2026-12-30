@@ -553,7 +553,7 @@ pub fn type_text(
             return (typed, Some("keyboard focus moved"));
         }
         if !go() {
-            return (typed, Some("the session changed"));
+            return (typed, Some("the session changed, or the user took over"));
         }
         if !post(&p) {
             return (typed, Some("the system refused the keys"));
@@ -692,6 +692,46 @@ pub fn before_ending(text: &str, ending: Option<&str>) -> String {
         })
         .map_or(text, |(at, _)| &text[..at])
         .to_owned()
+}
+/// Another number means another text in the box with the cursor. 0 when it does not tell, or when it
+/// has this in it.
+#[cfg(target_os = "macos")]
+pub fn box_mark(text: &str) -> u64 {
+    unsafe extern "C" {
+        fn zoop_box_mark(text: *const std::ffi::c_char) -> u64;
+    }
+    std::ffi::CString::new(text).map_or(0, |t| unsafe { zoop_box_mark(t.as_ptr()) })
+}
+/// What is asked about the cursor and sent as keys in here is for this app, while another one is in
+/// front. 0: for whatever has the keyboard.
+pub fn at<T>(behind: u32, f: impl FnOnce() -> T) -> T {
+    #[cfg(target_os = "macos")]
+    {
+        unsafe extern "C" {
+            fn zoop_at(pid: u32);
+        }
+        struct Back;
+        impl Drop for Back {
+            fn drop(&mut self) {
+                unsafe { zoop_at(0) }
+            }
+        }
+        unsafe { zoop_at(behind) };
+        let _back = Back;
+        f()
+    }
+    #[cfg(windows)]
+    {
+        let _ = behind;
+        f()
+    }
+}
+/// The same, without holding up anything else.
+pub async fn ask<T: Send + 'static>(
+    behind: u32,
+    f: impl FnOnce() -> T + Send + 'static,
+) -> anyhow::Result<T> {
+    Ok(tokio::task::spawn_blocking(move || at(behind, f)).await?)
 }
 pub fn keyboard_refusal() -> String {
     #[cfg(target_os = "macos")]

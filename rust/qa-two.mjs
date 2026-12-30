@@ -423,27 +423,27 @@ public static class Watch {
   }
 }
 '@
-[Watch]::Run(9000)`;
+[Watch]::Run(90000)`;
 {
   const watch = join(box, 'watch');
   const chrome = 'Google Chrome';
   session.env = back;
   const local = session('mcp', 'local');
   await local.rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'qa', version: '1' } });
-  /** How long something else than the window of the person was to be seen while a page opened. */
-  const away = async (url) => {
-    const p = win ? spawn('powershell', ['-NoProfile', '-Command', WATCH_WINDOWS]) : spawn(watch, ['9']);
+  /** How long something else than the window of the person was to be seen meanwhile. */
+  const away = async (act) => {
+    const p = win ? spawn('powershell', ['-NoProfile', '-Command', WATCH_WINDOWS]) : spawn(watch, ['90']);
     let out = '';
     p.stdout.on('data', (d) => (out += d));
     const over = new Promise((ok) => p.on('close', ok));
     await until(() => out, 30, 'the watch does not start');
+    const since = Date.now();
     await pause(2500);
-    need(!(await local.call('open_website', { url, browser: chrome })).failed, 'the page did not open');
-    await over;
+    try { await act(); } finally { p.kill(); await over; }
     const lines = out.trim().split('\n').map((l) => [+l.split(' ')[0], l.slice(l.indexOf(' ') + 1)]);
     console.log(`    ${out.trim().replaceAll('\n', '\n    ')}`);
     const last = lines.at(-1)[1] === lines[0][1];
-    return { last, ms: lines.reduce((sum, [t, who], i) => sum + (who === lines[0][1] ? 0 : (lines[i + 1]?.[0] ?? 9000) - t), 0) };
+    return { last, ms: lines.reduce((sum, [t, who], i) => sum + (who === lines[0][1] ? 0 : (lines[i + 1]?.[0] ?? Date.now() - since) - t), 0) };
   };
   // An app started just now has the front, on both.
   const show = (what, ...args) => (win ? execFileSync('cmd', ['/c', 'start', '', what, ...args]) : execFileSync('open', ['-a', what, ...args]));
@@ -460,12 +460,46 @@ public static class Watch {
       for (let i = 0; i < 3; i++) {
         before();
         await pause(2500);
-        times.push(await away(`https://example.com/?${who.length}-${i}`));
+        times.push(await away(async () => {
+          need(!(await local.call('open_website', { url: `https://example.com/?${who.length}-${i}`, browser: chrome })).failed, 'the page did not open');
+          await pause(5000);
+        }));
       }
       console.log(`  something else was in front for ${times.map((t) => `${t.ms} ms`).join(', ')}`);
       need(times.every((t) => t.last), 'their window did not come back');
       need(times.every((t) => t.ms < 400), 'the page was in front for too long');
     });
+  await job('an agent types and uses shortcuts, and the person goes on in another app', async () => {
+    const own = (...args) => zoopBack('local', ...args);
+    const script = join(box, 'a.applescript');
+    if (!win) {
+      writeFileSync(script, '-- one\n');
+      show('Script Editor', script);
+      await pause(4000);
+    }
+    const all = JSON.parse(own('windows')).windows;
+    const of = (app) => all.find((w) => w.app === app)?.windowId;
+    const [text, page] = [of('Script Editor'), of(win ? 'chrome.exe' : chrome)];
+    show(notes);
+    await pause(2500);
+    const cmd = win ? 'ctrl' : 'cmd';
+    const seen = await away(async () => {
+      if (!win) {
+        need(!own('type', text, 'typed behind ').refused, 'cannot type');
+        need(/"selected": "typed behind/.test(own('press', text, 'cmd+a')), 'the shortcut did not come');
+        own('type', text, 'all new');
+        need(/= "all new"/.test(own('snapshot', text)), 'the text is not there');
+      }
+      need(!own('press', page, `${cmd}+l`).refused, 'cannot go to the address');
+      need(!own('type', page, 'example.com/?typed-behind').refused, 'cannot type the address');
+      need(!own('press', page, 'return').refused, 'no return');
+      await until(() => /typed-behind/.test(own('snapshot', page, '--query', 'Address')) && /Example Domain/.test(own('snapshot', page, '--query', 'Example Domain')), 15, 'the page did not open');
+      await pause(2000);
+    });
+    console.log(`  something else was in front for ${seen.ms} ms`);
+    need(seen.last, 'their window did not come back');
+    need(win || seen.ms < 50, 'their window went away');
+  });
   local.end();
 }
 const bad = results.filter(Boolean).length;

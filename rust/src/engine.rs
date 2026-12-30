@@ -401,6 +401,13 @@ pub struct Engine {
     input: AsyncMutex<()>,
     /// The window of the person here, while a step needs the front.
     pub loan: Mutex<Option<crate::tidy::Loan>>,
+    /// The window that takes keys behind the person's, and those that do not.
+    #[cfg(target_os = "macos")]
+    pub awake: Mutex<Option<crate::tidy::Awake>>,
+    #[cfg(target_os = "macos")]
+    waits_to_sleep: AtomicBool,
+    #[cfg(target_os = "macos")]
+    pub stubborn: Mutex<HashSet<String>>,
     /// The window that was brought in sight last for its page.
     #[cfg(target_os = "macos")]
     brought: Mutex<Option<(String, Instant)>>,
@@ -738,6 +745,12 @@ impl Engine {
             keyboard: system::keyboard_target,
             input: AsyncMutex::new(()),
             loan: Mutex::default(),
+            #[cfg(target_os = "macos")]
+            awake: Mutex::default(),
+            #[cfg(target_os = "macos")]
+            waits_to_sleep: AtomicBool::default(),
+            #[cfg(target_os = "macos")]
+            stubborn: Mutex::default(),
             #[cfg(target_os = "macos")]
             brought: Mutex::default(),
             last: Mutex::new(Instant::now()),
@@ -1411,7 +1424,14 @@ impl Engine {
         let item = found[0].0.clone();
         // A menu command (Paste, AutoFill, Emoji) acts on the focused field, which
         // the menu read never sees: keep private entry with the owner.
-        let labels = tokio::task::spawn_blocking(system::focused_input).await?;
+        #[cfg(target_os = "macos")]
+        let field = {
+            let app = owner.0;
+            move || system::input_of(app)
+        };
+        #[cfg(windows)]
+        let field = system::focused_input;
+        let labels = tokio::task::spawn_blocking(field).await?;
         ensure!(
             !labels.unwrap_or_default().lines().any(private_search),
             "A private field (password or code) has keyboard focus. Nothing clicked. Hand control to the owner. (OWNER_INPUT_REQUIRED)"
@@ -1946,6 +1966,8 @@ impl Engine {
         owner: &(u64, String),
         wins: &[V],
     ) -> Result<()> {
+        #[cfg(target_os = "macos")]
+        self.sleep(None);
         // Another window can come up at that moment. Nothing was sent, so once more does no harm.
         for again in [true, false] {
             Box::pin(self.borrow(wins, id)).await?;
@@ -3781,6 +3803,9 @@ impl Engine {
                 }
                 done
             };
+        // The app that gets the keys while the person's stays in front.
+        #[cfg_attr(windows, allow(unused_mut))]
+        let mut behind = 0u32;
         let d = match op {
             "click" if alone => {
                 w.refs.clear();
@@ -3962,33 +3987,46 @@ impl Engine {
                     [w] => w["pid"] == owner.0 && w["accessible"] == false && !protected(w),
                     _ => false,
                 };
-                if !focused(&wins, win) && !popup {
-                    // An app without a window can be in front too, like the desktop.
-                    let clear = match front.as_slice() {
-                        [] => {
-                            let (_, app) = crate::tidy::native::front_app();
-                            !protected(&json!({"app":app,"title":""}))
-                        }
-                        [w] => !protected(w),
-                        _ => false,
-                    };
+                // An app without a window can be in front too, like the desktop.
+                let clear = match front.as_slice() {
+                    [] => {
+                        let (_, app) = crate::tidy::native::front_app();
+                        !protected(&json!({"app":app,"title":""}))
+                    }
+                    [w] => !protected(w),
+                    _ => false,
+                };
+                let come = async || -> Result<()> {
                     ensure!(clear, "Foreground ambiguous or protected. No key sent.");
+                    self.to_front(&home, &selector, &id, &owner, &wins).await
+                };
+                if !focused(&wins, win) && !popup {
                     // The box it is for stays the same one in front. A key changes it, later.
                     if into.is_empty() {
                         w.refs.clear();
                     }
-                    Box::pin(self.to_front(&home, &selector, &id, &owner, &wins)).await?;
+                    // Best of all the person's window stays where it is.
+                    #[cfg(target_os = "macos")]
+                    if Box::pin(self.wake(&wins, win, string(&r["text"]))).await? {
+                        behind = u32::try_from(owner.0)?;
+                    }
+                    if behind == 0 {
+                        Box::pin(come()).await?;
+                    }
                 }
-                Box::pin(self.borrow(&[], &id)).await?;
+                if behind == 0 {
+                    Box::pin(self.borrow(&[], &id)).await?;
+                }
                 // The cursor still has to go behind all that is in the box.
                 let mut to_end = false;
                 // Text can be written into a box without the cursor going there. A key or more
                 // text for that box needs the cursor in it, and nowhere else will do.
-                if !into.is_empty() {
+                while !into.is_empty() {
                     self.check()?;
-                    let there = ["focus", into, "--headed", "--timeout-ms=2000"];
-                    let was = tokio::task::spawn_blocking(system::cursor_frame).await?;
-                    let said = self.desktop(&home, &there, "").await.is_ok();
+                    let there = ["focus", into, "--timeout-ms=2000", "--headed"];
+                    let there = &there[..if behind == 0 { 4 } else { 3 }];
+                    let was = system::ask(behind, system::cursor_frame).await?;
+                    let said = self.desktop(&home, there, "").await.is_ok();
                     let mut on = said;
                     // An app can say so of every box at once, and another can refuse to be asked
                     // while the cursor is there. The cursor is where it is. A file has none.
@@ -3996,7 +4034,7 @@ impl Engine {
                     if !file && let Ok(own) = self.frame(&home, into).await {
                         for wait in [0, 60, 150, 250] {
                             tokio::time::sleep(Duration::from_millis(wait)).await;
-                            let at = tokio::task::spawn_blocking(system::cursor_frame).await?;
+                            let at = system::ask(behind, system::cursor_frame).await?;
                             on = at.map_or(said, |at| system::cursor_in(own, at));
                             if on {
                                 break;
@@ -4005,15 +4043,22 @@ impl Engine {
                         // Text was written into it without the cursor. What comes now goes on
                         // after that.
                         if on && !was.is_some_and(|at| system::cursor_on(own, at)) {
-                            tokio::task::spawn_blocking(system::cursor_to_end).await?;
+                            system::ask(behind, system::cursor_to_end).await?;
                         }
+                    }
+                    if !on && behind != 0 {
+                        behind = 0;
+                        Box::pin(come()).await?;
+                        Box::pin(self.borrow(&[], &id)).await?;
+                        continue;
                     }
                     if !on {
                         bail!("The cursor did not go to that text box. No key sent.");
                     }
                     if r["end"] == true {
-                        to_end = !tokio::task::spawn_blocking(system::cursor_to_end).await?;
+                        to_end = !system::ask(behind, system::cursor_to_end).await?;
                     }
+                    break;
                 }
                 let pid = u32::try_from(owner.0)?;
                 let wid = id
@@ -4025,11 +4070,17 @@ impl Engine {
                 #[cfg(not(test))]
                 let check = system::keyboard_target;
                 let proven = system::front_window();
-                let ready = async || -> Result<bool> {
-                    let ask = tokio::task::spawn_blocking(move || check(pid, wid));
-                    Ok(tokio::time::timeout(Duration::from_secs(2), ask).await??)
+                let ready = async |behind: u32| -> Result<bool> {
+                    let ask = system::ask(behind, move || check(pid, wid));
+                    tokio::time::timeout(Duration::from_secs(2), ask).await?
                 };
-                let mut on = ready().await?;
+                let mut on = ready(behind).await?;
+                if !on && behind != 0 {
+                    behind = 0;
+                    Box::pin(come()).await?;
+                    Box::pin(self.borrow(&[], &id)).await?;
+                    on = ready(behind).await?;
+                }
                 // The app is in front, and its window is still under that of another app. A Mac
                 // leaves it there until the window itself is raised.
                 for wait in [100, 250, 500] {
@@ -4045,7 +4096,7 @@ impl Engine {
                         .await?;
                     tokio::time::sleep(Duration::from_millis(wait)).await;
                     self.check()?;
-                    on = ready().await?;
+                    on = ready(behind).await?;
                 }
                 if !on {
                     let why = system::keyboard_refusal();
@@ -4088,18 +4139,18 @@ impl Engine {
                 // with the owner; only Escape and Tab may move away from it.
                 let leaves = text.is_none() && matches!(key, "escape" | "tab" | "shift+tab");
                 if !leaves {
-                    let mut labels = tokio::task::spawn_blocking(system::focused_input).await?;
+                    let mut labels = system::ask(behind, system::focused_input).await?;
                     // A box that a shortcut opened can take a moment on a small computer.
                     for wait in [100, 200, 300, 400] {
                         if labels.is_some() || text.is_none() || sheet || cfg!(test) {
                             break;
                         }
                         tokio::time::sleep(Duration::from_millis(wait)).await;
-                        labels = tokio::task::spawn_blocking(system::focused_input).await?;
+                        labels = system::ask(behind, system::focused_input).await?;
                     }
                     // Text into a list or a button would type-select items, and a
                     // following Return could rename the wrong file.
-                    let place = tokio::task::spawn_blocking(system::cursor).await?;
+                    let place = system::ask(behind, system::cursor).await?;
                     ensure!(
                         string(&r["as"]) != "lines" || place == system::Place::Lines,
                         "The box with the cursor takes one line. Nothing typed. Type one line, or name the box."
@@ -4115,8 +4166,7 @@ impl Engine {
                 }
                 if !part.is_empty() {
                     let words = part.clone();
-                    let put =
-                        tokio::task::spawn_blocking(move || system::part((pid, proven), &words));
+                    let put = system::ask(behind, move || system::part((pid, proven), &words));
                     if let Some(why) = found(put.await?)? {
                         bail!(
                             "This box does not let a part of its text be selected ({why}). {PART}"
@@ -4159,7 +4209,7 @@ impl Engine {
                         tokio::time::sleep(Duration::from_millis(wait)).await;
                         self.check()?;
                         let end = ["ctrl+end", "cmd+down"][usize::from(cfg!(target_os = "macos"))];
-                        let sent = tokio::task::spawn_blocking(move || {
+                        let sent = system::ask(behind, move || {
                             let _own = crate::tidy::Own::new();
                             system::real_key(pid, proven, end)
                         });
@@ -4178,7 +4228,19 @@ impl Engine {
                     );
                     let (t, total) = (t.to_owned(), t.chars().count());
                     let rx = self.cancel.subscribe();
-                    let go = move || system::safe() && !*rx.borrow();
+                    let begun = Instant::now();
+                    let go = move || {
+                        // The person went to that window meanwhile, and types there themselves.
+                        #[cfg(target_os = "macos")]
+                        if behind != 0
+                            && system::in_front(behind)
+                            && crate::tidy::native::went(begun)
+                        {
+                            return false;
+                        }
+                        let _ = begun;
+                        system::safe() && !*rx.borrow()
+                    };
                     let ready = move |sheet: bool| {
                         check(pid, wid)
                             && match system::focused_input() {
@@ -4199,7 +4261,14 @@ impl Engine {
                     let parts = block
                         .as_ref()
                         .map(|b| b.iter().map(Vec::len).sum::<usize>());
-                    let (typed, why) = tokio::task::spawn_blocking(move || {
+                    #[cfg(target_os = "macos")]
+                    let (line, before) = {
+                        let one = block.is_none() && behind != 0;
+                        let line = one.then(|| t.clone());
+                        let mark = system::ask(behind, move || one.then(|| system::box_mark("")));
+                        (line, mark.await?.unwrap_or(0))
+                    };
+                    let (typed, why) = system::ask(behind, move || {
                         let _own = crate::tidy::Own::new();
                         if let Some(block) = block {
                             let rows: Vec<Vec<&str>> = block
@@ -4238,11 +4307,32 @@ impl Engine {
                         r["error"] = json!({"code":"INTERRUPTED","message":note});
                         return Ok(r);
                     }
-                    return Ok(input_result(
-                        &json!({"disposition":{"delivery":"delivered_unverified"}}),
-                        &id,
-                        "",
-                    ));
+                    #[cfg_attr(windows, allow(unused_mut))]
+                    let mut done = json!({"disposition":{"delivery":"delivered_unverified"}});
+                    // An app can take no keys behind another one. When the same text comes again, the
+                    // window comes to the front for it.
+                    #[cfg(target_os = "macos")]
+                    if let Some(line) = line
+                        && before != 0
+                    {
+                        let own = line.clone();
+                        let same = move || {
+                            (0..5).all(|_| {
+                                std::thread::sleep(Duration::from_millis(80));
+                                system::box_mark(&own) == before
+                            })
+                        };
+                        if system::ask(behind, same).await? {
+                            self.stubborn
+                                .lock()
+                                .unwrap()
+                                .insert(format!("{id}\n{line}"));
+                            done["next"] = json!(
+                                "That box says the same as before. Read the window, and only if the text is not there, type it again."
+                            );
+                        }
+                    }
+                    return Ok(input_result(&done, &id, ""));
                 }
                 self.check()?;
                 w.refs.clear();
@@ -4250,10 +4340,11 @@ impl Engine {
                 const STEPS: [&str; 7] =
                     ["tab", "shift+tab", "return", "up", "down", "left", "right"];
                 w.typed = (STEPS.contains(&key) && sheet).then_some(title);
+                let mut gone = None;
                 if !cfg!(test) {
                     let press = || {
                         let k = key.to_owned();
-                        tokio::task::spawn_blocking(move || {
+                        system::ask(behind, move || {
                             let _own = crate::tidy::Own::new();
                             system::real_key(pid, proven, &k)
                         })
@@ -4270,7 +4361,8 @@ impl Engine {
                         }
                         tokio::time::sleep(Duration::from_millis(wait)).await;
                         self.check()?;
-                        if self.pause().await? || !ready().await? || crate::windows::theirs() {
+                        if self.pause().await? || !ready(behind).await? || crate::windows::theirs()
+                        {
                             break;
                         }
                         sent = press().await?;
@@ -4280,11 +4372,11 @@ impl Engine {
                             sent,
                             "This key cannot be sent here, or the cursor went somewhere else just now. No key sent."
                         );
-                        return Ok(input_result(
-                            &json!({"disposition":{"delivery":"delivered_unverified"}}),
-                            &id,
-                            "",
-                        ));
+                        let done = json!({"disposition":{"delivery":"delivered_unverified"}});
+                        if behind == 0 {
+                            return Ok(input_result(&done, &id, ""));
+                        }
+                        gone = Some(done);
                     }
                 }
                 // With a popover in front, naming the window makes the backend raise it,
@@ -4296,7 +4388,10 @@ impl Engine {
                 } else {
                     &selector
                 };
-                self.desktop(&home, &["press", key, target], "").await?
+                match gone {
+                    Some(done) => done,
+                    None => self.desktop(&home, &["press", key, target], "").await?,
+                }
             }
             "control" => {
                 ensure!(
@@ -4695,13 +4790,18 @@ impl Engine {
                     }))
         {
             tokio::time::sleep(Duration::from_millis(80)).await;
-            let mut chosen = tokio::task::spawn_blocking(system::selection).await?;
+            let mut chosen = system::ask(behind, system::selection).await?;
             // A window that only just came to the front can miss it. Twice does no harm.
             if !cfg!(test) && matches!(key, "cmd+a" | "ctrl+a") && chosen.as_deref() == Some("") {
                 self.check()?;
-                let _ = self.desktop(&home, &["press", key, &selector], "").await;
+                if behind == 0 {
+                    let _ = self.desktop(&home, &["press", key, &selector], "").await;
+                } else {
+                    let key = key.to_owned();
+                    system::ask(behind, move || system::real_key(behind, 0, &key)).await?;
+                }
                 tokio::time::sleep(Duration::from_millis(150)).await;
-                chosen = tokio::task::spawn_blocking(system::selection).await?;
+                chosen = system::ask(behind, system::selection).await?;
             }
             if let Some(text) = chosen {
                 out["selected"] = json!(text);
@@ -4715,9 +4815,7 @@ impl Engine {
                 || matches!(key, "pageup" | "pagedown");
             if moves {
                 tokio::time::sleep(Duration::from_millis(60)).await;
-                if let Some((n, of, text)) =
-                    tokio::task::spawn_blocking(system::cursor_line).await?
-                {
+                if let Some((n, of, text)) = system::ask(behind, system::cursor_line).await? {
                     out["line"] = json!({"n":n,"of":of,"text":text});
                 }
             }
@@ -4892,8 +4990,15 @@ impl Engine {
         let app = win.map(|w| string(&w["app"])).unwrap_or_default();
         // Nothing more is sent when a step stops halfway, and the next try begins with the box again.
         let failed = |done: &Result<V>| done.as_ref().map_or(true, |d| d["ok"] == false);
+        // It was behind all the time, and nothing closed there.
+        #[cfg(target_os = "macos")]
+        let kept = matches!(&*self.awake.lock().unwrap(), Some(a) if a.window == id);
+        #[cfg(windows)]
+        let kept = false;
         let steps = match &old {
-            Some(way) if way.left || win.is_some_and(|w| w["focused"] != true) => way.again(app, r),
+            Some(way) if way.left || !kept && win.is_some_and(|w| w["focused"] != true) => {
+                way.again(app, r)
+            }
             _ => vec![],
         };
         let mut done = Ok(V::Null);
@@ -4901,7 +5006,7 @@ impl Engine {
             done = self.one(step).await;
             // The Explorer puts the cursor back into its list a moment after it came to the front,
             // and that closes the box again.
-            if n == 0 && !steps.is_empty() && !failed(&done) && !Self::box_stays().await? {
+            if n == 0 && !steps.is_empty() && !failed(&done) && !self.box_stays().await? {
                 done = self.one(step).await;
             }
             if failed(&done) {
@@ -4918,10 +5023,10 @@ impl Engine {
         done
     }
     /// The cursor is in a text box, and stays there.
-    async fn box_stays() -> Result<bool> {
+    async fn box_stays(&self) -> Result<bool> {
         let mut there = 0;
         for _ in 0..8 {
-            let on = tokio::task::spawn_blocking(system::focused_input).await?;
+            let on = system::ask(self.awake(), system::focused_input).await?;
             there = if on.is_some() { there + 1 } else { 0 };
             if there == 3 {
                 return Ok(true);
@@ -4976,6 +5081,14 @@ impl Engine {
                 me.menu_waits.store(false, Ordering::Release);
                 let _guard = me.exclusive().await;
                 me.menu_away(&V::Null).await;
+            });
+        }
+        #[cfg(target_os = "macos")]
+        if self.awake() != 0 && !self.waits_to_sleep.swap(true, Ordering::AcqRel) {
+            let me = self.clone();
+            tokio::spawn(async move {
+                me.wait_to_sleep().await;
+                me.waits_to_sleep.store(false, Ordering::Release);
             });
         }
         if (self.loan.lock().unwrap().is_some() || self.tabs_wait())

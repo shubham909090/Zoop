@@ -188,6 +188,22 @@ impl Drop for Hold {
         self.0.store(false, std::sync::atomic::Ordering::Release);
     }
 }
+/// A window that takes keys while the person's stays in front: its app takes itself for the one in
+/// use, until this is dropped.
+#[cfg(target_os = "macos")]
+pub struct Awake {
+    pub pid: u32,
+    wid: usize,
+    pub window: String,
+    /// What a key opens can come up over the person's window.
+    hold: Option<Hold>,
+}
+#[cfg(target_os = "macos")]
+impl Drop for Awake {
+    fn drop(&mut self) {
+        native::rest(self.pid, self.wid);
+    }
+}
 /// The window that the person had in front last, before a step took its place.
 #[cfg(target_os = "macos")]
 static FRONT: Mutex<String> = Mutex::new(String::new());
@@ -1180,6 +1196,76 @@ impl Engine {
             }
         }
         Ok(())
+    }
+    /// Keys go into this window now, and the person's stays in front. False when it has to come
+    /// there: the app does not follow, or something is open in it that only a real key reaches.
+    #[cfg(target_os = "macos")]
+    pub async fn wake(&self, wins: &[V], win: &V, text: &str) -> Result<bool> {
+        let (window, pid) = (string(&win["windowId"]).to_owned(), pid_of(win));
+        if cfg!(test) || !at_work() {
+            return Ok(false);
+        }
+        {
+            let mut no = self.stubborn.lock().unwrap();
+            if no.contains(&window) || no.remove(&format!("{window}\n{text}")) {
+                no.insert(window);
+                return Ok(false);
+            }
+        }
+        self.sleep(Some(&window));
+        let hold = Hold::new(wins, string(&win["app"]));
+        let wid = number(&window);
+        let on = blocking(move || native::wake(pid, wid)).await?;
+        let mut awake = self.awake.lock().unwrap();
+        match awake.as_mut() {
+            Some(a) if on => a.hold = hold,
+            _ if on => {
+                *awake = Some(Awake {
+                    pid,
+                    wid,
+                    window,
+                    hold,
+                });
+            }
+            _ => drop(awake.take()),
+        }
+        Ok(on)
+    }
+    /// The app of the window that was woken up, but for this one, is at rest again.
+    #[cfg(target_os = "macos")]
+    pub fn sleep(&self, but: Option<&str>) {
+        let mut awake = self.awake.lock().unwrap();
+        if let Some(a) = awake.take_if(|a| Some(a.window.as_str()) != but)
+            && let Some(way) = self.way.lock().unwrap().get_mut(&a.window)
+        {
+            way.left = true;
+        }
+    }
+    /// Which app that is now. 0: none.
+    pub fn awake(&self) -> u32 {
+        #[cfg(target_os = "macos")]
+        return self.awake.lock().unwrap().as_ref().map_or(0, |a| a.pid);
+        #[cfg(windows)]
+        0
+    }
+    /// It stays awake between the steps of an agent, so that what they opened in it stays open too.
+    #[cfg(target_os = "macos")]
+    pub async fn wait_to_sleep(&self) {
+        loop {
+            let quiet = self.last.lock().unwrap().elapsed();
+            if quiet > Duration::from_secs(15) {
+                let _turn = self.exclusive().await;
+                if self.last.lock().unwrap().elapsed() > Duration::from_secs(15) {
+                    return self.sleep(None);
+                }
+            }
+            if quiet > Duration::from_secs(1)
+                && let Some(a) = self.awake.lock().unwrap().as_mut()
+            {
+                a.hold = None;
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
     }
     /// A step waited until the user paused. What came up meanwhile is theirs. The windows now.
     pub async fn after_pause(&self, id: &str) -> Result<Vec<V>> {
@@ -2722,6 +2808,8 @@ pub mod native {
         fn zoop_took_front(app: *const c_char, to: u32) -> i32;
         fn zoop_new_on_top(newest: u32, not: u32) -> i32;
         fn zoop_give_front(pid: u32, wid: u32) -> i32;
+        fn zoop_wake(pid: u32, wid: u32) -> i32;
+        fn zoop_rest(pid: u32, wid: u32);
         fn zoop_system_asks() -> i32;
         fn zoop_went(seconds: f64) -> i32;
         fn zoop_copies() -> std::ffi::c_long;
@@ -2944,6 +3032,13 @@ pub mod native {
     /// A question of macOS itself is on the screen. No app comes to the front until it is answered.
     pub fn system_asks() -> bool {
         unsafe { zoop_system_asks() == 1 }
+    }
+    /// This window takes keys while the person's stays in front.
+    pub fn wake(pid: u32, wid: usize) -> bool {
+        unsafe { zoop_wake(pid, wid as u32) == 1 }
+    }
+    pub fn rest(pid: u32, wid: usize) {
+        unsafe { zoop_rest(pid, wid as u32) }
     }
     pub fn give_front(pid: u32, wid: usize) -> bool {
         unsafe { zoop_give_front(pid, wid as u32) == 1 }

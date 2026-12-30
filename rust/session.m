@@ -90,6 +90,18 @@ static id zoop_attr(AXUIElementRef element, CFStringRef name) {
     if (AXUIElementCopyAttributeValue(element, name, &result) != kAXErrorSuccess) return nil;
     return CFBridgingRelease(result);
 }
+// In this thread: the app that is typed into while the person's stays in front. 0: whatever has the
+// keyboard.
+static _Thread_local pid_t zoop_behind;
+void zoop_at(unsigned int pid) { zoop_behind = (pid_t)pid; }
+// What has the cursor, or nil.
+static id zoop_cursor(void) {
+    AXUIElementRef from = zoop_behind ? AXUIElementCreateApplication(zoop_behind) : AXUIElementCreateSystemWide();
+    AXUIElementSetMessagingTimeout(from, 0.4);
+    id at = zoop_attr(from,kAXFocusedUIElementAttribute);
+    CFRelease(from);
+    return at && CFGetTypeID((__bridge CFTypeRef)at)==AXUIElementGetTypeID() ? at : nil;
+}
 // Private but stable since 10.x; every window manager (yabai, AltTab, Hammerspoon) uses it.
 extern AXError _AXUIElementGetWindow(AXUIElementRef, CGWindowID *);
 // Why the last keyboard check refused, in plain words, so a refusal explains itself.
@@ -100,11 +112,8 @@ int zoop_can_type(unsigned int pid, unsigned int wid) {
     @autoreleasepool {
         zoop_refusal[0] = 0;
         if (!AXIsProcessTrusted() || !pid || !wid) REFUSE("no Accessibility access");
-        AXUIElementRef sys = AXUIElementCreateSystemWide();
-        AXUIElementSetMessagingTimeout(sys, 0.4);
-        id focused = zoop_attr(sys,kAXFocusedUIElementAttribute);
-        CFRelease(sys);
-        if (!focused || CFGetTypeID((__bridge CFTypeRef)focused)!=AXUIElementGetTypeID()) REFUSE("no focused element");
+        id focused = zoop_cursor();
+        if (!focused) REFUSE("no focused element");
         AXUIElementRef elem = (__bridge AXUIElementRef)focused;
         pid_t actual = 0;
         if (AXUIElementGetPid(elem,&actual)!=kAXErrorSuccess) REFUSE("focused element has no process");
@@ -145,6 +154,8 @@ int zoop_can_type(unsigned int pid, unsigned int wid) {
         CGWindowID own = 0;
         if (!dialog && (_AXUIElementGetWindow(window,&own)!=kAXErrorSuccess || own!=wid))
             REFUSE("focus is in window w-%u, not w-%u", own, wid);
+        // Behind the person's window the keys are sent to this app and nobody else.
+        if (zoop_behind==(pid_t)pid) return 1;
         if (NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier!=(pid_t)pid) REFUSE("the app is not in front");
         NSArray *rows = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly|kCGWindowListExcludeDesktopElements,kCGNullWindowID));
         for (NSDictionary *item in rows) {
@@ -244,10 +255,7 @@ int zoop_ax_ask(unsigned int pid, int on) {
 // Save and Open panels, and the box for the path of a folder, are drawn by a process
 // of their own, and keys posted to the app itself never reach them. Whether the keyboard focus is in one.
 static BOOL zoop_in_panel(void) {
-    AXUIElementRef sys = AXUIElementCreateSystemWide();
-    AXUIElementSetMessagingTimeout(sys, 0.4);
-    id at = zoop_attr(sys,kAXFocusedUIElementAttribute);
-    CFRelease(sys);
+    id at = zoop_cursor();
     for (int i = 0; i < 40 && at && CFGetTypeID((__bridge CFTypeRef)at)==AXUIElementGetTypeID(); i++) {
         id name = zoop_attr((__bridge AXUIElementRef)at,kAXIdentifierAttribute);
         if ([name isEqual:@"save-panel"] || [name isEqual:@"open-panel"] || [name isEqual:@"GoToWindow"]) return YES;
@@ -356,6 +364,7 @@ int zoop_type_text(unsigned int pid, const char *utf8) {
         unichar buf[20];
         [text getCharacters:buf range:NSMakeRange(0, text.length)];
         BOOL panel = zoop_in_panel();
+        if (panel && zoop_behind) return 0;
         for (int down = 1; down >= 0; down--) {
             CGEventRef e = CGEventCreateKeyboardEvent(NULL, 0, down);
             if (!e) return 0;
@@ -446,24 +455,24 @@ static int zoop_send_key(pid_t to, const char *combo) {
 
 // Send one shortcut ("cmd+shift+g", "return") as the keyboard would, to the Save
 // or Open panel or the open menu of the app in front. 0: neither, 1: sent, -1: failed.
+int zoop_next_key(unsigned int pid, const char *combo);
 int zoop_real_key(unsigned int pid, const char *combo) {
+    if (zoop_behind) return zoop_next_key(pid, combo) ? 1 : -1;
     if (!AXIsProcessTrusted() || !(zoop_in_panel() || zoop_menu_open(pid))) return 0;
     return zoop_send_key(0, combo);
 }
 // One key of many for an app that was just proven to have the keyboard.
 int zoop_next_key(unsigned int pid, const char *combo) {
-    return pid && AXIsProcessTrusted() && zoop_front(pid) && zoop_send_key((pid_t)pid, combo)==1;
+    return pid && AXIsProcessTrusted() && (zoop_behind==(pid_t)pid ? !zoop_in_panel() : zoop_front(pid))
+        && zoop_send_key((pid_t)pid, combo)==1;
 }
 // What has the cursor: 1 a box of one line, 2 one of several, 3 a page, a drawing or a cell of a
 // table, 0 anything else.
 int zoop_focus_kind(void) {
     @autoreleasepool {
         if (!AXIsProcessTrusted()) return 0;
-        AXUIElementRef sys = AXUIElementCreateSystemWide();
-        AXUIElementSetMessagingTimeout(sys, 0.4);
-        id focused = zoop_attr(sys,kAXFocusedUIElementAttribute);
-        CFRelease(sys);
-        if (!focused || CFGetTypeID((__bridge CFTypeRef)focused)!=AXUIElementGetTypeID()) return 0;
+        id focused = zoop_cursor();
+        if (!focused) return 0;
         NSString *role = zoop_attr((__bridge AXUIElementRef)focused,kAXRoleAttribute) ?: @"";
         if ([role isEqual:@"AXTextArea"]) return 2;
         if ([@[@"AXTextField",@"AXComboBox",@"AXIncrementor"] containsObject:role]) return 1;
@@ -476,11 +485,8 @@ int zoop_focus_kind(void) {
 int zoop_focus_frame(double *box) {
     @autoreleasepool {
         if (!AXIsProcessTrusted()) return 0;
-        AXUIElementRef sys = AXUIElementCreateSystemWide();
-        AXUIElementSetMessagingTimeout(sys, 0.4);
-        id focused = zoop_attr(sys,kAXFocusedUIElementAttribute);
-        CFRelease(sys);
-        if (!focused || CFGetTypeID((__bridge CFTypeRef)focused)!=AXUIElementGetTypeID()) return 0;
+        id focused = zoop_cursor();
+        if (!focused) return 0;
         CGPoint at; CGSize size;
         id p = zoop_attr((__bridge AXUIElementRef)focused,kAXPositionAttribute), s = zoop_attr((__bridge AXUIElementRef)focused,kAXSizeAttribute);
         if (!p || !s || !AXValueGetValue((__bridge AXValueRef)p,kAXValueTypeCGPoint,&at) ||
@@ -493,11 +499,8 @@ int zoop_focus_frame(double *box) {
 int zoop_cursor_end(void) {
     @autoreleasepool {
         if (!AXIsProcessTrusted()) return 0;
-        AXUIElementRef sys = AXUIElementCreateSystemWide();
-        AXUIElementSetMessagingTimeout(sys, 0.4);
-        id focused = zoop_attr(sys,kAXFocusedUIElementAttribute);
-        CFRelease(sys);
-        if (!focused || CFGetTypeID((__bridge CFTypeRef)focused)!=AXUIElementGetTypeID()) return 0;
+        id focused = zoop_cursor();
+        if (!focused) return 0;
         AXUIElementRef box = (__bridge AXUIElementRef)focused;
         id value = zoop_attr(box,kAXValueAttribute), count = zoop_attr(box,kAXNumberOfCharactersAttribute);
         if (![value isKindOfClass:NSString.class]) return 0;
@@ -595,11 +598,8 @@ int zoop_part_is(const char *words) {
         NSString *part = @(words ?: "");
         for (int wait = 0; wait < 8; wait++) {
             usleep(30000);
-            AXUIElementRef sys = AXUIElementCreateSystemWide();
-            AXUIElementSetMessagingTimeout(sys, 0.4);
-            id focused = zoop_attr(sys,kAXFocusedUIElementAttribute);
-            CFRelease(sys);
-            if (focused && CFGetTypeID((__bridge CFTypeRef)focused)==AXUIElementGetTypeID() &&
+            id focused = zoop_cursor();
+            if (focused &&
                 [zoop_attr((__bridge AXUIElementRef)focused,kAXSelectedTextAttribute) isEqual:part]) return 1;
         }
         return 0;
@@ -610,21 +610,15 @@ int zoop_part_is(const char *words) {
 const void *zoop_focus_mark(void) {
     @autoreleasepool {
         if (!AXIsProcessTrusted()) return NULL;
-        AXUIElementRef sys = AXUIElementCreateSystemWide();
-        AXUIElementSetMessagingTimeout(sys, 0.4);
-        id focused = zoop_attr(sys,kAXFocusedUIElementAttribute);
-        CFRelease(sys);
-        if (!focused || CFGetTypeID((__bridge CFTypeRef)focused)!=AXUIElementGetTypeID()) return NULL;
+        id focused = zoop_cursor();
+        if (!focused) return NULL;
         return CFBridgingRetain(focused);
     }
 }
 int zoop_focus_same(const void *mark) {
     @autoreleasepool {
         if (!mark) return 0;
-        AXUIElementRef sys = AXUIElementCreateSystemWide();
-        AXUIElementSetMessagingTimeout(sys, 0.4);
-        id focused = zoop_attr(sys,kAXFocusedUIElementAttribute);
-        CFRelease(sys);
+        id focused = zoop_cursor();
         return focused && CFEqual((__bridge CFTypeRef)focused, (CFTypeRef)mark);
     }
 }
@@ -635,11 +629,8 @@ void zoop_focus_release(const void *mark) { if (mark) CFRelease((CFTypeRef)mark)
 int zoop_kept_ending(char *buffer, size_t capacity) {
     @autoreleasepool {
         if (!AXIsProcessTrusted()) return 0;
-        AXUIElementRef sys = AXUIElementCreateSystemWide();
-        AXUIElementSetMessagingTimeout(sys, 0.4);
-        id focused = zoop_attr(sys,kAXFocusedUIElementAttribute);
-        CFRelease(sys);
-        if (!focused || CFGetTypeID((__bridge CFTypeRef)focused)!=AXUIElementGetTypeID()) return 0;
+        id focused = zoop_cursor();
+        if (!focused) return 0;
         NSString *value = zoop_attr((__bridge AXUIElementRef)focused,kAXValueAttribute);
         id range = zoop_attr((__bridge AXUIElementRef)focused,kAXSelectedTextRangeAttribute);
         CFRange on = {0,0};
@@ -654,15 +645,21 @@ int zoop_kept_ending(char *buffer, size_t capacity) {
     }
 }
 
+// Another number means another text in the box with the cursor. 0: it does not tell, or has this in it.
+uint64_t zoop_box_mark(const char *text) {
+    @autoreleasepool {
+        id box = AXIsProcessTrusted() ? zoop_cursor() : nil;
+        NSString *all = box ? zoop_attr((__bridge AXUIElementRef)box,kAXValueAttribute) : nil, *part = @(text ?: "");
+        if (![all isKindOfClass:NSString.class] || (part.length && [all containsString:part])) return 0;
+        return ((uint64_t)all.length + 1) << 40 ^ (all.hash & 0xffffffffff);
+    }
+}
 // The text selected in the box with the cursor, so that whoever selected it by keys can check.
 int zoop_selection(char *buffer, size_t capacity) {
     @autoreleasepool {
         if (!AXIsProcessTrusted()) return 0;
-        AXUIElementRef sys = AXUIElementCreateSystemWide();
-        AXUIElementSetMessagingTimeout(sys, 0.4);
-        id focused = zoop_attr(sys,kAXFocusedUIElementAttribute);
-        CFRelease(sys);
-        if (!focused || CFGetTypeID((__bridge CFTypeRef)focused)!=AXUIElementGetTypeID()) return 0;
+        id focused = zoop_cursor();
+        if (!focused) return 0;
         AXUIElementRef e = (__bridge AXUIElementRef)focused;
         if ([zoop_attr(e,kAXSubroleAttribute) isEqual:(__bridge id)kAXSecureTextFieldSubrole]) return 0;
         NSString *text = zoop_attr(e,kAXSelectedTextAttribute);
@@ -678,11 +675,8 @@ int zoop_selection(char *buffer, size_t capacity) {
 int zoop_cursor_line(char *buffer, size_t capacity, int *of) {
     @autoreleasepool {
         if (!AXIsProcessTrusted()) return 0;
-        AXUIElementRef sys = AXUIElementCreateSystemWide();
-        AXUIElementSetMessagingTimeout(sys, 0.4);
-        id focused = zoop_attr(sys,kAXFocusedUIElementAttribute);
-        CFRelease(sys);
-        if (!focused || CFGetTypeID((__bridge CFTypeRef)focused)!=AXUIElementGetTypeID()) return 0;
+        id focused = zoop_cursor();
+        if (!focused) return 0;
         AXUIElementRef e = (__bridge AXUIElementRef)focused;
         if ([zoop_attr(e,kAXSubroleAttribute) isEqual:(__bridge id)kAXSecureTextFieldSubrole]) return 0;
         id range = zoop_attr(e,kAXSelectedTextRangeAttribute);
@@ -1704,26 +1698,65 @@ int zoop_system_asks(void) {
         return 0;
     }
 }
-// This window has the front and the keyboard again, at once.
-int zoop_give_front(unsigned int pid, unsigned int wid) {
-    static OSStatus (*set)(ProcessSerialNumber *, uint32_t, uint32_t), (*post)(ProcessSerialNumber *, uint8_t *);
+// Tells an app what macOS tells it when it comes to the front or leaves it, and nobody else.
+static BOOL zoop_tell(unsigned int pid, unsigned int wid, uint8_t kind, uint8_t what) {
+    static OSStatus (*post)(ProcessSerialNumber *, uint8_t *);
     static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        set = (OSStatus (*)(ProcessSerialNumber *, uint32_t, uint32_t))dlsym(RTLD_DEFAULT,"_SLPSSetFrontProcessWithOptions");
-        post = (OSStatus (*)(ProcessSerialNumber *, uint8_t *))dlsym(RTLD_DEFAULT,"SLPSPostEventRecordTo");
-    });
+    dispatch_once(&once, ^{ post = (OSStatus (*)(ProcessSerialNumber *, uint8_t *))dlsym(RTLD_DEFAULT,"SLPSPostEventRecordTo"); });
     ProcessSerialNumber s = {0};
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
-    if (!set || !post || GetProcessForPID((pid_t)pid,&s)!=noErr) return 0;
+    if (!post || GetProcessForPID((pid_t)pid,&s)!=noErr) return NO;
 #pragma clang diagnostic pop
-    if (set(&s,wid,0x200)!=noErr) return 0;
     uint8_t event[0xf8] = {0};
-    event[4] = 0xf8; event[0x3a] = 0x10;
+    event[4] = 0xf8; event[8] = kind;
     memcpy(event+0x3c,&wid,sizeof wid);
-    memset(event+0x20,0xff,0x10);
-    for (uint8_t kind = 1; kind <= 2; kind++) { event[8] = kind; post(&s,event); }
-    return 1;
+    if (kind==0x0d) event[0x8a] = what;
+    else { event[0x3a] = 0x10; memset(event+0x20,0xff,0x10); }
+    return post(&s,event)==noErr;
+}
+// The app takes itself for the one in front again no more.
+void zoop_rest(unsigned int pid, unsigned int wid) { if (!zoop_front(pid)) zoop_tell(pid,wid,0x0d,2); }
+// This window takes keys as if it were in front, and the person's stays there. As focus without raise
+// in yabai and in cua. 0 when it does not, or when keys sent to the app would not reach what is open
+// in it: a panel or a menu.
+int zoop_wake(unsigned int pid, unsigned int wid) {
+    @autoreleasepool {
+        if (!AXIsProcessTrusted() || !pid || !wid || zoop_front(pid)) return 0;
+        BOOL shown = NO;
+        for (NSDictionary *item in (NSArray *)CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly|kCGWindowListExcludeDesktopElements,kCGNullWindowID)))
+            shown |= [item[(id)kCGWindowNumber] unsignedIntValue]==wid;
+        if (!shown || zoop_menu_open(pid)) return 0;
+        AXUIElementRef app = AXUIElementCreateApplication((pid_t)pid);
+        AXUIElementSetMessagingTimeout(app, 0.4);
+        BOOL (^there)(void) = ^{
+            id w = zoop_attr(app,kAXFocusedWindowAttribute);
+            CGWindowID own = 0;
+            return (BOOL)([zoop_attr(app,kAXFrontmostAttribute) boolValue] && w && CFGetTypeID((__bridge CFTypeRef)w)==AXUIElementGetTypeID() &&
+                _AXUIElementGetWindow((__bridge AXUIElementRef)w,&own)==kAXErrorSuccess && own==wid);
+        };
+        BOOL on = there();
+        if (!on && zoop_tell(pid,wid,0x0d,1) && zoop_tell(pid,wid,1,0) && zoop_tell(pid,wid,2,0))
+            for (int i = 0; i < 100 && !on; i++) { usleep(8000); on = there(); }
+        CFRelease(app);
+        zoop_behind = (pid_t)pid;
+        if (on && zoop_in_panel()) on = NO;
+        zoop_behind = 0;
+        if (!on) zoop_rest(pid,wid);
+        return on;
+    }
+}
+// This window has the front and the keyboard again, at once.
+int zoop_give_front(unsigned int pid, unsigned int wid) {
+    static OSStatus (*set)(ProcessSerialNumber *, uint32_t, uint32_t);
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ set = (OSStatus (*)(ProcessSerialNumber *, uint32_t, uint32_t))dlsym(RTLD_DEFAULT,"_SLPSSetFrontProcessWithOptions"); });
+    ProcessSerialNumber s = {0};
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    if (!set || GetProcessForPID((pid_t)pid,&s)!=noErr) return 0;
+#pragma clang diagnostic pop
+    return set(&s,wid,0x200)==noErr && zoop_tell(pid,wid,1,0) && zoop_tell(pid,wid,2,0);
 }
 // Did the person go somewhere else themselves in the last seconds: a click, or cmd+tab?
 int zoop_went(double seconds) {
