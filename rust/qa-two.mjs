@@ -446,7 +446,8 @@ public static class Watch {
     return { last, ms: lines.reduce((sum, [t, who], i) => sum + (who === lines[0][1] ? 0 : (lines[i + 1]?.[0] ?? Date.now() - since) - t), 0) };
   };
   // An app started just now has the front, on both.
-  const show = (what, ...args) => (win ? execFileSync('cmd', ['/c', 'start', '', what, ...args]) : execFileSync('open', ['-a', what, ...args]));
+  // Nothing to write to: an app keeps that open, and this would wait for its end.
+  const show = (what, ...args) => (win ? execFileSync('cmd', ['/c', 'start', '', what, ...args], { stdio: 'ignore', timeout: 20_000 }) : execFileSync('open', ['-a', what, ...args]));
   const [notes, browser] = win ? ['notepad', 'chrome'] : ['TextEdit', chrome];
   for (const [who, before] of [['another app', () => show(notes)], ['the same browser', () => show(browser, 'https://example.com/?of-the-person')]])
     await job(`a page opens, and the person goes on in ${who}`, async () => {
