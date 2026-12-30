@@ -23,6 +23,9 @@ on:
         type: choice
         options: [macos-15, macos-26]
         default: macos-15
+      only:
+        description: Only the jobs with these words in their name (two computers are always checked)
+        default: ''
       cost:
         description: Also measure what Zoop costs at rest (12 minutes more)
         type: boolean
@@ -93,6 +96,7 @@ jobs:
         shell: pwsh
         env:
           RAW: raw
+          ONLY: ${{ inputs.only }}
         run: |
           # This computer now and then opens a window of its own that asks to update WSL.
           $watch = 'while (1) { Get-Process wsl -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 1 }'
@@ -182,6 +186,7 @@ jobs:
       - name: Real apps
         env:
           RAW: raw
+          ONLY: ${{ inputs.only }}
         run: node rust/qa-real-apps.mjs /Applications/Zoop.app/Contents/MacOS/zoop-cli --disposable
       - name: Two computers
         if: always()
