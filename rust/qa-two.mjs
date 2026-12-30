@@ -44,7 +44,7 @@ const start = (...args) => (win || args.length > 1
   : execFileSync('open', ['-g', '-a', '/Applications/Zoop.app', '--args', ...args]));
 const stopUsual = () => (win
   ? execFileSync('powershell', ['-NoProfile', '-Command', `Get-CimInstance Win32_Process -Filter "Name='zoop.exe'" | ? { $_.CommandLine -notmatch 'user-data-dir|mcp' } | % { Stop-Process -Id $_.ProcessId -Force }`])
-  : execFileSync('sh', ['-c', `ps -axo pid,command | grep '/Zoop.app/Contents/MacOS/zoop' | grep -v -e user-data-dir -e grep | awk '{print $1}' | xargs kill`]));
+  : execFileSync('sh', ['-c', `ps -axo pid=,command= | grep -E '^ *[0-9]+ /Applications/Zoop[.]app/Contents/MacOS/zoop( |$)' | grep -v user-data-dir | awk '{print $1}' | xargs kill`]));
 async function until(check, seconds, what) {
   for (let t = Date.now(); Date.now() - t < seconds * 1000; await pause(500)) { const v = await check(); if (v) return v; }
   throw Error(what);
