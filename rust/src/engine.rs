@@ -939,13 +939,24 @@ impl Engine {
             let (pid, wid) = (u32::try_from(owner.0)?, window_number(&id));
             if crate::words::places(&seen, &text).is_empty() {
                 let wid = wid.context("Invalid window")?;
-                self.check()?;
-                tokio::task::spawn_blocking(move || {
-                    crate::tidy::native::bring_text(pid, wid, &text)
-                })
-                .await?;
-                tokio::time::sleep(Duration::from_millis(400)).await;
-                seen = self.shown(&id, &owner, true).await?;
+                // A busy browser takes a moment to scroll, and one more to say what is where now.
+                let mut asked = false;
+                for wait in [400, 300, 600, 900] {
+                    self.check()?;
+                    if !asked {
+                        let text = text.clone();
+                        let bring = move || crate::tidy::native::bring_text(pid, wid, &text);
+                        asked = tokio::task::spawn_blocking(bring).await?;
+                    }
+                    tokio::time::sleep(Duration::from_millis(wait)).await;
+                    seen = self.shown(&id, &owner, true).await?;
+                    let at = |k: &str| seen[k].as_i64().unwrap_or(0);
+                    if let [spot] = &crate::words::places(&seen, &text)[..]
+                        && reads(pid, (at("x") + spot.x, at("y") + spot.y), &text).await?
+                    {
+                        break;
+                    }
+                }
             }
         }
         let (left, top) = (
@@ -970,17 +981,9 @@ impl Engine {
         // The window said these are there, and its picture did not: something can be over them.
         for at in ends().filter(|at| at["texts"] == true) {
             let (spot, pid) = (find(at)?, u32::try_from(owner.0)?);
-            let (x, y) = (left + spot.x, top + spot.y);
-            // A browser answers with a guess, and has the right answer a moment later.
-            let there = tokio::task::spawn_blocking(move || {
-                let _ = crate::tidy::native::text_at(pid, x, y);
-                std::thread::sleep(Duration::from_millis(100));
-                crate::tidy::native::text_at(pid, x, y)
-            });
+            let place = (left + spot.x, top + spot.y);
             ensure!(
-                there
-                    .await?
-                    .is_some_and(|t| crate::words::same(&t, string(&at["text"]))),
+                reads(pid, place, string(&at["text"])).await?,
                 "\"{}\" is in this window, and something else is over it now. Nothing was clicked. Scroll, or close what is over it.",
                 string(&at["text"])
             );
@@ -5296,6 +5299,16 @@ fn cell_text(name: &str) -> &str {
         s = s.strip_suffix(kind).unwrap_or(s).trim_end_matches(", ");
     }
     s.trim_start_matches(", ")
+}
+/// These words are what is at this place of the screen.
+async fn reads(pid: u32, (x, y): (i64, i64), words: &str) -> Result<bool> {
+    // A browser answers with a guess, and has the right answer a moment later.
+    let there = tokio::task::spawn_blocking(move || {
+        let _ = crate::tidy::native::text_at(pid, x, y);
+        std::thread::sleep(Duration::from_millis(100));
+        crate::tidy::native::text_at(pid, x, y)
+    });
+    Ok(there.await?.is_some_and(|t| crate::words::same(&t, words)))
 }
 const PART: &str = "Nothing was typed.";
 /// Stands for what was too deep in a window to read.
