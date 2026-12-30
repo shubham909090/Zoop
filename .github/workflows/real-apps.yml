@@ -98,6 +98,13 @@ jobs:
           $watch = 'while (1) { Get-Process wsl -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 1 }'
           Start-Process pwsh -WindowStyle Hidden -ArgumentList '-NoProfile', '-Command', $watch
           node rust/qa-real-apps.mjs "$env:LOCALAPPDATA\Programs\Zoop\cli\zoop.exe" --disposable
+      - name: Two computers
+        if: always()
+        shell: pwsh
+        run: |
+          if (!(Test-Path rust/qa-two.mjs)) { 'Not in this version.'; exit 0 }
+          $app = "$env:LOCALAPPDATA\Programs\Zoop"
+          node rust/qa-two.mjs "$app\zoop.exe" "$app\cli\zoop.exe" --disposable
       - name: What the screen looks like
         if: always()
         shell: powershell
@@ -176,6 +183,11 @@ jobs:
         env:
           RAW: raw
         run: node rust/qa-real-apps.mjs /Applications/Zoop.app/Contents/MacOS/zoop-cli --disposable
+      - name: Two computers
+        if: always()
+        run: |
+          [ -f rust/qa-two.mjs ] || { echo 'Not in this version.'; exit 0; }
+          node rust/qa-two.mjs /Applications/Zoop.app/Contents/MacOS/zoop /Applications/Zoop.app/Contents/MacOS/zoop-cli --disposable
       - name: What the screen looks like
         if: always()
         run: |
