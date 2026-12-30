@@ -176,6 +176,25 @@ const live = (name) => hand(`All | % { $_.Current.Name } | ? { $_ -eq 'The scree
 await job('a picture of the screen there, and the next step still works', async () => {
   const photo = zoop('on', there, 'photo');
   need(!photo.refused && existsSync(JSON.parse(photo).path), 'no picture');
+  // The question that macOS itself asks once a month, for the person at the computer.
+  if (!win) await until(() => {
+    try {
+      const who = execFileSync('osascript', ['-e', `tell application "System Events"
+set found to ""
+repeat with p in (every process)
+  try
+    if exists (button "Allow" of window 1 of p) then
+      set found to found & (name of p) & " / " & (bundle identifier of p)
+      click button "Allow" of window 1 of p
+    end if
+  end try
+end repeat
+return found
+end tell`], { encoding: 'utf8', timeout: 30_000 }).trim();
+      if (who) console.log(`  allowed what macOS asked in ${who}`);
+      return who;
+    } catch (e) { console.log(String(e).slice(0, 200)); }
+  }, 8, '').catch(() => console.log('  macOS asked nothing'));
   need(!zoop('on', there, 'type', id, ' after a picture').refused, 'typing is refused after a picture');
   await until(() => /after a picture/i.test(zoop('on', there, 'snapshot', id)), 20, 'the text is not there');
 });
