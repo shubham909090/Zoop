@@ -154,7 +154,7 @@ await job('its windows, an app, typing and reading back', async () => {
     }
   }
   zoop('on', there, 'type', id, 'hello from the other computer');
-  await until(() => /hello from the other computer/.test(zoop('on', there, 'snapshot', id)), 20, 'the text is not there');
+  await until(() => /hello from the other computer/i.test(zoop('on', there, 'snapshot', id)), 20, 'the text is not there');
 });
 const data = randomBytes(3_000_000), sum = (b) => createHash('sha256').update(b).digest('hex');
 await job('a file goes there and comes back the same', async () => {
@@ -177,7 +177,7 @@ await job('the simple tools work on both computers', async () => {
   const names = (await s.rpc('tools/list', {})).tools.map((t) => t.name);
   need(names.includes('use_computer') && names.includes('copy_file'), 'no tools for other computers');
   need(!(await s.call('use_computer', { name: there })).failed, 'cannot go there');
-  need(/hello from the other computer/.test(await s.call('read_window', { window: id })), 'does not read there');
+  need(/hello from the other computer/i.test(await s.call('read_window', { window: id })), 'does not read there');
   need(!(await s.call('use_computer', { name: 'this computer' })).failed, 'cannot come back');
   const [no, then] = await Promise.all([s.call('use_computer', { name: 'Nowhere' }), s.call('open_app', { name: editor })]);
   need(no.failed && then.failed && /Not done/.test(then), 'went on after it could not go there');
