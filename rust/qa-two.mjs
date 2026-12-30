@@ -219,7 +219,7 @@ if (win) await job('a page of Windows Settings opens by its address, and its dro
   const opened = zoop('on', there, 'launch', 'ms-settings:colors');
   const at = !opened.refused && opened.match(/w-\d+/)?.[0];
   need(at, 'the page did not open');
-  const mode = () => zoop('on', there, 'snapshot', at, '--query', 'mode').match(/(@\S+) combobox [^"]*"([^"]*mode[^"]*)"[^\n]{0,40}/i);
+  const mode = () => zoop('on', there, 'snapshot', at, '--query', 'mode').match(/(@\S+) combobox [^"]*"([^"]*mode[^"]*)"[^\n]{0,140}/i);
   const [line, ref] = await until(mode, 20, 'no dropdown for the mode');
   const wanted = /Dark/.test(line) ? 'Light' : 'Dark';
   picture('settings');
@@ -336,7 +336,7 @@ if ($f) { $f.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern
     execFileSync('powershell', ['-NoProfile', '-Command', `Get-CimInstance Win32_Process -Filter "Name='zoop.exe'" | ? { $_.CommandLine -match 'user-data-dir' } | % { Stop-Process -Id $_.ProcessId -Force }`]);
     await pause(1500);
     // The person here let agents use this computer before.
-    const kept = join(mine, 'preferences.json');
+    const kept = `${mine}\\preferences.json`;
     writeFileSync(kept, JSON.stringify({ ...(existsSync(kept) ? JSON.parse(readFileSync(kept, 'utf8')) : { sounds: true, remember: true }), localTrust: true }));
     start(`--user-data-dir=${mine}`);
     start();
