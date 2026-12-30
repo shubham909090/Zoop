@@ -820,20 +820,23 @@ pub fn real_key(front: usize, combo: &str) -> Option<bool> {
     }
     Some(false)
 }
-/// In front as with alt+tab: the cursor is where it was in that window. The engine makes sure of the
-/// front after this, but alone it puts the cursor on the first thing there, a menu in some apps.
-pub fn come(wid: usize) {
+/// In front as with alt+tab: the cursor is where it was in that window. The engine puts it on the
+/// first thing there, a menu in some apps, so it only does this when Windows refuses here.
+pub fn come(wid: usize) -> bool {
     use ::windows::Win32::{
         Foundation::HWND,
         UI::{
             Input::KeyboardAndMouse::{INPUT, INPUT_MOUSE, SendInput},
-            WindowsAndMessaging::{GetForegroundWindow, IsIconic, SetForegroundWindow},
+            WindowsAndMessaging::{
+                GetForegroundWindow, IsIconic, SW_RESTORE, SetForegroundWindow, ShowWindowAsync,
+            },
         },
     };
     let w = HWND(wid as *mut _);
-    let there = || unsafe { GetForegroundWindow() } == w;
-    if there() || unsafe { IsIconic(w) }.as_bool() {
-        return;
+    let small = || unsafe { IsIconic(w) }.as_bool();
+    let there = || unsafe { GetForegroundWindow() } == w && !small();
+    if there() {
+        return true;
     }
     // Windows lets the one that gave the last input choose the front. This input does nothing.
     let nothing = INPUT {
@@ -842,14 +845,18 @@ pub fn come(wid: usize) {
     };
     unsafe {
         SendInput(&[nothing], std::mem::size_of::<INPUT>() as i32);
+        if small() {
+            let _ = ShowWindowAsync(w, SW_RESTORE);
+        }
         let _ = SetForegroundWindow(w);
     }
-    for _ in 0..15 {
+    for _ in 0..30 {
         if there() {
-            break;
+            return true;
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
+    false
 }
 /// A window of the Explorer that comes from behind another one can have the keyboard on its frame.
 /// No key does anything there. A person would click between the files first.

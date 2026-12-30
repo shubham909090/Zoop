@@ -1448,8 +1448,9 @@ impl Engine {
         if args[0] == "focus-window"
             && let Some(wid) = args.iter().find_map(|a| a.strip_prefix("--window-id=w-"))
             && let Ok(wid) = wid.parse()
+            && tokio::task::spawn_blocking(move || windows::come(wid)).await?
         {
-            tokio::task::spawn_blocking(move || windows::come(wid)).await?;
+            return Ok(json!({"focused":true}));
         }
         let mut done = match ask().await {
             Err(e) if args[0] == "click" => chosen_unseen(e),

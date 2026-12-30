@@ -362,7 +362,7 @@ $b.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke(
     await pause(3000);
     picture('live-help');
     need(!zoop('photo').refused, 'no picture');
-    need(!zoop('launch', editor).refused, 'nothing works after a picture');
+    need(!zoop('windows').refused, 'nothing works after a picture');
     need(JSON.parse(zoop('watch', '--stop')).closed === true, 'the live window was gone');
     // Meanwhile agents use the computer of the helper as ever, and neither work disturbs the other.
     const own = JSON.parse(zoop('local', 'windows')).windows?.[0]?.windowId;
