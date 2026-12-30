@@ -440,7 +440,7 @@ public static class Watch {
     const since = Date.now();
     await pause(2500);
     try { await act(); } finally { p.kill(); await over; }
-    const lines = out.trim().split('\n').map((l) => [+l.split(' ')[0], l.slice(l.indexOf(' ') + 1)]);
+    const lines = out.trim().split(/\r?\n/).map((l) => [+l.split(' ')[0], l.slice(l.indexOf(' ') + 1)]);
     console.log(`    ${out.trim().replaceAll('\n', '\n    ')}`);
     const last = lines.at(-1)[1] === lines[0][1];
     return { last, ms: lines.reduce((sum, [t, who], i) => sum + (who === lines[0][1] ? 0 : (lines[i + 1]?.[0] ?? Date.now() - since) - t), 0) };
@@ -474,6 +474,20 @@ public static class Watch {
       need(times.every((t) => t.last), 'their window did not come back');
       need(times.every((t) => t.ms < 400), 'the page was in front for too long');
     });
+  await job('an app opens, and the person goes on in another app', async () => {
+    const app = win ? 'Character Map' : 'Calculator';
+    show(notes);
+    await pause(2500);
+    const seen = await away(async () => {
+      const done = zoopBack('local', 'launch', app);
+      need(!done.refused, `it did not open: ${done}`);
+      await pause(3000);
+      need(JSON.parse(zoopBack('local', 'windows')).windows.some((w) => w.app.includes(win ? 'charmap' : app) || w.title.includes(app)), 'it is not there');
+    });
+    console.log(`  something else was in front for ${seen.ms} ms`);
+    need(seen.last, 'their window did not come back');
+    need(seen.ms < 400, 'the app was in front for too long');
+  });
   await job('an agent types and uses shortcuts, and the person goes on in another app', async () => {
     const own = (...args) => zoopBack('local', ...args);
     const script = join(box, 'a.applescript');

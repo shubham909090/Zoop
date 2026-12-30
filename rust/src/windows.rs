@@ -820,6 +820,25 @@ pub fn real_key(front: usize, combo: &str) -> Option<bool> {
     }
     Some(false)
 }
+/// The window in front, with its process.
+pub fn front() -> (usize, u32) {
+    use ::windows::Win32::UI::WindowsAndMessaging::{
+        GetForegroundWindow, GetWindowThreadProcessId,
+    };
+    let mut pid = 0;
+    let front = unsafe { GetForegroundWindow() };
+    unsafe { GetWindowThreadProcessId(front, Some(&mut pid)) };
+    (front.0 as usize, pid)
+}
+/// A person who types stays where they are. With one of these they choose another window.
+pub fn goes_elsewhere() -> bool {
+    use ::windows::Win32::UI::Input::KeyboardAndMouse::{
+        GetAsyncKeyState, VK_LBUTTON, VK_LWIN, VK_MENU, VK_RBUTTON, VK_RWIN,
+    };
+    [VK_LBUTTON, VK_RBUTTON, VK_MENU, VK_LWIN, VK_RWIN]
+        .iter()
+        .any(|k| unsafe { GetAsyncKeyState(i32::from(k.0)) } < 0)
+}
 /// In front as with alt+tab: the cursor is where it was in that window. The engine puts it on the
 /// first thing there, a menu in some apps, so it only does this when Windows refuses here.
 pub fn come(wid: usize) -> bool {

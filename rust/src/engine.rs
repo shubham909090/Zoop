@@ -2287,6 +2287,9 @@ impl Engine {
         .await?;
         self.check()?;
         let since = crate::tidy::Since::now();
+        let _hold = theirs
+            .then(|| crate::tidy::Hold::new(&all, &target))
+            .flatten();
         #[cfg(windows)]
         {
             windows::awake::all();
@@ -2313,10 +2316,6 @@ impl Engine {
             })
             .await??;
         }
-        #[cfg(target_os = "macos")]
-        let _hold = theirs
-            .then(|| crate::tidy::Hold::new(&all, &target))
-            .flatten();
         #[cfg(unix)]
         {
             let mut c = Command::new("/usr/bin/open");
@@ -2655,6 +2654,11 @@ impl Engine {
                 self.pages_before(string(&r["for"]), "", &before).await?;
             }
             let since = crate::tidy::Since::now();
+            // Which app shows a file or a page is only known afterwards.
+            let of = if path || page { "" } else { name };
+            let _hold = behind
+                .then(|| crate::tidy::Hold::new(&before, of))
+                .flatten();
             let app = tokio::task::spawn_blocking(move || {
                 if path && crate::validation::document(&wanted) {
                     // Its app shows it, whichever that is.

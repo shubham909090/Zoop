@@ -139,7 +139,6 @@ pub fn at_work() -> bool {
 
 /// While an agent opens something, its app may put itself in front. The person has their window
 /// back before they notice, and what they type goes on arriving there.
-#[cfg(target_os = "macos")]
 pub struct Hold(std::sync::Arc<std::sync::atomic::AtomicBool>);
 #[cfg(target_os = "macos")]
 impl Hold {
@@ -188,7 +187,41 @@ impl Hold {
         Some(Self(on))
     }
 }
-#[cfg(target_os = "macos")]
+#[cfg(windows)]
+impl Hold {
+    pub fn new(wins: &[V], app: &str) -> Option<Self> {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let theirs = wins.iter().find(|w| w["focused"] == true)?;
+        let wid = number(string(&theirs["windowId"]));
+        if cfg!(test) || wid == 0 || protected(theirs) {
+            return None;
+        }
+        // It comes from the app that was asked to open it, or from one that had no window yet.
+        // Another app that shows something just now does it for the person.
+        let other = |w: &&V| app.is_empty() || !validation::is_app(w, app);
+        let others: HashSet<u32> = wins.iter().filter(other).map(pid_of).collect();
+        let on = std::sync::Arc::new(AtomicBool::new(true));
+        let still = on.clone();
+        std::thread::spawn(move || {
+            let (since, mut times) = (Instant::now(), 0);
+            while still.load(Ordering::Acquire) && since.elapsed() < Duration::from_secs(30) {
+                if crate::windows::goes_elsewhere() {
+                    return;
+                }
+                let (front, pid) = crate::windows::front();
+                if front != wid && pid != 0 && !others.contains(&pid) {
+                    let _own = Own::new();
+                    if times > 20 || !crate::windows::come(wid) {
+                        return;
+                    }
+                    times += 1;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        });
+        Some(Self(on))
+    }
+}
 impl Drop for Hold {
     fn drop(&mut self) {
         self.0.store(false, std::sync::atomic::Ordering::Release);
