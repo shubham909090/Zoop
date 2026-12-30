@@ -336,6 +336,7 @@
             <h2 class="eyebrow">What you can do there</h2>
             <div class="pills" id="computer-can"></div>
             <button class="primary big" id="computer-copy">Copy for agent</button>
+            <button class="secondary big" id="computer-watch">See its screen</button>
           </section>
           <h2 class="eyebrow">What it may do on this computer</h2>
           <p class="quiet-line" id="computer-lets-note"></p>
@@ -608,16 +609,10 @@
         </details>
         <p id="screen-status" class="quiet-line" role="status" hidden></p>
         <div class="watch-actions">
-          <button class="secondary small-btn" id="watch-live" hidden disabled>Watch live</button>
+          <button class="secondary small-btn" id="watch-live" hidden disabled>See their screen</button>
           <button class="link" id="video-control">Record session</button>
           <button class="link" id="helper-handoff" hidden>Give control</button>
         </div>
-        <p class="quiet-line" id="watch-error" role="status" hidden></p>
-        <dialog id="watch-viewer" aria-label="Live screen">
-          <div><strong>Live · View only</strong><button class="link" id="watch-sound" hidden>Listen</button><button class="link" id="watch-close" autofocus>Close</button></div>
-          <p id="watch-note" role="status">Connecting…</p>
-          <canvas id="watch-frame" hidden></canvas>
-        </dialog>
         <p id="video-result" class="quiet-line" role="status" hidden></p>
         <button class="secondary big" id="helper-end">Disconnect</button>
         <p class="quiet-line" id="history-warning" hidden>History could not be saved. Check your storage.</p>

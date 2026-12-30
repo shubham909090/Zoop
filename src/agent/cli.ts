@@ -33,6 +33,7 @@ export const LOCAL_HELP = `Zoop · use the apps on this computer
 
   zoop computers                          other computers of this user, linked for good
   zoop on "Office PC" windows --group     every command above also works there: "on", its name, the command
+  zoop on "Office PC" watch               show its screen live to the user here   (--stop closes it)
   zoop on "Office PC" files send FILE [FOLDER THERE] | files fetch FILE [FOLDER HERE] | terminal "dir"
 
 Take REF from the newest read of that window: a new read replaces the old refs.
@@ -63,6 +64,7 @@ export const CLI_USAGE = `Zoop agent CLI
   --cli history [offset]            local session shared in History, even after disconnect
   --cli record start|status|stop     background video in History (also --cli local record)
   --cli gesture hover|right|double <frame> <x> <y> | gesture drag <frame> <x> <y> <toX> <toY>\n  --cli gesture drop <frame> <x> <y> <toX> <toY> <destination-window-id>
+  --cli watch [--stop]               show the other screen live to your user, in a window here
   --cli photo [windowId] | clip [seconds] | point <frame> <x> <y> [text]   Share screens required
   --cli shell open | shell <line|read|interrupt|close> <id> [text]
   --cli launch [--show] <installed app name>  open an app, then list windows (or a web page: https://...)
@@ -268,7 +270,7 @@ function parseCommand(args:string[]):CliCommand {
         if(all.length>2||(all.length===2&&all[1]!=='--wait'))throw Error('Use local permissions [--wait].');
         return {kind:'device',action:'permissions',waitMs:all.length===2?120000:0};
       }
-      if(!all.length||['guide','local','history','handoff','admin'].includes(all[0]))throw Error('Use local start, local session or a desktop command.');
+      if(!all.length||['guide','local','history','handoff','admin','watch'].includes(all[0]))throw Error('Use local start, local session or a desktop command.');
       const inner=parseCliArgs(all);
       if(inner.kind!=='session'&&inner.kind!=='engine')throw Error('Invalid local command.');
       return {kind:'device',action:'run',command:inner};
@@ -281,6 +283,9 @@ function parseCommand(args:string[]):CliCommand {
     case 'record':
       if(rest.length!==1||!['start','status','stop'].includes(rest[0]))throw Error('Use record start, record status or record stop.');
       return {kind:'engine',request:{op:'visual',action:'record-'+rest[0]}};
+    case 'watch':
+      if(rest.length>1 || (rest.length && rest[0]!=='--stop'))throw Error('Use watch [--stop].');
+      return {kind:'engine',request:{op:'visual',action:'watch',...(rest.length?{stop:true}:{})}};
     case 'photo':
       if(rest.length>1 || (rest.length && !/^w-\d{1,20}$/.test(rest[0])))throw Error('Use photo [windowId].');
       return {kind:'engine',request:{op:'visual',action:'photo',savePhoto:true,...(rest.length?{windowId:rest[0]}:{})}};

@@ -35,7 +35,7 @@ A read prints lines like `@s1:e5 textfield "Address" = "trello.com" focused`: re
 - Files and folders open with `zoop local double-click REF`. A row far down a list: `zoop local scroll REF to "Invoice 90"`, with the ref of the list.
 - Drag with `zoop local drag REF REF`, both from the same read. Add `before` or `after` to reorder a list.
 - The person wants to look at it: `zoop local launch --show "Notes"`. Without `--show` it opens behind their window.
-- `USER_BUSY` means the person is typing. Nothing was done. Do another step first, or try again.
+- `USER_BUSY` means the person is typing. Nothing was done. Do another step or try again.
 - Search boxes, dates and Excel cells need `press w-1 return` after `set-value`.
 - Numbers: one `set-value` fills a whole table from that cell on, a tab for the next column and a new line for the next row: `set-value REF $'Item\tPrice\nTent\t120\nTotal\t=SUM(B2:B2)'`.
 - Save and Open panels: any folder with `press w-1 cmd+shift+g`, `type w-1 "/full/path"`, `press w-1 return`.
@@ -43,8 +43,8 @@ A read prints lines like `@s1:e5 textfield "Address" = "trello.com" focused`: re
 - Wait for something slow: `zoop local wait-for w-1 "Done" 120`. Don't loop.
 - Long web page: always search it, `snapshot w-1 --query "word" --deep`.
 - Several known steps in one go: `zoop local batch click REF1 set-value REF2 "Rome" snapshot w-1`.
-- Another computer of this person: `zoop computers` lists them. Write `zoop on "Office PC"` instead of `zoop local`. More: `zoop guide more`.
-- A picture, only when a read misses something: `zoop local photo w-1`, then look at the returned file. It deletes itself after ten minutes.
+- Another computer of this person: `zoop computers` lists them. Write `zoop on "Office PC"` instead of `zoop local`. To show them its screen: `zoop on "Office PC" watch`.
+- A picture, only when a read misses something: `zoop local photo w-1`. The file deletes itself after ten minutes.
 
 ## Rules
 

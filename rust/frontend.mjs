@@ -7,7 +7,7 @@ const out = 'rust/web';
 rmSync(out, { recursive: true, force: true });
 mkdirSync(out);
 mkdirSync('rust/bin', { recursive: true });
-for (const name of ['index', 'banner']) {
+for (const name of ['index', 'banner', 'live']) {
   const html = readFileSync('src/renderer/' + name + '.html', 'utf8')
     .replace(
       "default-src 'none';",
@@ -16,10 +16,10 @@ for (const name of ['index', 'banner']) {
     .replace("media-src 'self'", "media-src 'self' blob:")
     .replace("connect-src 'self'", "connect-src 'self' ipc: http://ipc.localhost")
     .replace("style-src 'self'\"", "style-src 'self'; connect-src ipc: http://ipc.localhost 'self'\"")
-    .replace('<script src=', '<script src="bridge.js"></script><script src=');
+    .replace('<script src=', name === 'live' ? '<script src=' : '<script src="bridge.js"></script><script src=');
   writeFileSync(out + '/' + name + '.html', html);
 }
-for (const f of ['styles.css', 'banner.css']) copyFileSync('src/renderer/' + f, out + '/' + f);
+for (const f of ['styles.css', 'banner.css', 'live.css']) copyFileSync('src/renderer/' + f, out + '/' + f);
 copyFileSync('build/icon.png', out + '/icon.png');
 await build({
   bundle: true,
@@ -31,6 +31,7 @@ await build({
     bridge: 'src/preload/preload.ts',
     renderer: 'src/renderer/renderer.ts',
     banner: 'src/renderer/banner.ts',
+    live: 'src/renderer/live.ts',
   },
 });
 const {

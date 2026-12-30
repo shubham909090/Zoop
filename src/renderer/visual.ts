@@ -185,7 +185,7 @@ export function initVisual(api:HarborApi) {
     message();
   }
   const stop=()=>{reset(); void api.visual.stop();};
-  // A local agent's photo starts sharing the same way the owner's click does.
+  // The helper asked to see the screen, and the person here said yes to that.
   api.visual.onAuto(()=>{if(!toggle.checked && !starting)void begin();});
   api.visual.onEnded(()=>{
     // A native stop acknowledgement may arrive after we displayed the failure.

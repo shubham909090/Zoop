@@ -160,6 +160,38 @@ await job('its windows, an app, typing and reading back', async () => {
   zoop('on', there, 'type', id, 'hello from the other computer');
   await until(() => /hello from the other computer/i.test(zoop('on', there, 'snapshot', id)), 20, 'the text is not there');
 });
+/** What the whole screen looks like now, for the person who reads the results. */
+function picture(name) {
+  const file = join(process.cwd(), 'raw', `${name}.png`);
+  mkdirSync(join(process.cwd(), 'raw'), { recursive: true });
+  try {
+    if (!win) return execFileSync('screencapture', ['-x', file]);
+    execFileSync('powershell', ['-NoProfile', '-Command', `Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+$b = [System.Windows.Forms.SystemInformation]::VirtualScreen; $i = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+[System.Drawing.Graphics]::FromImage($i).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size); $i.Save('${file}')`]);
+  } catch (e) { console.log('  no picture', String(e).slice(0, 200)); }
+}
+/** The live window says so as soon as it has a picture. */
+const live = (name) => hand(`All | % { $_.Current.Name } | ? { $_ -eq 'The screen of ${name}, live' } | select -First 1`, { other: true });
+await job('a picture of the screen there, and the next step still works', async () => {
+  const photo = zoop('on', there, 'photo');
+  need(!photo.refused && existsSync(JSON.parse(photo).path), 'no picture');
+  need(!zoop('on', there, 'type', id, ' after a picture').refused, 'typing is refused after a picture');
+  await until(() => /after a picture/i.test(zoop('on', there, 'snapshot', id)), 20, 'the text is not there');
+});
+await job('its screen is shown live to the user here, without a question', async () => {
+  const t = Date.now(), said = zoop('on', there, 'watch');
+  need(!said.refused && JSON.parse(said).watching === there, 'no window');
+  if (win) await until(() => live(there), 30, 'no picture in the window');
+  console.log(`  a picture after ${Date.now() - t} ms`);
+  await pause(4000);
+  picture('live');
+  need(!zoop('on', there, 'type', id, ' while it is watched').refused, 'typing is refused while it is shown');
+  await pause(1500);
+  picture('live-typed');
+  need(JSON.parse(zoop('on', there, 'watch', '--stop')).closed === true, 'the window was not there any more');
+  if (win) await until(() => !live(there), 10, 'the window is still there');
+});
 const data = randomBytes(3_000_000), sum = (b) => createHash('sha256').update(b).digest('hex');
 await job('a file goes there and comes back the same', async () => {
   const file = join(box, 'data.bin'), far = join(box, 'far'), back = join(box, 'back');
@@ -204,7 +236,7 @@ await job('the simple tools work on both computers', async () => {
   const s = session('mcp', 'local');
   await s.rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'qa', version: '1' } });
   const names = (await s.rpc('tools/list', {})).tools.map((t) => t.name);
-  need(names.includes('use_computer') && names.includes('copy_file'), 'no tools for other computers');
+  need(names.includes('use_computer') && names.includes('copy_file') && names.includes('show_screen'), 'no tools for other computers');
   need(!(await s.call('use_computer', { name: there })).failed, 'cannot go there');
   need(/hello from the other computer/i.test(await s.call('read_window', { window: id })), 'does not read there');
   need(!(await s.call('use_computer', { name: 'this computer' })).failed, 'cannot come back');
@@ -273,6 +305,17 @@ if ($f) { $f.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern
     await join();
     await until(() => press('Allow'), 90, 'no Allow on the screen');
     await until(() => seen('End session'), 60, 'not connected');
+    // An agent shows the screen: the person here is asked once, then it goes on by itself.
+    const said = zoop('watch');
+    need(!said.refused, 'no live window');
+    const name = JSON.parse(said).watching;
+    await until(() => press('Share screen'), 30, 'nobody was asked to share the screen');
+    await until(() => live(name), 30, 'no picture in the live window');
+    await pause(3000);
+    picture('live-help');
+    need(!zoop('photo').refused, 'no picture');
+    need(!zoop('launch', editor).refused, 'nothing works after a picture');
+    need(JSON.parse(zoop('watch', '--stop')).closed === true, 'the live window was gone');
     await end();
     const v = await until(() => { const v = JSON.parse(zoop('computers')); return v.computers?.length === 1 && v; }, 30, 'not remembered');
     there = v.computers[0].name;

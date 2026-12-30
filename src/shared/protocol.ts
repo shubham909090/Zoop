@@ -162,7 +162,7 @@ function commandSummary(kind:string,text:string):string{
 
 export function describeRequest(r: EngineRequest): string {
   switch (r.op) {
-    case 'visual': return ({photo:'Screenshot',clip:'Screen recording',gesture:'Screen gesture',point:r.text?'Visual click and type':'Visual click',part:'Video transfer',beginVideo:'Start recording',endVideo:'Stop recording',readVideo:'Recording transfer'})[r.action];
+    case 'visual': return ({watch:'Live screen',photo:'Screenshot',clip:'Screen recording',gesture:'Screen gesture',point:r.text?'Visual click and type':'Visual click',part:'Video transfer',beginVideo:'Start recording',endVideo:'Stop recording',readVideo:'Recording transfer'})[r.action];
     case 'shell': return r.action==='line' ? commandSummary('Interactive',r.line??'') : 'Interactive terminal · ' + r.action;
     case 'files': return r.action === 'list' ? 'Files · list' : 'Files · ' + r.action + ' ' + (r.path ?? '').split(/[/\\]/).pop();
     case 'tidy': return r.action==='note' ? 'A window came up' : 'Close what the agent opened';
@@ -207,9 +207,10 @@ export function parseScreenState(raw: unknown): ScreenState | undefined {
 export type PeerMessage =
   | import('../renderer/fileExchange').Parcel
   | import('./watch').WatchMessage
+  | import('./live').LookMessage
   | { t: 'screen'; state: ScreenState }
-  | { t: 'hello'; files?:2; liveView?:1; liveAudio?:1; v: number; name: string; proof: string; remember?: boolean; link?: unknown }
-  | { t: 'welcome'; handoff?:1; admin?:1; files?:2; liveView?:1; liveAudio?:1; screen?: ScreenState; name: string; grants: Grants; proof: string; pairSecret?: string; link?: unknown }
+  | { t: 'hello'; files?:2; look?:1; liveView?:1; liveAudio?:1; v: number; name: string; proof: string; remember?: boolean; link?: unknown }
+  | { t: 'welcome'; handoff?:1; admin?:1; files?:2; look?:1; liveView?:1; liveAudio?:1; screen?: ScreenState; name: string; grants: Grants; proof: string; pairSecret?: string; link?: unknown }
   | { t: 'deny'; reason: string }
   // `sync` marks the host's answer to a helper's `sync`: the current grants after a recovery.
   | { t: 'grants'; grants: Grants; sync?: true }

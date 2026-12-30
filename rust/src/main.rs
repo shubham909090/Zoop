@@ -20,6 +20,7 @@ mod files;
 mod history;
 mod ipc;
 mod links;
+mod live;
 mod migration;
 mod movie;
 mod parcel;
@@ -213,8 +214,7 @@ fn hide_main(app: &App) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.hide();
     }
-    #[cfg(target_os = "macos")]
-    let _ = app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+    live::dock(app);
 }
 fn preferences() -> V {
     profile()
@@ -445,25 +445,6 @@ impl Core {
         self.engine = Arc::new(next);
         emit(app, "reset", V::Null)
     }
-    /// The owner's own agent: the Screen Recording permission is the consent, so
-    /// a photo needs no Share screens click each session, unless the owner turned
-    /// sharing off in this one. Ask the window to start sharing.
-    fn share_local(&mut self, app: &App) -> Result<()> {
-        if self.s.role != Role::Local
-            || self.capture.ready
-            || self.s.screen_stopped
-            || self.s.authorize(Role::Local, "visual").is_err()
-        {
-            return Ok(());
-        }
-        let missing = missing_permissions(true, true);
-        if !missing.is_empty() {
-            return Err(permission_error(&missing, true, true));
-        }
-        // The window starts sharing exactly as the owner's Share screens click does.
-        emit(app, "visual:auto", V::Null);
-        Ok(())
-    }
     fn sync_screen(&mut self, app: &App) -> Result<()> {
         self.s.screen = json!(self.capture.state());
         emit(
@@ -587,6 +568,11 @@ async fn agent(app: App, raw: &V) -> Result<V> {
     }
     if raw["kind"] == "computers" {
         return links::command(&app, raw).await;
+    }
+    if raw["kind"] == "engine"
+        && let Some(open) = live::wanted(&raw["request"])
+    {
+        return live::session(&app, open);
     }
     let role = app.state::<State>().lock().unwrap().s.role;
     if matches!(string(&raw["kind"]), "session" | "engine")
@@ -1303,9 +1289,17 @@ async fn dispatch(window: tauri::WebviewWindow, ch: &str, a: &V) -> Result<V> {
                     | "banner:ready"
                     | "host:control"
                     | "visual:stop"
-            ),
+            )
+            || live::is_window(window.label()) && ch.starts_with("live:"),
         "Forbidden"
     );
+    if let Some(ch) = ch.strip_prefix("live:") {
+        ensure!(live::is_window(window.label()), "Forbidden");
+        return live::window(&window, ch, a).await;
+    }
+    if ch == "helper:watch" {
+        return live::session(app, a[0] != false);
+    }
     if matches!(ch, "updates:check" | "updates:apply") {
         return updater::run(app, ch == "updates:apply", false).await;
     }
@@ -1418,6 +1412,9 @@ async fn dispatch(window: tauri::WebviewWindow, ch: &str, a: &V) -> Result<V> {
     if ch == "visual:watch" {
         ensure!(a.as_array().is_some_and(|args| args.len() == 1));
         return capture::watch(app, u32::try_from(a[0].as_u64().context("Invalid width")?)?).await;
+    }
+    if ch == "visual:look" {
+        return capture::look(app, &a[0]).await;
     }
     if ch == "visual:pixels" {
         return capture::pixels(app).await;
@@ -1538,6 +1535,8 @@ async fn dispatch(window: tauri::WebviewWindow, ch: &str, a: &V) -> Result<V> {
             }
             c.recorder.finish(app, true);
             c.capture.stop(app);
+            // Not asked again by itself.
+            c.capture.refused = true;
             if matches!(role, Role::Host | Role::Local) {
                 c.sync_screen(app)?
             }
@@ -2122,6 +2121,10 @@ async fn link_window(app: &App, ch: &str, a: &V) -> Result<V> {
             startup::set(a[0] == true)?;
             Ok(json!(startup::on()))
         }
+        "watch" => {
+            links::show_screen(app, id, true).await?;
+            Ok(V::Null)
+        }
         "awake" => {
             startup::set_awake(a[0] == true)?;
             Ok(json!(startup::awake_wanted()))
@@ -2277,10 +2280,10 @@ fn origin(label: &str, url: &tauri::Url) -> bool {
     } else {
         url.scheme() == "tauri" && url.host_str() == Some("localhost")
     }) && url.port().is_none()
-        && matches!(
+        && (matches!(
             (label, url.path()),
             ("main", "/" | "/index.html") | ("banner", "/banner.html")
-        )
+        ) || live::is_window(label) && url.path() == "/live.html")
 }
 fn start() -> Result<()> {
     let args: Vec<_> = std::env::args()
@@ -2530,6 +2533,12 @@ fn start() -> Result<()> {
             Ok(())
         })
         .on_window_event(|w, event| {
+            if live::is_window(w.label()) {
+                if let tauri::WindowEvent::Destroyed = event {
+                    live::dock(w.app_handle());
+                }
+                return;
+            }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 // On a Mac, or on Windows with a tray icon, closing the window keeps Zoop
                 // running for local agents. Quit ends it.
@@ -2679,6 +2688,14 @@ mod tests {
         ] {
             assert!(!origin("main", &url.parse().unwrap()))
         }
+        let base = if cfg!(windows) {
+            "http://tauri.localhost"
+        } else {
+            "tauri://localhost"
+        };
+        let page = |p: &str| format!("{base}{p}").parse().unwrap();
+        assert!(origin("live-12ab", &page("/live.html")) && origin("main", &page("/")));
+        assert!(!origin("live-12ab", &page("/")) && !origin("main", &page("/live.html")));
     }
     #[test]
     fn history_lifetime() -> Result<()> {

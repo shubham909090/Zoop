@@ -263,6 +263,9 @@ struct Work {
     /// One question at a time. What came in meanwhile goes by the same answer.
     asking: Arc<AsyncMutex<()>>,
     stopped: Option<Instant>,
+    /// What the other computer has of this screen, and when it looked last.
+    live: live::Shared,
+    watched: Option<Instant>,
 }
 type Desk = (Arc<AsyncMutex<Simple>>, Instant);
 #[derive(Default)]
@@ -540,6 +543,7 @@ async fn answer(app: &App, id: &str, v: &V) -> Result<V> {
             me["lets"] = row["lets"].clone();
             me["locked"] = json!(system::locked());
             me["accessibility"] = json!(accessible());
+            me["live"] = json!(1);
             return Ok(me);
         }
         "bye" => {
@@ -547,6 +551,20 @@ async fn answer(app: &App, id: &str, v: &V) -> Result<V> {
             return Ok(V::Null);
         }
         _ => {}
+    }
+    let row = book()?.row(id).cloned().context("Not linked")?;
+    let guest = Guest {
+        id: id.to_owned(),
+        name: string(&row["name"]).to_owned(),
+        lets: row["lets"].clone(),
+    };
+    ensure!(
+        !guest.lets.is_null(),
+        "{} does not let this computer use it. Its user can turn that on in Zoop there, under Your computers. (NOT_ALLOWED)",
+        my_name()
+    );
+    if v["do"] == "watch" {
+        return watched(app, guest, v).await;
     }
     // The same request twice: the first one was lost on the way back.
     if let Some(n) = v["n"].as_str() {
@@ -561,17 +579,6 @@ async fn answer(app: &App, id: &str, v: &V) -> Result<V> {
             had.pop_front();
         }
     }
-    let row = book()?.row(id).cloned().context("Not linked")?;
-    let guest = Guest {
-        id: id.to_owned(),
-        name: string(&row["name"]).to_owned(),
-        lets: row["lets"].clone(),
-    };
-    ensure!(
-        !guest.lets.is_null(),
-        "{} does not let this computer use it. Its user can turn that on in Zoop there, under Your computers. (NOT_ALLOWED)",
-        my_name()
-    );
     let (request, agent) = (&v["request"], string(&v["agent"]));
     let op = match string(&v["do"]) {
         "tool" => "apps",
@@ -585,7 +592,7 @@ async fn answer(app: &App, id: &str, v: &V) -> Result<V> {
         op == "visual" && !matches!(string(&request["action"]), "photo" | "point" | "gesture");
     ensure!(
         !film,
-        "Watching live and recording need a help session: ask the person there to choose Create invite in Zoop. (NEEDS_HELP_SESSION)"
+        "Recording needs a help session: ask the person there to choose Create invite in Zoop. To show your user the screen there live, use watch. (NEEDS_HELP_SESSION)"
     );
     let key = match op {
         "files" => "files",
@@ -705,17 +712,63 @@ async fn alone(app: &App, guest: &Guest, label: &str, r: &V) -> Result<V> {
     // A copy goes in pieces, and only its first is worth a line.
     if op != "files" || !r["offset"].as_u64().is_some_and(|at| at > 0) {
         r["agent"] = json!(label);
-        let state = app.state::<State>();
-        let mut c = state.lock().unwrap();
-        if c.s.role == Role::Idle && !c.history.open() {
-            let _ = c.history.begin(&guest.name, Some(&guest.id));
-        }
-        let ms = started.elapsed().as_millis() as u64;
-        if c.history.activity(&r, &done, ms, V::Null).is_err() {
-            emit(app, "history:warning", V::Null)
-        }
+        note(app, guest, &r, &done, started);
     }
     done
+}
+/// A line in History for what another computer did here without a session.
+fn note(app: &App, guest: &Guest, r: &V, done: &Result<V>, started: Instant) {
+    let state = app.state::<State>();
+    let mut c = state.lock().unwrap();
+    if c.s.role == Role::Idle && !c.history.open() {
+        let _ = c.history.begin(&guest.name, Some(&guest.id));
+    }
+    let ms = started.elapsed().as_millis() as u64;
+    if c.history.activity(r, done, ms, V::Null).is_err() {
+        emit(app, "history:warning", V::Null)
+    }
+}
+/// The live picture of this screen for a linked computer that may see it. It uses nothing here.
+async fn watched(app: &App, guest: Guest, v: &V) -> Result<V> {
+    guest.need("see")?;
+    allowed(app, &guest).await?;
+    let started = Instant::now();
+    let ok = || {
+        still(app, &guest, &["see"])?;
+        ensure!(
+            !system::locked(),
+            "{} is locked. (COMPUTER_LOCKED)",
+            my_name()
+        );
+        Ok(())
+    };
+    ok()?;
+    #[cfg(target_os = "macos")]
+    if !capture::screen_access() {
+        // Asks on that screen, at most once a minute.
+        missing_permissions(true, true);
+        return Err(permission_error(&["Screen Recording"], false, true));
+    }
+    let seen = |w: &mut Work| {
+        (w.last, w.watched) = (Instant::now(), Some(Instant::now()));
+        w.live.clone()
+    };
+    let live = with_work(app, &guest.id, seen);
+    if links(app).sign.lock().unwrap().is_none() {
+        let up = app.clone();
+        tokio::spawn(async move {
+            if views(&up).await.is_ok() {
+                sign(&up);
+            }
+        });
+    }
+    let shot = live::look(live, v, ok).await;
+    with_work(app, &guest.id, seen);
+    if v["first"] == true {
+        let r = json!({"op":"watch","agent":guest.label("")});
+        note(app, &guest, &r, &shot, started);
+    }
+    shot
 }
 fn activity_of(op: &str, r: &V) -> &'static str {
     match op {
@@ -765,6 +818,8 @@ fn with_work<T>(app: &App, id: &str, f: impl FnOnce(&mut Work) -> T) -> T {
         no: None,
         asking: Default::default(),
         stopped: None,
+        live: Default::default(),
+        watched: None,
     }))
 }
 /// With "Ask each time" the person at this computer says yes first.
@@ -913,7 +968,15 @@ fn sign(app: &App) {
             .iter()
             .filter(|(_, w)| one(w))
             .max_by_key(|(_, w)| w.last);
-        latest.map(|(id, w)| (id.clone(), if w.busy > 0 { w.doing } else { "" }))
+        let watched = |w: &Work| w.watched.is_some_and(|at| at.elapsed() < SECOND * 2);
+        latest.map(|(id, w)| {
+            let doing = match (w.busy > 0, watched(w)) {
+                (true, _) => w.doing,
+                (_, true) => "Watching the screen",
+                _ => "",
+            };
+            (id.clone(), doing)
+        })
     };
     let Some(b) = app.get_webview_window("banner") else {
         return;
@@ -1093,6 +1156,9 @@ pub async fn on(app: &App, name: &str, v: &V) -> Result<V> {
         command["kind"] == "engine",
         "This works only on this computer."
     );
+    if let Some(open) = live::wanted(request) {
+        return show_screen(app, &id, open).await;
+    }
     let agent = &request["agent"];
     if request["op"] == "files" && matches!(string(&request["action"]), "fetch" | "send") {
         return copy(app, &id, &name, agent, request).await;
@@ -1110,6 +1176,54 @@ pub async fn on(app: &App, name: &str, v: &V) -> Result<V> {
         v["path"] = json!(keep_picture(string(&v["jpeg"]))?);
     }
     Ok(v)
+}
+/// Opens the window that shows the screen of a linked computer, or closes it. Whether that one can
+/// show it is found out first, so nobody looks at an empty window.
+pub async fn show_screen(app: &App, id: &str, open: bool) -> Result<V> {
+    let row = book()?.row(id).cloned().context("Not linked")?;
+    let name = string(&row["name"]);
+    if !open {
+        return Ok(json!({"ok":true,"watching":false,"closed":live::close(app, Some(id))}));
+    }
+    let at = timeout(SECOND * 18, hello(app, &row))
+        .await
+        .with_context(|| offline(name))??;
+    ensure!(
+        at["lets"]["see"] == true,
+        "{name} has not allowed seeing its windows. Its user can turn that on in Zoop there, under Your computers. Nothing was done. (NOT_ALLOWED)"
+    );
+    ensure!(
+        at["live"] == 1,
+        "{name} has Zoop {}, which cannot show its screen to a linked computer yet. Update Zoop there. (UPDATE_NEEDED)",
+        string(&at["version"])
+    );
+    live::show(app, Some(id), name)?;
+    let more = if at["locked"] == true {
+        "It is locked now. The picture comes when somebody unlocks it."
+    } else {
+        ""
+    };
+    Ok(live::opened(name, more))
+}
+/// The window for a computer goes by the start of its id.
+fn seen_in(id: &str) -> Result<V> {
+    let b = book()?;
+    let row = b
+        .rows()
+        .iter()
+        .find(|r| !id.is_empty() && string(&r["id"]).starts_with(id));
+    row.cloned()
+        .context("This computer is not linked any more. (NOT_LINKED)")
+}
+pub fn name_of(id: &str) -> Result<String> {
+    Ok(string(&seen_in(id)?["name"]).to_owned())
+}
+/// One pull of the live window.
+pub async fn look(app: &App, id: &str, mut v: V) -> Result<V> {
+    let row = seen_in(id)?;
+    v["do"] = json!("watch");
+    let (id, name) = (string(&row["id"]), string(&row["name"]));
+    ask(app, id, name, v, SECOND * 20).await
 }
 async fn copy(app: &App, id: &str, name: &str, agent: &V, r: &V) -> Result<V> {
     let until = Instant::now() + SECOND * 3540;

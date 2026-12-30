@@ -7,7 +7,7 @@ import { Peer } from 'peerjs';
 import type { HarborApi } from '../preload/preload';
 import { type Grants, type ScreenState, parseScreenState, HELLO_TIMEOUT_MS, PROTOCOL_VERSION, checkHello, cleanName, isInviteCode, parseGrants } from '../shared/protocol';
 import { WatchHost } from '../shared/watch';
-import { watchViewer } from './watch';
+import { LookFar, LookHost } from '../shared/live';
 import { initVisual } from './visual';
 import { AccessWatch, type AxReading, axRow } from './accessWatch';
 import { computersView } from './computers';
@@ -265,7 +265,9 @@ function stopNetwork(): void {
   files?.enable(false);
   files=undefined;
   $('files-hold').hidden=true;
-  watcher?.disconnect();
+  far.disconnect();
+  lookHost = undefined;
+  $('watch-live').hidden = true;
   watchHost?.cancel();
   watchHost = undefined;
   recovery?.end();
@@ -357,7 +359,8 @@ function resetActivity(listId: string, emptyText: string): void {
 
 /** terminalSession is added only when commands are on and "For this session" is chosen. */
 let beginSharing: ReturnType<typeof initVisual>;
-let watcher: ReturnType<typeof watchViewer>;
+const far = new LookFar();
+let lookHost: LookHost | undefined;
 let watchHost: WatchHost | undefined;
 function readGrants(prefix: string): Grants {
   const grants = parseGrants({
@@ -728,7 +731,7 @@ async function startHosting(deviceId?: string, savedName?: string): Promise<void
             if (recovery === r) r.linkState(state);
           });
           // The pairing secret travels only inside the verified, encrypted welcome. Never shown or logged.
-          const welcome: { t: 'welcome'; handoff:1; admin:1; files?:2; liveView?:1; liveAudio?:1; screen: ScreenState; name: string; grants: Grants; proof: string; pairSecret?: string; link?: unknown } = {
+          const welcome: { t: 'welcome'; handoff:1; admin:1; files?:2; look?:1; liveView?:1; liveAudio?:1; screen: ScreenState; name: string; grants: Grants; proof: string; pairSecret?: string; link?: unknown } = {
             t: 'welcome', handoff:1, admin:1, screen:'off',
             name: hostName,
             grants: granted.grants,
@@ -740,6 +743,10 @@ async function startHosting(deviceId?: string, savedName?: string): Promise<void
             watchHost=new WatchHost(beginSharing.watch,()=>current.deferWatch,message.liveAudio===1?beginSharing.watchSound:undefined);
             if(message.liveAudio===1)welcome.liveAudio=1;
             welcome.liveView=1;
+          }
+          if(message.look===1){
+            lookHost=new LookHost(api.visual.look,()=>current.deferWatch,message.liveAudio===1?beginSharing.watchSound:undefined);
+            welcome.look=1;
           }
           if(message.files===2){welcome.files=2;connectFiles('host',current);}
           current.send(welcome);
@@ -794,6 +801,12 @@ async function startHosting(deviceId?: string, savedName?: string): Promise<void
         const source=watchHost;
         const reply=await source.answer(message);
         if(reply && link===current && source===watchHost && recovery?.state==='live')current.send(reply);
+        return;
+      }
+      if(message.t==='look' && approved && link===current && lookHost && recovery?.state==='live'){
+        const source=lookHost;
+        const reply=await source.answer(message);
+        if(reply && link===current && source===lookHost && recovery?.state==='live')current.send(reply);
         return;
       }
       if (message.t === 'req' && approved && typeof message.id === 'number') {
@@ -968,10 +981,8 @@ async function startHelping(saved?: { id: string; tag?: string }, retryOf?: stri
     let connected = false;
     // Capture can start while the authenticated welcome is still being checked.
     let screens: ScreenState | undefined;
-    let heldByOwner=false;
     function showScreens(state:ScreenState|undefined,notify=true) {
       screens=state;
-      watcher.enable(!heldByOwner && !!state && state!=='off' && recovery?.state!=='reconnecting');
       const note=$('screen-status');
       note.hidden=!state;
       note.textContent=state==='recording'?'Recording all screens':state==='recording-allowed'?'Screens shared · Recording allowed':
@@ -1009,7 +1020,7 @@ async function startHelping(saved?: { id: string; tag?: string }, retryOf?: stri
       $('helper-code-panel').hidden = reconnect;
       if (reconnect) helperWaitText(`Waiting for ${savedName}`, 'They choose whether to let you in.');
       else helperWaitText('Waiting for approval', 'They choose whether to let you in.');
-      current.send({ t: 'hello', files:2, liveView:1, liveAudio:1, v: PROTOCOL_VERSION, name, proof, remember, ...(mine ? { link: mine } : {}) });
+      current.send({ t: 'hello', files:2, look:1, liveView:1, liveAudio:1, v: PROTOCOL_VERSION, name, proof, remember, ...(mine ? { link: mine } : {}) });
       reportStage('approval');
     }));
 
@@ -1044,7 +1055,8 @@ async function startHelping(saved?: { id: string; tag?: string }, retryOf?: stri
       if(message.t==='parcel' && connected && link===current && recovery?.state==='live')return files?.receive(message);
       switch (message.t) {
         case 'watched':
-          if(connected && link===current)watcher.receive(message);
+        case 'looked':
+          if(connected && link===current)far.receive(message);
           return;
         case 'screen': {
           const state=parseScreenState(message.state);
@@ -1075,7 +1087,10 @@ async function startHelping(saved?: { id: string; tag?: string }, retryOf?: stri
           handoffAvailable=message.handoff===1;
           adminAvailable=message.admin===1;
           if(message.files===2)connectFiles('helper',current);
-          if(message.liveView===1)watcher.connect(m=>current.send(m),message.liveAudio===1);
+          if(message.look===1 || message.liveView===1){
+            far.connect(m=>current.send(m),message.look===1,message.liveAudio===1);
+            $('watch-live').hidden=false;
+          }
           showScreens(screens ?? parseScreenState(message.screen));
           // A linked computer needs no saved device any more, so there is none to go back to.
           sessionDevice = ok.linked ? undefined : reconnect ? saved.id : ok.deviceId;
@@ -1118,7 +1133,6 @@ async function startHelping(saved?: { id: string; tag?: string }, retryOf?: stri
           if (!connected || typeof message.local !== 'boolean' || typeof message.turn !== 'string' || message.turn.length!==36) return;
           cue(!message.local);
           controlTurn=message.turn;
-          heldByOwner=message.local;
           files?.enable(message.local,message.turn);
           const restored=parseScreenState(message.screen);
           const update=api.helper.control(message.local,message.turn,restored);
@@ -1186,7 +1200,7 @@ function showHelperHold(local:boolean){
 
 function renderHelperGrants(raw: unknown): void {
   const grants = parseGrants(raw);
-  if(!grants.view)watcher.enable(false);
+  $<HTMLButtonElement>('watch-live').disabled=!grants.view;
   const box = $('helper-grants');
   box.replaceChildren();
   // Only what is allowed, in plain words.
@@ -1584,7 +1598,13 @@ async function init(): Promise<void> {
   $('app-version').textContent = `Version ${config.version}`;
   initUpdates();
   beginSharing = initVisual(api);
-  watcher = watchViewer();
+  $('watch-live').onclick = () => void api.helper.watch().catch(console.error);
+  api.helper.onLook(({ id, ask }) => {
+    far.look(ask).then(
+      (frame) => api.helper.looked(id, frame),
+      (error) => api.helper.looked(id, null, String(error)),
+    );
+  });
   historyPage = historyView(api);
   computers = computersView(api, {
     view: () => view,

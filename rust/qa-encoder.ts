@@ -1,6 +1,5 @@
 // A nonpersistent WKWebView runs the real renderer against a synthetic source.
 // No display is enumerated. The mock supplies only blue, red and green frames.
-import {watchViewer} from '../src/renderer/watch';
 import {watchJPEG} from '../src/shared/watch';
 import { initVisual } from '../src/renderer/visual';
 import type { HarborApi } from '../src/preload/preload';
@@ -10,45 +9,7 @@ const report = (s:string)=>(window as any).webkit.messageHandlers.result.postMes
 const canvas=document.querySelector('canvas')!;
 const ctx=canvas.getContext('2d')!;
 const delay=(ms:number)=>new Promise(r=>setTimeout(r,ms));
-async function viewerTest(){
-  const root=document.createElement('div');
-  root.innerHTML='<button id="watch-live" hidden></button><span id="watch-error"></span><dialog id="watch-viewer"><canvas id="watch-frame" hidden></canvas><span id="watch-note"></span><button id="watch-close"></button></dialog>';
-  document.body.append(root);
-  const view=watchViewer(), requests:any[]=[];
-  const open=root.querySelector('button')!;
-  const frame=root.querySelector('canvas')!;
-  const jpeg=canvas.toDataURL('image/jpeg').split(',')[1];
-  view.connect(m=>requests.push(m));
-  if(!open.disabled)throw Error('Enabled without share');
-  for(let i=0;i<4;i++){
-    view.enable(true);
-    // Direct handler invocation simulates user activation in the offscreen fixture.
-    open.onclick!.call(open,{isTrusted:true} as PointerEvent);
-    const request=requests.at(-1);
-    if(request?.t!=='watch'||request.width!==960)throw Error('Missing initial request');
-    if(i===0){
-      view.receive({t:'watched',id:request.id,error:'unavailable'});
-      await delay(360);
-      if(requests.at(-1).width!==640)throw Error('No fallback');
-    }
-    const id=requests.at(-1).id;
-    view.receive({t:'watched',id,jpeg});
-    if(i!==2){
-      for(let j=0;j<50&&frame.hidden;j++)await delay(10);
-      if(frame.hidden||frame.width!==960)throw Error('No decoded frame');
-    }
-    if(i===0)document.getElementById('watch-close')!.click();
-    else if(i===3)view.disconnect();
-    else view.enable(false);
-    const count=requests.length;
-    view.receive({t:'watched',id,jpeg});
-    await delay(220);
-    if(requests.length!==count||frame.width||!frame.hidden)throw Error('Late frame or request');
-  }
-  if(!open.hidden)throw Error('Viewer still available');
-}
 async function test(){
-  await viewerTest();
   for(const id of ['a-share','a-audio','a-audio-row','a-mic','a-mic-row','a-video','a-view','video-label','video-control','video-result','pick-status','owner-note','a-screen-permission']){
     const el=document.createElement('input');
     el.id=id;

@@ -73,11 +73,8 @@ export class Media {
       this.emit('visual:take', { ...r, format, id, seconds: r.seconds ?? 5 });
     });
     if (!data) throw Error('Capture failed');
-    if (r.action === 'point'||r.action === 'gesture') return { match: data.match === true };
     if (!(data.bytes instanceof Uint8Array) || !data.bytes.length || data.bytes.length > 4194304)
       throw Error('Invalid capture');
-    if (r.action === 'photo')
-      return { ok: true, width: data.width, height: data.height, frame: id, data: encode(data.bytes) };
     this.clip = { frame: id, bytes: data.bytes, index: 1 };
     return {
       ok: true,

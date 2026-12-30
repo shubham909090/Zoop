@@ -1,17 +1,4 @@
-/* Watch live */
-.watch-actions { flex-wrap:wrap; row-gap:8px; }
-.watch-actions, #watch-viewer > div { display: flex; justify-content: center; align-items: center; gap: 20px; }
-#watch-viewer {
-  width: 90vw; height: 82vh; min-width: min(320px, 90vw); min-height: min(220px, 80vh);
-  max-width: 96vw; max-height: 90vh; margin: auto; padding: 0; color: var(--ink);
-  background: var(--surface-solid); border: 1px solid var(--line); border-radius: 16px;
-  resize: both; overflow: hidden; -webkit-app-region: no-drag;
-}
-#watch-viewer::backdrop { background: rgb(10 12 16 / 60%); }
-#watch-viewer > div { justify-content: space-between; height: 44px; padding: 0 18px; }
-#watch-viewer canvas { width: 100%; height: calc(100% - 44px); object-fit: contain; background: black; pointer-events: none; }
-#watch-note { margin: 12vh auto; text-align: center; }
-/* End Watch live */
+.watch-actions { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 8px 20px; }
 
 /* Zoop. Peer names remain visually distinct from app instructions. */
 :root {

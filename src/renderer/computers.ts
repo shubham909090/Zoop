@@ -31,6 +31,8 @@ const LAPTOP = '<svg viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="11
 const TOWER = '<svg viewBox="0 0 24 24"><rect x="2.5" y="4" width="19" height="13" rx="2"/><path d="M9 20.5h6M12 17v3.5"/></svg>';
 const SWITCHES = ['see', 'apps', 'files', 'commands', 'ask'] as const;
 const LOOK_AGAIN = 20_000;
+/** The app says what to do in plain words, with a code for agents behind it. */
+const plain = (error: unknown) => String(error).replace(/^Error:\s*/, '').replace(/\s*\([A-Z_]+\)$/, '');
 
 export function computersView(api: HarborApi, page: Page) {
   let all: Computer[] = [];
@@ -203,8 +205,7 @@ export function computersView(api: HarborApi, page: Page) {
       },
       (error) => {
         if (mine !== typed || page.view() !== 'link-wait') return;
-        // The app says what to do in plain words, with a code for agents behind it.
-        page.notice('Not linked', String(error).replace(/^Error:\s*/, '').replace(/\s*\([A-Z_]+\)$/, ''));
+        page.notice('Not linked', plain(error));
       },
     );
     return true;
@@ -228,6 +229,7 @@ export function computersView(api: HarborApi, page: Page) {
     $('computer-dot').dataset.tone = at.tone;
     $('computer-state').textContent = at.tone === 'offline' ? meta(c).split(' · ')[0] : at.text;
     $('computer-uses').hidden = !c.uses;
+    $('computer-watch').hidden = c.uses?.see !== true;
     $('computer-can').replaceChildren(
       ...allowedWords(c.uses).map((word) => Object.assign(document.createElement('span'), { className: 'pill on', textContent: word })),
     );
@@ -290,6 +292,20 @@ export function computersView(api: HarborApi, page: Page) {
     $('computer-copy').textContent = 'Copied. Paste it to your agent';
     clearTimeout(copied);
     copied = setTimeout(() => ($('computer-copy').textContent = 'Copy for agent'), 2500);
+  };
+  $('computer-watch').onclick = async () => {
+    const button = $<HTMLButtonElement>('computer-watch');
+    if (!open) return;
+    button.disabled = true;
+    button.textContent = 'Connecting…';
+    try {
+      await api.links.watch(open);
+    } catch (error) {
+      page.notice('No picture', plain(error));
+    } finally {
+      button.disabled = false;
+      button.textContent = 'See its screen';
+    }
   };
   let sure: ReturnType<typeof setTimeout> | undefined;
   $('computer-forget').onclick = async () => {

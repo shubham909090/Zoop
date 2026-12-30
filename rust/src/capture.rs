@@ -3,6 +3,16 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use image::{RgbImage, RgbaImage, codecs::jpeg::JpegEncoder};
 use xcap::Monitor;
 
+/// The last picture an agent got. A click by its place counts only while the place looks the same.
+pub struct Photo {
+    id: String,
+    at: u64,
+    win: V,
+    windows: Vec<V>,
+    layout: V,
+    img: RgbImage,
+}
+
 #[derive(Default)]
 pub struct Capture {
     pub layout: V,
@@ -12,8 +22,12 @@ pub struct Capture {
     pub clip: bool,
     pub allowed: bool,
     stopping: bool,
-    pub frame: Option<(String, u64, V, Vec<V>)>,
+    pub frame: Option<Photo>,
     pub generation: u64,
+    /// What the helper has of this screen, and whether the person was asked to show it.
+    live: live::Shared,
+    asked: Option<std::time::Instant>,
+    pub refused: bool,
     watch_at: Option<std::time::Instant>,
     watch_busy: Option<(u64, u64)>,
 }
@@ -45,13 +59,14 @@ impl Capture {
         }
     }
     pub fn stop(&mut self, app: &App) {
-        if self.layout.is_null() {
-            return;
-        }
+        let shared = !self.layout.is_null();
         *self = Self {
             generation: self.generation + 1,
             ..Default::default()
         };
+        if !shared {
+            return;
+        }
         emit(app, "visual:ended", V::Null);
         emit(app, "host:screen", json!("off"))
     }
@@ -75,6 +90,9 @@ impl Capture {
     }
     pub fn authorize(&mut self, r: &V, interact: bool) -> Result<()> {
         ensure!(self.ready, "Share screens first");
+        self.check(r, interact)
+    }
+    fn check(&mut self, r: &V, interact: bool) -> Result<()> {
         match string(&r["action"]) {
             "beginVideo" => {
                 ensure!(self.allowed && !self.recording, "Allow recording first");
@@ -206,12 +224,14 @@ fn draw_tile(img: &mut RgbImage, src: &RgbaImage, t: &V) -> Result<()> {
 pub async fn pixels(app: &App) -> Result<V> {
     render(app, None).await
 }
-fn encode_watch(img: &RgbImage, width: u32) -> Result<Vec<u8>> {
+/// One picture for a helper whose Zoop knows only whole ones.
+pub fn whole(img: &RgbImage, width: u32) -> Result<Vec<u8>> {
     ensure!(matches!(width, 640 | 960 | 1280));
     for (size, quality) in [(width, 64), (width, 36), (640, 28), (480, 22)] {
         let w = size.min(img.width());
         let h = (img.height() * w / img.width()).clamp(1, 1080);
-        let small = image::imageops::resize(img, w, h, image::imageops::FilterType::Nearest);
+        let mut small = RgbImage::new(w, h);
+        live::shrink::<3>(img.as_raw(), img.dimensions(), &mut small, (0, w, h))?;
         let mut data = vec![];
         JpegEncoder::new_with_quality(&mut data, quality).encode_image(&small)?;
         if data.len() <= 98304 {
@@ -287,25 +307,15 @@ async fn render(app: &App, watch: Option<((u64, u64), u32)>) -> Result<V> {
     };
     let app2 = app.clone();
     let bytes = tokio::task::spawn_blocking(move || -> Result<Vec<u8>> {
-        let (ms, actual) = displays()?;
-        ensure!(actual == layout, "Displays changed");
-        let mut img = RgbImage::new(
-            layout["width"].as_u64().unwrap() as u32,
-            layout["height"].as_u64().unwrap() as u32,
-        );
-        for (m, t) in ms.iter().zip(layout["tiles"].as_array().unwrap()) {
-            {
-                let s = app2.state::<State>();
-                let c = s.lock().unwrap();
-                ensure!(system::safe() && c.epoch == epoch && c.capture.generation == generation)
-            }
-            let src = m.capture_image()?;
-            draw_tile(&mut img, &src, t)?;
-        }
-        ensure!(arm()? == layout);
+        let img = picture(&layout, false, || {
+            let s = app2.state::<State>();
+            let c = s.lock().unwrap();
+            ensure!(system::safe() && c.epoch == epoch && c.capture.generation == generation);
+            Ok(())
+        })?;
         let mut data = vec![];
         if let Some((_, width)) = watch {
-            return encode_watch(&img, width);
+            return whole(&img, width);
         }
         JpegEncoder::new_with_quality(&mut data, 86).encode_image(&img)?;
         Ok(data)
@@ -314,6 +324,115 @@ async fn render(app: &App, watch: Option<((u64, u64), u32)>) -> Result<V> {
     let c = state.lock().unwrap();
     ensure!(system::safe() && c.epoch == epoch && generation == c.capture.generation);
     Ok(json!(STANDARD.encode(bytes)))
+}
+/// All screens side by side, as `layout` says. `fine` keeps small text readable and takes longer.
+fn picture(layout: &V, fine: bool, ok: impl Fn() -> Result<()>) -> Result<RgbImage> {
+    let (ms, actual) = displays()?;
+    ensure!(actual == *layout, "Displays changed");
+    let side = |k: &str| layout[k].as_u64().map(|n| n as u32).context("Layout");
+    let mut img = RgbImage::new(side("width")?, side("height")?);
+    for (m, t) in ms.iter().zip(layout["tiles"].as_array().context("Layout")?) {
+        ok()?;
+        let src = m.capture_image()?;
+        let at = |k: &str| t[k].as_u64().map(|n| n as u32).context("Tile");
+        let (x, w, h) = (at("x")?, at("width")?, at("height")?);
+        if fine && src.width() >= w && src.height() >= h {
+            live::shrink::<4>(src.as_raw(), src.dimensions(), &mut img, (x, w, h))?;
+        } else {
+            draw_tile(&mut img, &src, t)?;
+        }
+    }
+    ensure!(displays()?.1 == *layout, "Displays changed");
+    Ok(img)
+}
+/// The picture an agent gets, no larger than a slow line takes in a moment.
+fn encode_photo(img: &RgbImage) -> Result<Vec<u8>> {
+    for quality in [86, 70, 50, 34] {
+        let mut data = vec![];
+        JpegEncoder::new_with_quality(&mut data, quality).encode_image(img)?;
+        if data.len() <= 600_000 {
+            return Ok(data);
+        }
+    }
+    bail!("The picture is too large")
+}
+/// Does the place still look as it did in the picture?
+fn same(before: &RgbImage, after: &RgbImage, x: &V, y: &V) -> bool {
+    let (Some(x), Some(y)) = (x.as_u64(), y.as_u64()) else {
+        return false;
+    };
+    let (w, h) = before.dimensions();
+    if after.dimensions() != (w, h) || x >= w as u64 || y >= h as u64 {
+        return false;
+    }
+    let around = |n: u64, end: u32| (n as u32).saturating_sub(20)..(n as u32 + 21).min(end);
+    let mut other = 0;
+    for (i, j) in around(x, w).flat_map(|i| around(y, h).map(move |j| (i, j))) {
+        let (a, b) = (before[(i, j)], after[(i, j)]);
+        let off: u32 = (0..3).map(|k| a[k].abs_diff(b[k]) as u32).sum();
+        other += usize::from(off > 36);
+    }
+    other < 34
+}
+/// The live picture for the helper of a session. The person here is asked once to show it.
+pub async fn look(app: &App, v: &V) -> Result<V> {
+    let state = app.state::<State>();
+    let (key, live) = {
+        let mut c = state.lock().unwrap();
+        c.s.authorize(Role::Host, "windows")?;
+        if !c.capture.ready {
+            if c.capture
+                .asked
+                .is_some_and(|t| t > std::time::Instant::now())
+            {
+                bail!("(ASKING)")
+            }
+            ensure!(!c.capture.refused || v["again"] == true, "(DECLINED)");
+            let name = c.s.name.clone();
+            let question = c.ask(app, "review", json!({"share":name}));
+            let question = question.map_err(|_| anyhow!("(ASKING)"))?;
+            let end = |secs| Some(std::time::Instant::now() + Duration::from_secs(secs));
+            c.capture.asked = end(95);
+            let (app, epoch) = (app.clone(), c.epoch);
+            tokio::spawn(async move {
+                let yes = wait(&app, question, 90).await.is_ok_and(|v| v == 1);
+                let state = app.state::<State>();
+                let mut c = state.lock().unwrap();
+                if c.epoch == epoch {
+                    // The window needs a moment to start it.
+                    c.capture.asked = if yes { end(8) } else { None };
+                    c.capture.refused = !yes;
+                    if yes {
+                        emit(&app, "visual:auto", V::Null);
+                    }
+                }
+            });
+            bail!("(ASKING)")
+        }
+        c.capture.asked = None;
+        let shown = app
+            .get_webview_window("banner")
+            .is_some_and(|b| b.is_visible().unwrap_or(false));
+        ensure!(shown && c.banner_ready, "(WAIT)");
+        let new = !c.capture.watching();
+        c.capture.watch_at = Some(std::time::Instant::now());
+        if new {
+            c.banner(app)?;
+        }
+        ((c.epoch, c.capture.generation), c.capture.live.clone())
+    };
+    let ok = || {
+        let mut c = state.lock().unwrap();
+        ensure!(
+            system::safe()
+                && watch_allowed(&c.s, &c.capture, c.banner_ready)
+                && key == (c.epoch, c.capture.generation),
+            "(WAIT)"
+        );
+        c.capture.watch_at = Some(std::time::Instant::now());
+        Ok(())
+    };
+    live::look(live, v, ok).await
 }
 fn foreground(windows: &[V], target: Option<&V>) -> Result<V> {
     let mut focused = windows.iter().filter(|w| w["focused"] == true);
@@ -350,13 +469,18 @@ pub async fn host(app: &App, r: &V, epoch: u64, engine: &engine::Engine) -> Resu
     } else {
         None
     };
-    // Only a still photo starts sharing on its own; clips and recordings stay
-    // behind the owner's own Share screens and Allow recording choices.
-    if action == "photo" {
-        state.lock().unwrap().share_local(app)?;
+    let still = matches!(action, "point" | "gesture" | "photo");
+    // On this computer the Screen Recording permission is the consent for a still picture. Clips
+    // and recordings stay behind the owner's own Share screens and Allow recording choices.
+    let own = still && state.lock().unwrap().s.role == Role::Local;
+    if own {
+        let missing = missing_permissions(true, true);
+        if !missing.is_empty() {
+            return Err(permission_error(&missing, true, true));
+        }
     }
     for _ in 0..40 {
-        if state.lock().unwrap().capture.ready {
+        if own || state.lock().unwrap().capture.ready {
             break;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -365,7 +489,11 @@ pub async fn host(app: &App, r: &V, epoch: u64, engine: &engine::Engine) -> Resu
         let c = state.lock().unwrap();
         ensure!(c.epoch == epoch, "Session changed. Do not replay.");
         ensure!(
-            c.capture.ready,
+            if own {
+                !c.s.screen_stopped
+            } else {
+                c.capture.ready
+            },
             "Share screens is off. Ask the owner to turn it on in Zoop."
         );
     }
@@ -373,13 +501,13 @@ pub async fn host(app: &App, r: &V, epoch: u64, engine: &engine::Engine) -> Resu
     if matches!(action, "point" | "gesture") {
         engine.pause().await?;
     }
-    let windows = if matches!(action, "point" | "gesture" | "photo") {
+    let windows = if still {
         engine.live_windows().await?
     } else {
         vec![]
     };
     let mut destination = None;
-    let win = if matches!(action, "point" | "gesture" | "photo") {
+    let win = if still {
         foreground(&windows, r.get("windowId"))?
     } else {
         V::Null
@@ -387,13 +515,18 @@ pub async fn host(app: &App, r: &V, epoch: u64, engine: &engine::Engine) -> Resu
     if matches!(action, "point" | "gesture") {
         ensure!(!win.is_null(), "Foreground changed");
     }
-    let (pending, generation, layout, interact) = {
+    let (generation, interact, before) = {
         let mut c = state.lock().unwrap();
         ensure!(c.epoch == epoch);
         let interact = c.s.grants["interact"] == true;
-        c.capture.authorize(r, interact)?;
+        if own {
+            c.capture.check(r, interact)?;
+        } else {
+            c.capture.authorize(r, interact)?;
+        }
+        let mut before = None;
         if matches!(action, "point" | "gesture") {
-            let (id, at, old, original) = c.capture.frame.take().context("Fresh photo required")?;
+            let photo = c.capture.frame.take().context("Fresh photo required")?;
             if r["gesture"] == "drop" {
                 let target = &r["targetWindowId"];
                 ensure!(
@@ -405,7 +538,7 @@ pub async fn host(app: &App, r: &V, epoch: u64, engine: &engine::Engine) -> Resu
                     .find(|w| &w["windowId"] == target)
                     .context("Destination missing")?;
                 ensure!(
-                    original.iter().any(|a| &a["windowId"] == target
+                    photo.windows.iter().any(|a| &a["windowId"] == target
                         && a["pid"] == w["pid"]
                         && a["app"] == w["app"]),
                     "Destination changed"
@@ -417,25 +550,42 @@ pub async fn host(app: &App, r: &V, epoch: u64, engine: &engine::Engine) -> Resu
             }
             ensure!(
                 !win.is_null()
-                    && win == old
-                    && now().saturating_sub(at) < 30000
-                    && r["frame"] == id,
+                    && win == photo.win
+                    && now().saturating_sub(photo.at) < 30000
+                    && r["frame"] == photo.id,
                 "Foreground changed"
-            )
+            );
+            before = Some(photo);
         }
         if action == "photo" {
             c.capture.frame = None
         }
-        let pending = c.ask(app, "capture", json!({"request":r}))?;
+        (c.capture.generation, interact, before)
+    };
+    if still {
+        return photo(
+            app,
+            r,
+            Still {
+                engine,
+                epoch,
+                generation,
+                win,
+                windows,
+                interact,
+                before,
+                destination,
+            },
+        )
+        .await;
+    }
+    let pending = {
+        let mut c = state.lock().unwrap();
+        ensure!(c.epoch == epoch && c.capture.generation == generation);
         if action == "clip" {
             c.capture.clip = true;
         }
-        (
-            pending,
-            c.capture.generation,
-            c.capture.layout.clone(),
-            interact,
-        )
+        c.ask(app, "capture", json!({"request":r}))?
     };
     let reply = wait(app, pending, 22).await;
     {
@@ -462,21 +612,73 @@ pub async fn host(app: &App, r: &V, epoch: u64, engine: &engine::Engine) -> Resu
             }
         }
     }
-    let mut v = reply?;
+    reply
+}
+/// What was found out before a picture is taken.
+struct Still<'a> {
+    engine: &'a engine::Engine,
+    epoch: u64,
+    generation: u64,
+    win: V,
+    windows: Vec<V>,
+    interact: bool,
+    /// The picture that a click goes by.
+    before: Option<Photo>,
+    /// The window to drop on, and its app.
+    destination: Option<(u64, u64)>,
+}
+async fn photo(app: &App, r: &V, s: Still<'_>) -> Result<V> {
+    let state = app.state::<State>();
+    let action = string(&r["action"]);
+    let (epoch, generation, engine, win) = (s.epoch, s.generation, s.engine, s.win);
+    let ok = move |app: &App| {
+        let state = app.state::<State>();
+        let c = state.lock().unwrap();
+        ensure!(
+            system::safe() && c.epoch == epoch && c.capture.generation == generation,
+            "Sharing changed"
+        );
+        Ok(c.capture.layout.clone())
+    };
+    let shared = ok(app)?;
+    let own = app.clone();
+    let (layout, img) = tokio::task::spawn_blocking(move || {
+        let layout = if shared.is_null() { arm()? } else { shared };
+        let img = picture(&layout, true, || ok(&own).map(|_| ()))?;
+        anyhow::Ok((layout, img))
+    })
+    .await??;
+    ok(app)?;
     if action == "photo" {
         if let Some(target) = r.get("windowId") {
             let after = foreground(&engine.live_windows().await?, Some(target))?;
             ensure!(after == win, "Foreground changed during capture");
         }
-        let mut c = state.lock().unwrap();
-        ensure!(system::safe() && c.epoch == epoch && c.capture.generation == generation);
-        ensure!(v["width"] == layout["width"] && v["height"] == layout["height"]);
-        v["clickable"] = json!(interact && !win.is_null());
-        v["windowId"] = win["windowId"].clone();
-        c.capture.frame = Some((string(&v["frame"]).into(), now(), win.clone(), windows))
+        let (img, data) =
+            tokio::task::spawn_blocking(move || encode_photo(&img).map(|data| (img, data)))
+                .await??;
+        ok(app)?;
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        let v = json!({"ok":true,"width":img.width(),"height":img.height(),"frame":id,"data":STANDARD.encode(data),"clickable":s.interact && !win.is_null(),"windowId":win["windowId"]});
+        state.lock().unwrap().capture.frame = Some(Photo {
+            id,
+            at: now(),
+            win,
+            windows: s.windows,
+            layout,
+            img,
+        });
+        return Ok(v);
     }
-    if matches!(action, "point" | "gesture") {
-        ensure!(v["match"] == true, "Point not verified");
+    let before = s.before.context("Fresh photo required")?;
+    let drags = matches!(string(&r["gesture"]), "drag" | "drop");
+    ensure!(
+        before.layout == layout
+            && same(&before.img, &img, &r["x"], &r["y"])
+            && (!drags || same(&before.img, &img, &r["toX"], &r["toY"])),
+        "Point not verified"
+    );
+    {
         let x = r["x"].as_i64().context("x")?;
         let y = r["y"].as_i64().context("y")?;
         let t = layout["tiles"]
@@ -531,15 +733,14 @@ pub async fn host(app: &App, r: &V, epoch: u64, engine: &engine::Engine) -> Resu
                 );
                 cmd.arg(pos("x", "width", dx).to_string())
                     .arg(pos("y", "height", dy).to_string());
-                if let Some((dest, pid)) = destination {
+                if let Some((dest, pid)) = s.destination {
                     cmd.arg(dest.to_string()).arg(pid.to_string());
                 }
             }
         } else if !text.is_empty() {
             cmd.arg("1");
         }
-        let carries = matches!(string(&r["gesture"]), "drag" | "drop");
-        let held = (action == "gesture" && carries).then_some(from);
+        let held = (action == "gesture" && drags).then_some(from);
         // The pointer is the person's. It goes where the click is, and back. The picture was
         // compared after the wait above. When they did something since, it may be another place.
         ensure!(
@@ -555,9 +756,8 @@ pub async fn host(app: &App, r: &V, epoch: u64, engine: &engine::Engine) -> Resu
             result["exitCode"] == 0,
             "Input unconfirmed. Inspect before continuing."
         );
-        return Ok(json!({"ok":true,"typed":!text.is_empty()}));
+        Ok(json!({"ok":true,"typed":!text.is_empty()}))
     }
-    Ok(v)
 }
 #[test]
 fn live_view_needs_host_consent_and_status() {
@@ -602,9 +802,9 @@ fn bounded_live_jpeg() -> Result<()> {
             (seed >> 24) as u8
         }))
     });
-    assert!(encode_watch(&img, 4096).is_err());
+    assert!(whole(&img, 4096).is_err());
     for width in [640, 960, 1280] {
-        let data = encode_watch(&img, width)?;
+        let data = whole(&img, width)?;
         assert!(STANDARD.encode(&data).len() <= 131072);
         let decoded = image::load_from_memory(&data)?;
         assert!(decoded.width() <= width && decoded.height() <= 1080);
@@ -734,4 +934,24 @@ fn frame_cost() -> Result<()> {
     }
     fs::write(output, serde_json::to_vec_pretty(&rows)?)?;
     Ok(())
+}
+
+#[test]
+fn a_place_is_the_same_only_when_it_looks_so() {
+    let img = RgbImage::from_fn(100, 60, |x, y| image::Rgb([x as u8, y as u8, 90]));
+    let at =
+        |img: &RgbImage, other: &RgbImage, x: i64, y: i64| same(img, other, &json!(x), &json!(y));
+    assert!(at(&img, &img, 50, 30) && at(&img, &img, 0, 0) && at(&img, &img, 99, 59));
+    // A blinking caret is no change. Another button is one.
+    let mut caret = img.clone();
+    (20..36).for_each(|y| caret[(50, y)] = image::Rgb([0, 0, 0]));
+    assert!(at(&img, &caret, 50, 30));
+    let mut button = img.clone();
+    for (x, y) in (45..55).flat_map(|x| (25..35).map(move |y| (x, y))) {
+        button[(x, y)] = image::Rgb([255, 255, 255]);
+    }
+    assert!(!at(&img, &button, 50, 30) && at(&img, &button, 5, 30));
+    assert!(!at(&img, &img, 100, 30) && !at(&img, &img, 5, 60) && !at(&img, &img, -1, 3));
+    assert!(!at(&img, &RgbImage::new(99, 60), 5, 5));
+    assert!(!same(&img, &img, &V::Null, &json!(1)));
 }

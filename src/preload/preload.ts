@@ -96,6 +96,11 @@ const api = {
     onHandoff:(cb:(s:{turn?:string|null;repair?:string;command?:string;reason?:string;ticket?:string})=>void)=>on('helper:handoff',cb),
     onRequest: (cb: (r: { id: number; request: unknown; turn?:string }) => void) => on('helper:request', cb),
     onActivity: (cb: (a: any) => void) => on('helper:activity', cb),
+    /** Opens the window that shows their screen. */
+    watch: (open = true) => invoke('helper:watch', open),
+    /** That window asks for the next piece. */
+    onLook: (cb: (r: { id: number; ask: import('../shared/live').Ask }) => void) => on('helper:look', cb),
+    looked: (id: number, frame: import('../shared/live').Frame | null, error?: string) => invoke('answer', id, frame, error),
   },
   devices: {
     /** Remembered devices, most recent first. `role` is this computer's role. Never includes secrets. */
@@ -115,6 +120,8 @@ const api = {
     add: (code: string) => invoke('links:add', code),
     change: (id: string, to: { name?: string; lets?: Lets }) => invoke('links:change', id, to),
     forget: (id: string) => invoke('links:forget', id),
+    /** Opens a window that shows its screen live. */
+    watch: (id: string) => invoke('links:watch', id),
     startup: (on: boolean) => invoke('links:startup', on) as Promise<boolean>,
     awake: (on: boolean) => invoke('links:awake', on) as Promise<boolean>,
     onChanged: (cb: () => void) => on('links:changed', cb),
@@ -158,7 +165,9 @@ const api = {
     onTake:(fn:(r:any)=>void)=>on('visual:take',fn),
     onHold:(fn:(held:boolean)=>void)=>on('visual:hold',fn),
     onEnded:(fn:()=>void)=>on('visual:ended',fn),
+    /** The person said yes to showing the screen. */
     onAuto:(fn:()=>void)=>on('visual:auto',fn),
+    look:(ask:unknown)=>invoke('visual:look',ask) as Promise<import('../shared/live').Frame>,
     onRunning:(fn:(text:string)=>void)=>on('host:running',fn),
   },
   banner: {

@@ -62,6 +62,12 @@ const ready = tauri.event.listen('zoop', async ({ payload: { channel, data } }: 
     // A linked computer whose user chose to be asked: nothing, for good, or for now.
     const response = data.command
       ? await ask('Run this command once?', data.command, ['Cancel', 'Run once'], true)
+      : data.share
+      ? await ask(
+          data.share + ' wants to see your screen live',
+          'They see all your screens until you turn it off or the session ends.',
+          ['Not now', 'Share screen'],
+        )
       : data.from
       ? [0, 3, 2][await ask(
           data.from + ' wants to use this computer',

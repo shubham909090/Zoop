@@ -21,27 +21,29 @@ export function watchRequest(m:Record<string,unknown>):m is Extract<WatchMessage
 export function watchJPEG(value:unknown):value is string {
   if(typeof value!=='string' || value.length>MAX_JPEG || value.length%4 ||
      !/^\/9j[A-Za-z0-9+/]*={0,2}$/.test(value)) return false;
-  const raw=atob(value);
-  if(!raw.endsWith('\xff\xd9'))return false;
-  const byte=(i:number)=>raw.charCodeAt(i);
-  const word=(i:number)=>byte(i)*256+byte(i+1);
-  let found=false;
-  for(let i=2;i+4<raw.length;){
-    if(byte(i++)!==255)return false;
-    while(byte(i)===255)i++;
-    const marker=byte(i++);
+  const size=jpegSize(Uint8Array.from(atob(value),c=>c.charCodeAt(0)));
+  return !!size && size[0]<=1280 && size[1]<=1080;
+}
+export function jpegSize(raw:Uint8Array):[number,number]|undefined{
+  const end=raw.length;
+  if(raw[0]!==0xff || raw[1]!==0xd8 || raw[end-2]!==0xff || raw[end-1]!==0xd9)return;
+  const word=(i:number)=>raw[i]*256+raw[i+1];
+  let found:[number,number]|undefined;
+  for(let i=2;i+4<end;){
+    if(raw[i++]!==255)return;
+    while(raw[i]===255)i++;
+    const marker=raw[i++];
     const length=word(i);
-    if(length<2 || i+length>raw.length)return false;
+    if(length<2 || i+length>end)return;
     if(marker===0xda)return found;
     if(marker>=0xc0 && marker<=0xcf && marker!==0xc4){
-      if(found || (marker!==0xc0 && marker!==0xc2) || length<8)return false;
+      if(found || (marker!==0xc0 && marker!==0xc2) || length<8)return;
       const w=word(i+5),h=word(i+3);
-      if(!w || !h || w>1280 || h>1080)return false;
-      found=true;
+      if(!w || !h)return;
+      found=[w,h];
     }
     i+=length;
   }
-  return false;
 }
 
 export class WatchHost {

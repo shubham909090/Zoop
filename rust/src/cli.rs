@@ -328,6 +328,7 @@ fn parse_command(args: &[String]) -> Result<V> {
         "wait" | "session" | "status" | "windows" => a.is_empty(),
         "photo" => a.len() <= 1,
         "history" | "clip" => a.len() <= 1,
+        "watch" => matches!(a.as_slice(), [] | ["--stop"]),
         "click" | "double-click" | "right-click" | "record" | "surface" => a.len() == 1,
         "drag" => matches!(a.len(), 2 | 3),
         "window" if a.first() == Some(&"quit") => {
@@ -360,6 +361,10 @@ fn parse_command(args: &[String]) -> Result<V> {
                 ensure!(a.len() == 1);
                 return Ok(json!({"kind":"device","action":action}));
             }
+            ensure!(
+                action != "watch",
+                "This computer's screen is in front of its user already. Use zoop on \"NAME\" watch for another one."
+            );
             ensure!(!matches!(action, "local" | "history" | "handoff" | "admin"));
             return Ok(json!({"kind":"device","action":"run","command":parse(rest)?}));
         }
@@ -541,6 +546,13 @@ fn parse_command(args: &[String]) -> Result<V> {
                 r["line"] = json!(a[2..].join(" "))
             }
             cmd
+        }
+        "watch" => {
+            r["action"] = json!("watch");
+            if !a.is_empty() {
+                r["stop"] = json!(true);
+            }
+            "visual"
         }
         "record" => {
             ensure!(matches!(get(0)?, "start" | "stop" | "status"));
@@ -756,6 +768,16 @@ impl Local {
                 let places = (word(&["from"]), word(&["to"]));
                 told(self.copy(&path, places, word(&["folder"])).await)
             }
+            "show_screen" => {
+                let on = match word(&["computer", "name"]) {
+                    Some(name) => which(&name).map(|f| f.map(|f| f.id)),
+                    None => Ok(self.now()),
+                };
+                told(match on {
+                    Ok(on) => Self::show(on, args["stop"] == true).await,
+                    Err(e) => Err(e),
+                })
+            }
             // What was opened on the other computers is closed too.
             "clean_up" => {
                 let now = self.now();
@@ -824,6 +846,20 @@ impl Local {
         Ok(format!(
             "You are on {name} now ({system}: shortcuts use {key}). Every step happens there until you call use_computer again; \"this computer\" brings you back. Start with open_app, open_website or list_windows."
         ))
+    }
+    /// The user sees the other screen in a window here.
+    async fn show(on: Option<String>, stop: bool) -> Result<String> {
+        let on = on.context(
+            "The user sees this computer's screen already. Say which other computer: computer.",
+        )?;
+        let r = json!({"op":"visual","action":"watch","stop":stop});
+        let v = local_call(json!({"on":on,"request":{"kind":"engine","request":r}})).await?;
+        Ok(match v["watching"].as_str() {
+            Some(name) => format!(
+                "The user now sees the screen of {name} live in a window on this computer. Go on with the task."
+            ),
+            None => "The window with the live screen is closed.".to_owned(),
+        })
     }
     async fn copy(
         &self,
@@ -912,7 +948,7 @@ fn which(name: &str) -> Result<Option<Far>> {
         )
     })
 }
-/// The two tools for other computers. They are only there when there is one.
+/// The tools for other computers. They are only there when there is one.
 fn far_tools(all: &[Far]) -> Vec<V> {
     let text = |d: &str| json!({"type":"string","description":d});
     let which = format!("this computer, {}", names_of(all));
@@ -921,6 +957,8 @@ fn far_tools(all: &[Far]) -> Vec<V> {
             "inputSchema":{"type":"object","properties":{"name":text("Its name, or: this computer")},"required":["name"]}}),
         json!({"name":"copy_file","description":"Copy a file from one computer to another.",
             "inputSchema":{"type":"object","properties":{"path":text("Full path of the file"),"from":text("The computer it is on. Default: the one you use now"),"to":text("The computer it goes to. Default: the one you use now"),"folder":text("Full path of the folder it goes to. Default: Downloads/Zoop")},"required":["path"]}}),
+        json!({"name":"show_screen","description":"Show the user the screen of another computer live, in a window here. Use it when the user wants to see or watch that computer.",
+            "inputSchema":{"type":"object","properties":{"computer":text("Its name. Default: the one you use now"),"stop":{"type":"boolean","description":"true closes the window"}}}}),
     ]
 }
 fn worker() -> &'static str {
@@ -1680,6 +1718,23 @@ fn scoped_visual_option() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn an_agent_can_show_the_other_screen() -> Result<()> {
+    let of = |a: &[&str]| parse(&a.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+    let open = json!({"op":"visual","action":"watch"});
+    assert_eq!(of(&["watch"])?["request"], open);
+    let there = of(&["on", "Office PC", "watch"])?;
+    assert_eq!(
+        (&there["on"], &there["request"]["request"]),
+        (&json!("Office PC"), &open)
+    );
+    let stop = of(&["on", "Office PC", "watch", "--stop"])?;
+    assert_eq!(stop["request"]["request"]["stop"], true);
+    assert!(of(&["on", "Office PC", "watch", "w-1"]).is_err());
+    // This screen is in front of the user already.
+    assert!(of(&["local", "watch"]).is_err());
+    Ok(())
+}
 #[test]
 fn guarded_desktop_shortcuts() -> Result<()> {
     let send = parse(&["files", "send", "out.csv", "~/Desktop", "--replace"].map(String::from))?;
