@@ -1803,6 +1803,20 @@ fn an_open_menu_is_all_there_is() {
         assert!(open_menu(&of).is_none(), "{around}");
     }
 }
+/// These words are in this title as they are, and not as a part of longer ones.
+fn whole(title: &str, words: &str) -> bool {
+    let edge = |c: Option<char>| c.is_none_or(|c| !c.is_alphanumeric());
+    let mut found = title.match_indices(words);
+    !words.is_empty()
+        && found.any(|(at, _)| {
+            edge(title[..at].chars().next_back()) && edge(title[at + words.len()..].chars().next())
+        })
+}
+#[test]
+fn whole_words_of_a_title() {
+    assert!(whole("Garden day", "Garden") && whole("My plan b", "plan b"));
+    assert!(!whole("Gardening", "Garden") && !whole("Bank", "a") && !whole("Bank", ""));
+}
 /// A window of a browser that has no page in it, and no message in front of it either.
 fn pageless(v: &V) -> bool {
     let is = |r: &str| matches!(r, "webarea" | "document");
@@ -3345,8 +3359,12 @@ impl Simple {
         let parted = is_page
             && crate::validation::browser(string(&v["app"]))
             && all[page_at]["inside"].as_u64() > Some(0)
-            && (0..all.len())
-                .all(|i| of_page(i) || !matches!(string(&all[i]["role"]), "webarea" | "document"));
+            && (0..all.len()).all(|i| {
+                // Edge has a pane at the side with an empty page in it that nobody sees.
+                let empty = ["ref", "name", "value"].map(|k| string(&all[i][k])) == [""; 3];
+                let page = matches!(string(&all[i]["role"]), "webarea" | "document");
+                of_page(i) || !page || empty
+            });
         let asks = |i: usize| {
             matches!(
                 string(&all[i]["role"]),
@@ -5732,7 +5750,9 @@ impl Simple {
             if let Some(w) = there {
                 let id = string(&w["windowId"]).to_owned();
                 if new(&w) {
-                    let note = json!({"op":"tidy","action":"note","windowId":id});
+                    let title = string(&w["title"]);
+                    let asked = validation::shows_file(title, file) || whole(title, stem);
+                    let note = json!({"op":"tidy","action":"note","windowId":id,"asked":asked});
                     let _ = self.engine(note).await;
                 }
                 self.remember(&wins);
@@ -8091,7 +8111,10 @@ mod tests {
             {"role":"textfield","name":"Name","ref":"@a:6"},
             {"role":"button","name":"Buy","ref":"@a:7"},
             {"role":"textfield","name":"Side note","ref":"@a:8"},
-            {"role":"tab","name":"Shop tab","ref":"@a:9","states":["selected"]}]));
+            {"role":"tab","name":"Shop tab","ref":"@a:9","states":["selected"]},
+            {"role":"group","name":"Side pane","inside":2},
+            {"role":"document","inside":1},
+            {"role":"textfield","ref":"@a:10","states":["readonly"]}]));
         wins.lock().unwrap()[0]["app"] = json!("msedge.exe");
         let (text, ..) = s.call("read_window", &json!({})).await;
         assert_eq!(

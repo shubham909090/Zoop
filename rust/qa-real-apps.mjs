@@ -140,6 +140,7 @@ await job('fill in a web form', async () => {
   if (/choose its browser window/.test(r.text)) { const id = r.text.match(/(w-\d+)[^\n]*(Sign up|Edge|Safari|Chrome)/)?.[1]; r = await call('read_window', { window: id }); }
   if (!/Full name/.test(r.text)) { await call('wait_for', { text: 'Full name' }); r = await call('read_window'); }
   need(/Full name/.test(r.text), 'the form is not shown');
+  need(/own buttons work by name too/.test(r.text) && r.text.length < 1500, `a small page comes with ${r.text.length} characters`);
   await call('type_text', { control: 'Full name', text: 'Ana Lopes' });
   await call('type_text', { control: 'Email', text: 'ana@lopes.example' });
   r = await call('select_option', { control: 'Country', option: 'Indonesia' });

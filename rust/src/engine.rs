@@ -538,8 +538,9 @@ struct OpenMenu {
 struct Arrivals {
     known: HashSet<String>,
     theirs: HashSet<String>,
-    /// Steps on their way, and when the last one ended.
+    /// Steps on their way, when the last one began, and when it ended.
     steps: usize,
+    began: Option<Instant>,
     ended: Option<Instant>,
     /// A step only waited until the user paused.
     waited: bool,
@@ -567,7 +568,12 @@ impl Arrivals {
         let mut acts = self.acts.iter().filter(near);
         acts.any(|a| a.pid == pid && a.who != who)
     }
-    fn look<'a>(&mut self, now: impl Iterator<Item = &'a str>) {
+    /// `age`: for how long the app of this window has been running.
+    fn look<'a>(
+        &mut self,
+        now: impl Iterator<Item = &'a str>,
+        age: impl Fn(&str) -> Option<Duration>,
+    ) {
         let now: HashSet<String> = now.map(str::to_owned).collect();
         // Some apps take their time. Then it was the step only when the user did nothing since.
         let late = |t: Instant| {
@@ -577,8 +583,19 @@ impl Arrivals {
         };
         let step = !self.waited && (self.steps > 0 || self.ended.is_some_and(late));
         // At the first look nobody knows.
+        // An app that the step started can take many seconds until its window is there.
+        let starts = |id: &String| {
+            let (Some(began), Some(ended)) = (self.began, self.ended) else {
+                return false;
+            };
+            !self.waited
+                && ended.elapsed() < Duration::from_secs(30)
+                && crate::tidy::person().is_none_or(|p| p > ended.elapsed())
+                && age(id).is_some_and(|a| a < began.elapsed() + Duration::from_secs(1))
+        };
         if !step && !self.known.is_empty() {
-            let new = now.difference(&self.known).cloned();
+            let new = now.difference(&self.known).filter(|id| !starts(id));
+            let new: Vec<_> = new.cloned().collect();
             self.theirs.extend(new);
         }
         if !self.known.is_empty() {
@@ -594,7 +611,10 @@ impl Arrivals {
 pub struct Step<'a>(&'a Engine, Option<Instant>);
 impl<'a> Step<'a> {
     fn new(engine: &'a Engine) -> Self {
-        engine.arrivals.lock().unwrap().steps += 1;
+        let mut a = engine.arrivals.lock().unwrap();
+        a.steps += 1;
+        a.began = Some(Instant::now());
+        drop(a);
         Self(engine, None)
     }
     /// One in the window of this app.
@@ -605,6 +625,7 @@ impl<'a> Step<'a> {
         let from = Instant::now();
         let mut a = engine.arrivals.lock().unwrap();
         a.steps += 1;
+        a.began = Some(from);
         a.acts
             .retain(|a| a.to.is_none_or(|to| to.elapsed() < Duration::from_secs(60)));
         a.acts.push(Act {
@@ -1044,10 +1065,12 @@ impl Engine {
             tokio::time::sleep(Duration::from_millis(120)).await;
         }
         let (root, pid) = (format!("--root={reference}"), u32::try_from(owner.0)?);
-        for shown in [false, true] {
-            if shown && !Box::pin(self.bring_into_view(home, reference, true)).await {
+        // A slow browser says only a moment after it scrolled what is where.
+        for (look, wait) in [0, 0, 300, 700].into_iter().enumerate() {
+            if look == 1 && !Box::pin(self.bring_into_view(home, reference, true)).await {
                 break;
             }
+            tokio::time::sleep(Duration::from_millis(wait)).await;
             self.check()?;
             let ask = [
                 "snapshot",
@@ -1731,7 +1754,10 @@ impl Engine {
                 && !crate::tidy::made_since(&known, w)
         });
         let back: Vec<String> = back.map(|w| string(&w["windowId"]).to_owned()).collect();
-        arrivals.look(ids);
+        arrivals.look(ids, |id| {
+            let w = wins.iter().find(|w| w["windowId"] == id)?;
+            crate::tidy::native::app_age(u32::try_from(w["pid"].as_u64()?).ok()?)
+        });
         arrivals.theirs.extend(back);
         drop(arrivals);
         Ok(wins)
@@ -2390,6 +2416,10 @@ impl Engine {
     /// It came up while no agent did anything.
     pub fn by_itself(&self, id: &str) -> bool {
         self.arrivals.lock().unwrap().theirs.contains(id)
+    }
+    /// It is known now that a step brought it up after all.
+    pub fn not_by_itself(&self, id: &str) -> bool {
+        self.arrivals.lock().unwrap().theirs.remove(id)
     }
     /// Opens an app, or a page in a browser.
     async fn launch(&self, r: &V) -> Result<V> {
@@ -6071,8 +6101,8 @@ fn a_window_that_came_up_while_two_agents_worked() {
         to: None,
     };
     a.acts = vec![act("a", 7), act("b", 7), act("c", 8)];
-    a.look(["w-1"].into_iter());
-    a.look(["w-1", "w-2"].into_iter());
+    a.look(["w-1"].into_iter(), |_| None);
+    a.look(["w-1", "w-2"].into_iter(), |_| None);
     assert!(a.of_two("a", "w-2", 7) && a.of_two("b", "w-2", 7));
     assert!(!a.of_two("c", "w-2", 8) && !a.of_two("a", "w-1", 7));
     a.acts.remove(1);
@@ -6081,20 +6111,28 @@ fn a_window_that_came_up_while_two_agents_worked() {
 #[test]
 fn windows_that_came_up_by_themselves() {
     let mut a = Arrivals::default();
-    a.look(["w-1"].into_iter());
+    a.look(["w-1"].into_iter(), |_| None);
     assert!(a.theirs.is_empty());
-    a.look(["w-1", "w-2"].into_iter());
+    a.look(["w-1", "w-2"].into_iter(), |_| None);
     assert!(a.theirs.contains("w-2"));
     a.steps = 1;
-    a.look(["w-1", "w-2", "w-3"].into_iter());
+    a.look(["w-1", "w-2", "w-3"].into_iter(), |_| None);
     a.waited = true;
-    a.look(["w-1", "w-2", "w-3", "w-5"].into_iter());
+    a.look(["w-1", "w-2", "w-3", "w-5"].into_iter(), |_| None);
     assert!(a.theirs.contains("w-5"));
     a.waited = false;
     a.steps = 0;
     a.ended = Some(Instant::now());
-    a.look(["w-2", "w-3", "w-4"].into_iter());
+    a.look(["w-2", "w-3", "w-4"].into_iter(), |_| None);
     assert_eq!(a.theirs, HashSet::from(["w-2".to_owned()]));
+    // Eight seconds after the step the window of the app that it started is there, and one of an app
+    // that was open before.
+    let ago = |s| Instant::now().checked_sub(Duration::from_secs(s));
+    (a.began, a.ended) = (ago(9), ago(8));
+    let age = |id: &str| Some(Duration::from_secs(if id == "w-6" { 7 } else { 60 }));
+    let alone = crate::tidy::person().is_none_or(|p| p > Duration::from_secs(9));
+    a.look(["w-4", "w-6", "w-7"].into_iter(), age);
+    assert!(a.theirs.contains("w-7") && (!alone || !a.theirs.contains("w-6")));
 }
 #[cfg(unix)]
 #[test]

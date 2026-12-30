@@ -1504,7 +1504,8 @@ impl Engine {
             return Ok(json!({"ok":true}));
         }
         let wins = self.live_windows().await?;
-        if self.by_itself(id) {
+        // One with the name of the file that was opened is that file, however long its app took.
+        if self.by_itself(id) && !(r["asked"] == true && self.not_by_itself(id)) {
             return Ok(json!({"ok":true}));
         }
         if let Some(w) = wins.iter().find(|w| w["windowId"] == id)
@@ -1566,16 +1567,42 @@ impl Engine {
         };
         // Everything, as the user asked for that.
         let all = keep == "*";
+        let called = |t: &str| {
+            let t = t.to_lowercase();
+            !t.is_empty() && (t.contains(&keep) || keep.contains(&t))
+        };
         let kept = |wins: &[V], o: &Opened| {
             all || !keep.is_empty()
                 && (o.app.to_lowercase().contains(&keep)
-                    || title(wins, o).is_some_and(|t| {
-                        !t.is_empty()
-                            && (t.to_lowercase().contains(&keep)
-                                || keep.contains(&t.to_lowercase()))
-                    })
+                    || title(wins, o).is_some_and(|t| called(&t))
                     || matches!(&o.what, What::Window(id) | What::Tab(id, _) if *id == keep))
         };
+        // A window has only the name of the page that it shows. The one to keep can be behind that.
+        let mut behind: Vec<(u32, String, i64, String)> = vec![];
+        for o in mine.iter().filter(|_| !all && !keep.is_empty()) {
+            let What::Window(id) = &o.what else { continue };
+            if !validation::browser(&o.app) || wins.iter().all(|w| w["windowId"] != id.as_str()) {
+                continue;
+            }
+            self.look_at_tabs(id, false).await?;
+            let tabs = TABS.lock().unwrap().get(id).cloned();
+            let known = |tab: &i64| {
+                let is = |o: &Opened| matches!(&o.what, What::Tab(_, n) if native::tab_id(*n) == Some(*tab));
+                mine.iter().any(is)
+            };
+            for tab in tabs.into_iter().flat_map(Tabs::closing) {
+                let (pid, wid) = (o.pid, number(id));
+                let name = blocking(move || {
+                    let n = native::tab_by(pid, wid, tab)?;
+                    let name = native::tab_title(wid, n);
+                    native::tab_forget(n);
+                    name
+                });
+                if let Some(name) = name.await?.filter(|n| called(n) && !known(&tab)) {
+                    behind.push((pid, id.clone(), tab, format!("{} ({name})", o.app)));
+                }
+            }
+        }
         // Something of the user stays anyway, and so does a file on their disk.
         let of_user = || {
             keep.contains(['/', '\\'])
@@ -1589,9 +1616,14 @@ impl Engine {
         if !keep.is_empty()
             && !mine.is_empty()
             && !mine.iter().any(|o| kept(&wins, o))
+            && behind.is_empty()
             && !of_user()
         {
-            let has: Vec<_> = mine.iter().map(|o| o.app.clone()).collect();
+            let name = |o: &Opened| match title(&wins, o).filter(|t| !t.is_empty()) {
+                Some(t) => format!("{} ({t})", o.app),
+                None => o.app.clone(),
+            };
+            let has: Vec<_> = mine.iter().map(name).collect();
             JOURNAL.lock().unwrap().insert(who, mine);
             bail!(
                 "Nothing was closed: you opened nothing called \"{}\". You opened: {}.",
@@ -1604,6 +1636,12 @@ impl Engine {
         // Apps in which something stays open, and tabs that do: their window stays with them.
         let mut stays = std::collections::HashSet::new();
         let mut tabs_stay: Vec<(String, i64)> = vec![];
+        for (pid, id, tab, label) in behind {
+            stays.insert(pid);
+            stay.push(id.clone());
+            tabs_stay.push((id, tab));
+            open.push(label);
+        }
         // Windows in which links can have opened more.
         let mut pages: Vec<(String, u32, String)> = vec![];
         // Apps last: they can only quit when their windows are gone.
