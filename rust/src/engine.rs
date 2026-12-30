@@ -671,6 +671,8 @@ struct Window {
     together: HashSet<String>,
     /// Items of a list and cells that Windows clicks twice, by ref, with what in them to press.
     twice: HashMap<String, Option<String>>,
+    /// The text fields in combo boxes, by the ref of the box.
+    fields: HashMap<String, String>,
     /// The items of a list that were chosen when it was read, by ref.
     chosen: HashSet<String>,
     /// The cells of a spreadsheet, by ref.
@@ -3314,6 +3316,7 @@ impl Engine {
                         }
                     }
                     w.together = rows::chosen_together(&d["tree"]);
+                    w.fields = rows::field_inside(&d["tree"]);
                     w.twice = if cfg!(windows) {
                         rows::pressed_twice(&d["tree"])
                     } else {
@@ -4395,6 +4398,7 @@ impl Engine {
             "setValue" => {
                 let text = r["text"].as_str().context("Invalid text")?;
                 ensure!(text.len() <= 131072 && !text.contains('\0'));
+                let reference = w.fields.get(reference).map_or(reference, String::as_str);
                 if w.webkit {
                     let quiet = ["focus", reference, "--timeout-ms=2000"];
                     let front = ["focus", reference, "--headed", "--timeout-ms=2000"];

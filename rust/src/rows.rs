@@ -209,6 +209,24 @@ pub fn pressed_twice(tree: &V) -> HashMap<String, Option<String>> {
     }
     out
 }
+/// The text field in a combo box, by the ref of the box. Text that is written to the box itself is
+/// shown and not used: a Save dialog of Windows then saves under the name it had before.
+pub fn field_inside(tree: &V) -> HashMap<String, String> {
+    let mut all = vec![];
+    all_in(tree, &mut all);
+    let mut out = HashMap::new();
+    for n in all.into_iter().filter(|n| n["role"] == "combobox") {
+        let mut inside = vec![];
+        all_in(n, &mut inside);
+        let mut fields = inside.iter().filter(|c| c["role"] == "textfield");
+        if let (Some(one), None, Some(r)) = (fields.next(), fields.next(), n["ref_id"].as_str())
+            && let Some(field) = one["ref_id"].as_str()
+        {
+            out.insert(r.to_owned(), field.to_owned());
+        }
+    }
+    out
+}
 /// Where to click on such an item: the first words in it that are not on a button or link of
 /// their own, and the middle of them on the screen. Without a place: it is out of view.
 pub fn words_in(item: &V) -> Option<(String, Option<(i64, i64)>)> {
@@ -897,6 +915,18 @@ mod tests {
             item("option", "@1", json!(["focused", "selected"])), item("option", "@2", V::Null),
             item("tab", "@3", json!(["selected"]))]});
         assert_eq!(chosen_items(&tree), ["@1".to_owned()].into());
+    }
+    #[test]
+    fn text_for_a_combo_box_goes_to_the_field_in_it() {
+        let item = |role: &str, id: &str, inside: V| json!({"role":role,"ref_id":id,"name":"File name:","children":inside});
+        let tree = json!({"role":"window","children":[
+            item("combobox", "@1", json!([{"role":"group","children":[item("textfield", "@2", V::Null)]}, item("button", "@3", V::Null)])),
+            item("combobox", "@4", json!([item("button", "@5", V::Null)])),
+            item("textfield", "@6", V::Null)]});
+        assert_eq!(
+            field_inside(&tree),
+            [("@1".to_owned(), "@2".to_owned())].into()
+        );
     }
     #[test]
     fn an_item_that_windows_clicks_twice_is_clicked_on_its_words() {
