@@ -417,12 +417,15 @@ test('tidy closes only for the agent that asks, leaves what others use, and free
 });
 
 test('writing down where a window came from does not take it from the agent that uses it', async () => {
-  const { send } = fakeHost();
+  const { sent, send } = fakeHost();
   const ws = new AgentWorkspace();
   const as = (agent: string, request: Record<string, unknown>) => ws.run({ kind: 'engine', request: { agent, ...request } } as never, send);
   await as('ann', { op: 'tidy', action: 'note', windowId: 'w-7', maybe: true });
   await as('bob', { op: 'window', windowId: 'w-7', action: 'focus' });
   await as('ann', { op: 'tidy', action: 'note', windowId: 'w-7', maybe: true });
+  // All that the engine is told about it gets there.
+  await as('ann', { op: 'tidy', action: 'note', windowId: 'w-8', asked: true });
+  assert.deepEqual(sent.at(-1), { op: 'tidy', action: 'note', windowId: 'w-8', asked: true, for: 'ann' });
 });
 
 test('multi-window reads overlap up to three at a time, preserving input order', async () => {

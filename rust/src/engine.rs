@@ -582,7 +582,6 @@ impl Arrivals {
                     && crate::tidy::person().is_none_or(|p| p > t.elapsed())
         };
         let step = !self.waited && (self.steps > 0 || self.ended.is_some_and(late));
-        // At the first look nobody knows.
         // An app that the step started can take many seconds until its window is there.
         let starts = |id: &String| {
             let (Some(began), Some(ended)) = (self.began, self.ended) else {
@@ -590,9 +589,10 @@ impl Arrivals {
             };
             !self.waited
                 && ended.elapsed() < Duration::from_secs(30)
-                && crate::tidy::person().is_none_or(|p| p > ended.elapsed())
-                && age(id).is_some_and(|a| a < began.elapsed() + Duration::from_secs(1))
+                && crate::tidy::person().is_none_or(|p| p > began.elapsed())
+                && age(id).is_some_and(|a| a < began.elapsed())
         };
+        // At the first look nobody knows.
         if !step && !self.known.is_empty() {
             let new = now.difference(&self.known).filter(|id| !starts(id));
             let new: Vec<_> = new.cloned().collect();
