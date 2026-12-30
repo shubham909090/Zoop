@@ -44,12 +44,12 @@ try {
   "@type": "SoftwareApplication",
   "name": "Zoop",
   "alternateName": "AnyDesk for AI agents",
-  "description": "Open-source computer use for small local AI models, and for any other model that can call a tool. Works with MCP clients on Mac and Windows, on your own computer or on another person's with their permission.",
+  "description": "Open-source computer use for small local AI models, and for any other model that can call a tool. Works with MCP clients on Mac and Windows: on your own computer, on all your computers from one, or on another person's with their permission.",
   "url": "https://getzoop.vercel.app/",
   "image": "https://getzoop.vercel.app/img/og.jpg",
   "applicationCategory": "DeveloperApplication",
   "operatingSystem": "macOS (Apple silicon), Windows (x64)",
-  "softwareVersion": "0.8.2",
+  "softwareVersion": "0.9.0",
   "license": "https://opensource.org/licenses/MIT",
   "isAccessibleForFree": true,
   "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
@@ -78,9 +78,9 @@ try {
     </a>
     <nav aria-label="Main">
       <a href="#small">Small models</a>
-      <a href="#far">Far away</a>
+      <a href="#far">All your computers</a>
       <a href="#setup">Set up</a>
-      <a href="https://github.com/shubham909090/Zoop">GitHub</a>
+      <a class="star" href="https://github.com/shubham909090/Zoop"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.2l2.7 5.6 6.1.8-4.5 4.3 1.1 6.1L12 17.1 6.6 20l1.1-6.1L3.2 9.6l6.1-.8z"/></svg>Star on GitHub</a>
     </nav>
   </div>
   <div class="wrap">
@@ -88,12 +88,12 @@ try {
     <div class="pitch" data-beside="12">
       <h1>Computer use for small local models.</h1>
       <div>
-        <p class="lede">The AI on your laptop gets hands. It opens, reads, clicks and types in your real apps, and nothing leaves your&nbsp;computer.</p>
+        <p class="lede">Your AI gets hands. It fills in the form, renames the files, finds the invoice and types it into the sheet, in the apps you already use. With a model on your laptop, nothing leaves&nbsp;it.</p>
         <div class="keys" data-downloads>
           <a class="key" data-r="12" data-key="1" data-os="mac" href="https://github.com/shubham909090/Zoop/releases/latest/download/Zoop-arm64.dmg"><span>Download for Mac</span></a>
           <a class="key dark" data-r="13" data-key="2" data-os="win" href="https://github.com/shubham909090/Zoop/releases/latest/download/Zoop-Setup-x64.exe"><span>Download for Windows</span></a>
         </div>
-        <p class="fine">Free and open source. Version 0.8.2, Apple silicon and Windows x64.</p>
+        <p class="fine">Free and open source. Version 0.9.0, Apple silicon and Windows x64.</p>
       </div>
     </div>
   </div>
@@ -134,6 +134,13 @@ button "Submit"
       <div class="say" data-beside="5">
         <h2><span class="count">42 of 48.</span> By a model that runs on a&nbsp;laptop.</h2>
         <p>Real jobs in real apps and websites, done by Qwen3 8B on a 16 GB MacBook. Half took under 18&nbsp;seconds. <a href="https://github.com/shubham909090/Zoop/blob/main/docs/small-models.md">See the test</a>.</p>
+        <figure class="versus">
+          <figcaption>The same model, the same six jobs on a practice&nbsp;desktop</figcaption>
+          <dl>
+            <div><dt>With tools made for big models</dt><dd><i class="got"></i><i></i><i></i><i></i><i></i><i></i><b>1</b></dd></div>
+            <div class="won"><dt>With Zoop’s plain ones</dt><dd><i class="got"></i><i class="got"></i><i class="got"></i><i class="got"></i><i class="got"></i><i class="got"></i><b>6</b></dd></div>
+          </dl>
+        </figure>
         <dl class="facts">
           <div><dt>1,300 tokens</dt><dd>for all fourteen tools, so a short context is enough</dd></div>
           <div><dt>45 MB</dt><dd>of memory at rest on a Mac, and less on Windows</dd></div>
@@ -152,7 +159,7 @@ button "Submit"
           <li>“Make a folder Archive and move order.txt into&nbsp;it.” <b>19&nbsp;seconds</b></li>
           <li>“Find the price of Sharp Objects in this book&nbsp;shop.” <b>9&nbsp;seconds</b></li>
         </ul>
-        <p>That is the 8B model again. It works behind your windows, then closes what it&nbsp;opened.</p>
+        <p>That is the 8B model again. A bigger one clicks through your sign-up form and tells you what breaks. Either way it works behind your windows, then closes what it&nbsp;opened.</p>
       </div>
       <div class="box coil" data-r="6"></div>
     </div>
@@ -163,8 +170,9 @@ button "Submit"
       <div class="far">
         <i class="lane" data-lane="7"></i>
         <div class="say" data-beside="7">
-          <h2>Dad’s printer broke? Send your&nbsp;AI.</h2>
-          <p>It can help on another person’s computer too. They press&nbsp;<strong>Allow</strong>, watch every step and can stop it any&nbsp;time.</p>
+          <h2>All your computers. One&nbsp;AI.</h2>
+          <p>“Take the report from the office PC and put it in Numbers&nbsp;here.” Link a computer once with a short code and press <strong>Allow</strong>. From then on it is there whenever it is on, Mac or Windows, and never asks&nbsp;again.</p>
+          <p><strong>Dad’s printer broke?</strong> Send your AI there too. He sees every step and can stop it any&nbsp;time.</p>
         </div>
       </div>
       <div class="box pcs" data-r="7"></div>
@@ -217,7 +225,7 @@ button "Submit"
         </div>
         <div>
           <h3>Before you say Allow</h3>
-          <p>Your AI can read any open window, send messages and delete things. With an online model, what it reads goes to that company. Zoop has no accounts and no tracking. <a href="https://github.com/shubham909090/Zoop/blob/main/PRIVACY.md">Privacy</a></p>
+          <p>Your AI can read any open window, send messages and delete things. A linked computer does so without asking, so link only those you trust. With an online model, what it reads goes to that company. Zoop has no accounts and no tracking. <a href="https://github.com/shubham909090/Zoop/blob/main/PRIVACY.md">Privacy</a></p>
         </div>
       </div>
       <div class="close">
@@ -226,6 +234,7 @@ button "Submit"
           <a class="key mint" data-r="14" data-key="3" data-os="mac" href="https://github.com/shubham909090/Zoop/releases/latest/download/Zoop-arm64.dmg"><span>Download for Mac</span></a>
           <a class="key" data-r="15" data-key="4" data-os="win" href="https://github.com/shubham909090/Zoop/releases/latest/download/Zoop-Setup-x64.exe"><span>Download for Windows</span></a>
         </div>
+        <p class="like"><a class="star" href="https://github.com/shubham909090/Zoop"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.2l2.7 5.6 6.1.8-4.5 4.3 1.1 6.1L12 17.1 6.6 20l1.1-6.1L3.2 9.6l6.1-.8z"/></svg>Star on GitHub</a> <span>Free and open source. A star helps others find&nbsp;it.</span></p>
         <p class="fine links"><a href="https://github.com/shubham909090/Zoop">Source on GitHub</a> <a href="https://github.com/shubham909090/Zoop/releases">All versions and checksums</a> <a href="https://github.com/shubham909090/Zoop/blob/main/LICENSE">MIT License</a> <a href="https://github.com/shubham909090/Zoop/blob/main/THIRD_PARTY_NOTICES.md">Notices</a> <button type="button" data-shoo hidden>Shoo Lilly</button></p>
         <p class="fine">Not affiliated with Anthropic, OpenAI, LM&nbsp;Studio or the other products named here. The marble run is written in <a href="https://blood-lang.org">Blood</a> and drawn with plain&nbsp;WebGL.</p>
       </div>
