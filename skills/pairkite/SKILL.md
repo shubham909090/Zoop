@@ -40,9 +40,10 @@ A read prints lines like `@s1:e5 textfield "Address" = "trello.com" focused`: re
 - Numbers: one `set-value` fills a whole table from that cell on, a tab for the next column and a new line for the next row: `set-value REF $'Item\tPrice\nTent\t120\nTotal\t=SUM(B2:B2)'`.
 - Save and Open panels: any folder with `press w-1 cmd+shift+g`, `type w-1 "/full/path"`, `press w-1 return`.
 - Mac menu bar: `snapshot w-1 --menu --query Export`, then click that ref. Popovers: `--popover`.
-- Wait for something slow: `zoop local wait-for w-1 "Done" 120`. Don't read in a loop.
+- Wait for something slow: `zoop local wait-for w-1 "Done" 120`. Don't loop.
 - Long web page: always search it, `snapshot w-1 --query "word" --deep`.
 - Several known steps in one go: `zoop local batch click REF1 set-value REF2 "Rome" snapshot w-1`.
+- Another computer of this person: `zoop computers` lists them. Write `zoop on "Office PC"` instead of `zoop local`. More: `zoop guide more`.
 - A picture, only when a read misses something: `zoop local photo w-1`, then look at the returned file. It deletes itself after ten minutes.
 
 ## Rules
@@ -57,4 +58,4 @@ A read prints lines like `@s1:e5 textfield "Address" = "trello.com" focused`: re
 
 ## Everything else: `zoop guide more`
 
-Read it before you help on **another person's computer** (`remote_*` tools, or `zoop` without `local`), work with several agents at once, record, run flows, fill spreadsheets, use Save panels or test browsers. It works offline.
+Read it before you help on **another computer** (`remote_*` tools, or `zoop` without `local`), work with several agents at once, record, run flows, fill spreadsheets, use Save panels or test browsers. It works offline.

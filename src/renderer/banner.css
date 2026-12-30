@@ -169,3 +169,8 @@ body.reconnecting .grants { display: none; }
   .dot::after { animation: none; }
   button { transition: none; }
 }
+
+/* A linked computer at work: who, what, and Stop. */
+.guest :is(#live, #handoff, #open, #collapse, #expand) { display: none; }
+.guest #summary { flex: 1; min-width: 0; }
+.guest #verb { overflow: hidden; text-overflow: ellipsis; }

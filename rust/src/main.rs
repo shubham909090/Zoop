@@ -19,6 +19,7 @@ mod engine;
 mod files;
 mod history;
 mod ipc;
+mod links;
 mod migration;
 mod movie;
 mod parcel;
@@ -28,6 +29,7 @@ mod repair;
 mod rows;
 mod setup;
 mod shell;
+mod startup;
 mod system;
 mod tidy;
 mod update;
@@ -124,6 +126,17 @@ async fn views(app: &App) -> Result<()> {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     bail!("Zoop's window did not load. Quit Zoop and open it again.")
+}
+/// Where the program is that reads and uses the apps.
+fn engine_binary() -> PathBuf {
+    let name = if cfg!(windows) {
+        "agent-desktop-win32-x64.exe"
+    } else {
+        "agent-desktop-darwin-arm64"
+    };
+    std::env::current_exe()
+        .unwrap_or_default()
+        .with_file_name(name)
 }
 /// Nobody looks at Zoop, shares a screen or is connected, and no agent asked for anything lately.
 fn rest(app: &App) {
@@ -237,6 +250,10 @@ fn profile() -> Result<PathBuf> {
         ensure!(p.is_absolute(), "Absolute profile required");
         return Ok(p);
     }
+    usual_profile()
+}
+/// The profile of the installed app. Another one is named on the command line.
+fn usual_profile() -> Result<PathBuf> {
     Ok(dirs::config_dir()
         .context("Profile unavailable")?
         .join(if cfg!(feature = "distribution") {
@@ -312,6 +329,10 @@ struct Session {
     collapsed: bool,
     /// An "Always allow" local session: no bar, no pause on owner input, no window.
     quiet: bool,
+    /// Agents of this computer may use it too. Else only linked computers do, each as allowed.
+    own: bool,
+    /// The other computer of a help session, when it proved which one it is.
+    link: V,
     /// The owner turned Share screens off during this local session.
     screen_stopped: bool,
     running: std::collections::BTreeMap<u64, &'static str>,
@@ -559,9 +580,61 @@ async fn wait(app: &App, (id, rx): (u64, oneshot::Receiver<Result<V>>), secs: u6
         .context("Request expired. Do not replay.")?
         .context("Session changed. Do not replay.")?
 }
+/// What an agent on this computer asks for: something here, or on a linked computer.
 async fn agent(app: App, raw: &V) -> Result<V> {
+    if let Some(name) = raw["on"].as_str() {
+        return links::on(&app, name, &raw["request"]).await;
+    }
+    if raw["kind"] == "computers" {
+        return links::command(&app, raw).await;
+    }
+    let role = app.state::<State>().lock().unwrap().s.role;
+    if matches!(string(&raw["kind"]), "session" | "engine")
+        && !matches!(role, Role::Helper | Role::Joining)
+        && let Some(v) = links::the_one(raw)?
+    {
+        return match v["on"].as_str() {
+            Some(name) => links::on(&app, name, raw).await,
+            None => Ok(v),
+        };
+    }
+    agent_for(app, raw.clone(), None).await
+}
+/// The same for an agent of a linked computer. What that one may do here was checked before.
+async fn agent_for(app: App, raw: V, guest: Option<links::Guest>) -> Result<V> {
+    let raw = &raw;
     let state = app.state::<State>();
     let local = raw["kind"] == "device";
+    if let Some(guest) = &guest {
+        guest_start(&app, guest).await?;
+        if raw["action"] == "start" {
+            let mut status = state.lock().unwrap().s.status(true);
+            let missing = missing_permissions(false, true);
+            if !missing.is_empty() {
+                status["accessibility"] = json!(false);
+                status["next"] = json!(permission_error(&missing, false, true).to_string());
+            }
+            return Ok(status);
+        }
+        let op = string(&raw["command"]["request"]["op"]);
+        ensure!(
+            local
+                && raw["action"] == "run"
+                && raw["command"]["kind"] == "engine"
+                && !matches!(op, "terminal" | "shell" | "files"),
+            "This does not work on another computer."
+        );
+    } else if local && raw["action"] == "run" {
+        // Linked computers are at work here. That says nothing about agents of this one.
+        let mut c = state.lock().unwrap();
+        if c.s.role == Role::Local && !c.s.own {
+            ensure!(
+                local_trusted(),
+                "Local access is off. Run zoop local start and wait for the owner to choose Allow."
+            );
+            c.s.own = true;
+        }
+    }
     let req = if local { &raw["command"] } else { raw };
     if local
         && raw["action"] == "run"
@@ -570,11 +643,8 @@ async fn agent(app: App, raw: &V) -> Result<V> {
         && state.lock().unwrap().s.role == Role::Idle
     {
         // Trusted on this computer: start quietly instead of failing with "local access is off".
-        Box::pin(agent(
-            app.clone(),
-            &json!({"kind":"device","action":"start"}),
-        ))
-        .await?;
+        let start = json!({"kind":"device","action":"start"});
+        Box::pin(agent_for(app.clone(), start, None)).await?;
     }
     if local && raw["action"] == "start" {
         // A background launch loads both views shortly after the endpoint opens.
@@ -585,8 +655,13 @@ async fn agent(app: App, raw: &V) -> Result<V> {
         let mut hidden = false;
         let pending = {
             let mut c = state.lock().unwrap();
-            if c.s.role == Role::Local {
+            if c.s.role == Role::Local && (c.s.own || trusted) {
+                c.s.own = true;
                 return Ok(c.s.status(true));
+            }
+            // Only linked computers use this one so far. The owner is asked as always.
+            if c.s.role == Role::Local {
+                c.end(&app);
             }
             ensure!(
                 c.s.role == Role::Idle
@@ -650,6 +725,7 @@ async fn agent(app: App, raw: &V) -> Result<V> {
                 now() + 1800000
             },
             quiet: trusted || answer == 3,
+            own: true,
             ..Default::default()
         };
         if !c.s.quiet {
@@ -662,7 +738,11 @@ async fn agent(app: App, raw: &V) -> Result<V> {
         if c.history.begin("Local agent", Some("local")).is_err() {
             emit(&app, "history:warning", V::Null)
         }
-        emit(&app, "host:device", c.s.grants.clone());
+        emit(
+            &app,
+            "host:device",
+            json!({"grants":c.s.grants,"quiet":c.s.quiet}),
+        );
         let mut status = c.s.status(true);
         drop(c);
         // First setup, or macOS dropped the grant after an update: ask for control now,
@@ -876,6 +956,35 @@ async fn agent(app: App, raw: &V) -> Result<V> {
     let copying = req["request"]["op"] == "files"
         && matches!(string(&req["request"]["action"]), "fetch" | "send");
     wait(&app, p, if copying { 3600 } else { 900 }).await
+}
+/// A linked computer needs no question here: its user was let in for good, or said yes just now.
+async fn guest_start(app: &App, guest: &links::Guest) -> Result<()> {
+    let state = app.state::<State>();
+    if state.lock().unwrap().s.role == Role::Local {
+        return views(app).await;
+    }
+    views(app).await?;
+    let mut c = state.lock().unwrap();
+    if c.s.role == Role::Local {
+        return Ok(());
+    }
+    ensure!(
+        c.s.role == Role::Idle && !c.picking_folder && c.update["phase"] != "installing",
+        "{} is busy with a help session or an update. Try again later. (COMPUTER_BUSY)",
+        links::my_name()
+    );
+    c.reset(app);
+    c.s = Session {
+        role: Role::Local,
+        name: guest.name.clone(),
+        grants: grants(&json!({"interact":true})),
+        quiet: true,
+        ..Default::default()
+    };
+    if c.history.begin(&guest.name, Some(&guest.id)).is_err() {
+        emit(app, "history:warning", V::Null)
+    }
+    Ok(())
 }
 // Labels come from a closed set. Never send argv, typed text or a window title to the bar.
 fn activity_label(r: &V) -> &'static str {
@@ -1213,6 +1322,12 @@ async fn dispatch(window: tauri::WebviewWindow, ch: &str, a: &V) -> Result<V> {
             _ => bail!("Unknown setup action"),
         };
     }
+    if let Some(ch) = ch.strip_prefix("links:") {
+        return link_window(app, ch, a).await;
+    }
+    if ch == "banner:end" && links::at_work(app) {
+        links::stop(app);
+    }
     if ch == "host:repair" {
         let state = app.state::<State>();
         let epoch = {
@@ -1348,6 +1463,13 @@ async fn dispatch(window: tauri::WebviewWindow, ch: &str, a: &V) -> Result<V> {
     {
         bail!("Zoop is restarting to update.")
     }
+    // Agents that need no question start again by themselves. A person who wants help goes first.
+    let gives_way = role == Role::Local && c.s.quiet && c.pending.is_empty();
+    if gives_way && matches!(ch, "host:invite" | "helper:join") {
+        c.end(app);
+        emit(app, "host:forceEnd", V::Null);
+    }
+    let role = c.s.role;
     if c.repairing && ch == "host:control" && a[0] == false {
         bail!("Finish repair first")
     }
@@ -1418,10 +1540,14 @@ async fn dispatch(window: tauri::WebviewWindow, ch: &str, a: &V) -> Result<V> {
         }
         "app:preferences" => {
             ensure!(a[0]["sounds"].is_boolean() && a[0]["remember"].is_boolean());
-            ipc::save(
-                &profile()?.join("preferences.json"),
-                &json!({"sounds":a[0]["sounds"],"remember":a[0]["remember"],"localTrust":local_trusted()}),
-            )?;
+            let mut prefs = preferences();
+            if !prefs.is_object() {
+                prefs = json!({});
+            }
+            for k in ["sounds", "remember"] {
+                prefs[k] = a[0][k].clone();
+            }
+            ipc::save(&profile()?.join("preferences.json"), &prefs)?;
         }
         "app:localTrust" => {
             if a[0].is_boolean() {
@@ -1439,7 +1565,7 @@ async fn dispatch(window: tauri::WebviewWindow, ch: &str, a: &V) -> Result<V> {
             return Ok(
                 json!({"prefs":{"sounds":prefs["sounds"]!=false,"remember":prefs["remember"]!=false,"localTrust":prefs["localTrust"]==true},"platform":if cfg!(windows){"win32"}else{"darwin"},"version":VERSION,"network":c.network.as_ref().ok().cloned().unwrap_or(json!({})),"networkError":c.network.as_ref().err(),"agentCommand":command()?,
                     // An agent of this computer was at work before this window loaded.
-                    "local":if role==Role::Local{c.s.grants.clone()}else{V::Null}}),
+                    "local":if role==Role::Local&&c.s.own{json!({"grants":c.s.grants,"quiet":c.s.quiet})}else{V::Null}}),
             );
         }
         "app:accessibility" => return Ok(json!(accessible())),
@@ -1640,6 +1766,13 @@ async fn dispatch(window: tauri::WebviewWindow, ch: &str, a: &V) -> Result<V> {
             return if key.verify("helper", text, string(&a[1])) {
                 let code = key.code(text)?;
                 let mut result = json!({"ok":true,"code":code});
+                // A computer that says who it is can be remembered, and may be known already.
+                if let Some(who) = links::proven(&a[2], text, "helper") {
+                    let lets = links::lets_now(string(&who["id"]));
+                    result["link"] =
+                        json!({"name":who["name"],"lets":lets,"grants":links::as_grants(&lets)});
+                    c.s.link = who;
+                }
                 if !c.s.saved.is_null() {
                     result["saved"] =
                         json!({"name":c.s.saved["name"],"grants":grants(&c.s.saved["grants"])})
@@ -1678,7 +1811,24 @@ async fn dispatch(window: tauri::WebviewWindow, ch: &str, a: &V) -> Result<V> {
                 return Err(e);
             }
             let mut reply = json!({"proof":proof,"grants":c.s.grants});
-            if !c.s.saved.is_null() {
+            let link = c.s.link.clone();
+            let mut may = links::from_grants(&c.s.grants);
+            if link.is_object() {
+                reply["link"] = links::card(text, "host")?;
+            }
+            if link.is_object() && a[3] == true && !may.is_null() {
+                may["start"] = json!(true);
+                reply["link"]["lets"] = links::lets(&may);
+                match links::remember(app, &link, None, Some(may)) {
+                    // One way of remembering is enough: the saved device was the older one.
+                    Ok(()) => {
+                        let old = c.s.saved["id"].clone();
+                        let _ = c.devices.forget(&old);
+                        c.s.saved = V::Null;
+                    }
+                    Err(_) => reply["saveFailed"] = json!(true),
+                }
+            } else if !c.s.saved.is_null() {
                 reply["deviceId"] = c.s.saved["id"].clone()
             } else if a[3] == true {
                 let secret = hex::encode(rand::random::<[u8; 32]>());
@@ -1692,7 +1842,7 @@ async fn dispatch(window: tauri::WebviewWindow, ch: &str, a: &V) -> Result<V> {
                     Err(_) => reply["saveFailed"] = json!(true),
                 }
             }
-            if !c.s.saved.is_null() {
+            if !c.s.saved.is_null() && !reply["deviceId"].is_null() {
                 let g = c.s.grants.clone();
                 if c.devices.refresh(&reply["deviceId"], "host", &g).is_err() {
                     reply["saveFailed"] = json!(true);
@@ -1721,7 +1871,9 @@ async fn dispatch(window: tauri::WebviewWindow, ch: &str, a: &V) -> Result<V> {
         }
         "helper:proof" if role == Role::Joining => {
             let key = c.s.invite.as_ref().context("No invite")?;
-            return Ok(json!({"proof":key.proof("helper",text)?,"code":key.code(text)?}));
+            return Ok(
+                json!({"proof":key.proof("helper",text)?,"code":key.code(text)?,"link":links::card(text,"helper").ok()}),
+            );
         }
         "helper:verifyHost" if role == Role::Joining => {
             if !c
@@ -1743,7 +1895,16 @@ async fn dispatch(window: tauri::WebviewWindow, ch: &str, a: &V) -> Result<V> {
             );
             c.s.name = name.clone();
             let mut reply = json!({});
-            if !c.s.saved.is_null() {
+            let uses = links::lets(&a[6]["lets"]);
+            if let Some(who) = links::proven(&a[6], text, "host")
+                && !uses.is_null()
+                && links::remember(app, &who, Some(uses), None).is_ok()
+            {
+                let old = c.s.saved["id"].clone();
+                let _ = c.devices.forget(&old);
+                c.s.saved = V::Null;
+                reply["linked"] = json!(true);
+            } else if !c.s.saved.is_null() {
                 reply["deviceId"] = c.s.saved["id"].clone()
             } else if a[5] == true
                 && a[4].is_string()
@@ -1923,6 +2084,46 @@ async fn dispatch(window: tauri::WebviewWindow, ch: &str, a: &V) -> Result<V> {
         _ => bail!("Unavailable in this build: {ch}"),
     };
     Ok(V::Null)
+}
+/// What the person says about linked computers in the window of Zoop. Agents have no way here.
+async fn link_window(app: &App, ch: &str, a: &V) -> Result<V> {
+    let id = string(&a[0]);
+    match ch {
+        "list" => {
+            let mut v = links::list(app, a[0] == true).await?;
+            v["startup"] = json!(startup::on());
+            v["awake"] = json!(startup::awake_wanted());
+            Ok(v)
+        }
+        "code" => links::show_code(app).await,
+        "hide" => {
+            links::give_up(app);
+            Ok(V::Null)
+        }
+        "reply" => {
+            links::reply(app, &a[0])?;
+            Ok(V::Null)
+        }
+        "add" => links::add(app, id, &a[1]).await,
+        "change" => {
+            links::change(app, id, &a[1])?;
+            startup::stay(app);
+            Ok(V::Null)
+        }
+        "forget" => {
+            links::forget(app, id).await?;
+            Ok(V::Null)
+        }
+        "startup" => {
+            startup::set(a[0] == true)?;
+            Ok(json!(startup::on()))
+        }
+        "awake" => {
+            startup::set_awake(a[0] == true)?;
+            Ok(json!(startup::awake_wanted()))
+        }
+        _ => bail!("Unavailable in this build: links:{ch}"),
+    }
 }
 fn command() -> Result<V> {
     Ok(
@@ -2127,14 +2328,7 @@ fn start() -> Result<()> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(json!({})),
         Err(_) => Err("Cannot read network.json".into()),
     };
-    let binary = std::env::current_exe()?
-        .parent()
-        .unwrap()
-        .join(if cfg!(windows) {
-            "agent-desktop-win32-x64.exe"
-        } else {
-            "agent-desktop-darwin-arm64"
-        });
+    let binary = engine_binary();
     let core = Core {
         engine: Arc::new(engine::Engine::new(binary.clone())),
         binary,
@@ -2156,13 +2350,19 @@ fn start() -> Result<()> {
         update: json!({"phase":"idle"}),
     };
     let builder = tauri::Builder::default();
-    // Windows: opening Zoop again shows the running, possibly hidden, window.
+    // Windows: opening Zoop again shows the running, possibly hidden, window. One with a profile
+    // of its own is another Zoop.
     #[cfg(windows)]
-    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
-        let _ = show_main(app);
-    }));
+    let builder = if dir == usual_profile()? {
+        builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            let _ = show_main(app);
+        }))
+    } else {
+        builder
+    };
     builder
         .manage(Mutex::new(core))
+        .manage(links::Links::default())
         .plugin(
             tauri::plugin::Builder::<tauri::Wry>::new("navigation")
                 .on_navigation(|w, u| origin(w.label(), u))
@@ -2205,6 +2405,8 @@ fn start() -> Result<()> {
             let ep = tauri::async_runtime::block_on(ipc::serve(a.clone(), dir.clone()))?;
             a.state::<State>().lock().unwrap().endpoint = Some(ep);
             updater::start(a.clone(), &dir);
+            links::wake(&a);
+            startup::begin(&a);
             #[cfg(windows)]
             {
                 let display_app = a.clone();
@@ -2253,7 +2455,9 @@ fn start() -> Result<()> {
                         let engine = state.lock().unwrap().engine.clone();
                         tokio::spawn(async move { engine.glance().await });
                     }
-                    if looked.elapsed() > Duration::from_secs(20) {
+                    let tidy = looked.elapsed() > Duration::from_secs(20);
+                    links::tick(&a, tidy);
+                    if tidy {
                         looked = std::time::Instant::now();
                         rest(&a);
                         let old = Duration::from_secs(600);
@@ -2324,6 +2528,10 @@ fn start() -> Result<()> {
 }
 fn main() {
     if let Err(e) = start() {
+        // Started at login while it runs already: there is nothing left to do.
+        if std::env::args().any(|a| a == "--background") && e.to_string() == "Profile in use" {
+            return;
+        }
         if std::env::args().any(|a| a == "--cli") {
             println!("{}", cli::error_json(&e));
         } else {

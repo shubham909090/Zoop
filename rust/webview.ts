@@ -59,8 +59,15 @@ const ready = tauri.event.listen('zoop', async ({ payload: { channel, data } }: 
     }
   } else if (channel === 'review') {
     // Local access: one question, asked once. "Allow" is remembered (answer 3).
+    // A linked computer whose user chose to be asked: nothing, for good, or for now.
     const response = data.command
       ? await ask('Run this command once?', data.command, ['Cancel', 'Run once'], true)
+      : data.from
+      ? [0, 3, 2][await ask(
+          data.from + ' wants to use this computer',
+          'You chose to be asked each time.',
+          ['No', 'Always allow', 'Allow for now'],
+        )]
       : (await ask(
           'Let your agents use this computer?',
           'Agents you run can see and use your apps in the background. Zoop won\u2019t ask again. Turn it off anytime in Zoop Settings.',

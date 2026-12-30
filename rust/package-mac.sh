@@ -43,6 +43,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <key>CFBundleShortVersionString</key><string>$short</string>
 <key>CFBundleVersion</key><string>2</string>
 <key>LSMinimumSystemVersion</key><string>13.0</string>
+<key>LSUIElement</key><true/>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSAccessibilityUsageDescription</key><string>Read and interact with windows during an approved session.</string>
 <key>NSMicrophoneUsageDescription</key><string>Share your microphone only when you enable it for live viewing and approved recordings.</string>

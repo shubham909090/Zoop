@@ -3,6 +3,7 @@ import { contextBridge, ipcRenderer } from 'electron';
 import { type HelperStage, parseHelperStage } from '../shared/helperStage';
 import type { Grants, ScreenState } from '../shared/protocol';
 import type { UpdateStatus } from '../shared/updates';
+import type { Lets } from '../shared/computers';
 
 const invoke = (channel: string, ...args: unknown[]) => ipcRenderer.invoke(channel, ...args);
 const on = (channel: string, callback: (payload: any) => void) => {
@@ -48,7 +49,8 @@ const api = {
     /** With a remembered device id: a reconnect invite (`invite` is empty; nothing to copy). */
     createInvite: (deviceId?: string) => invoke('host:invite', deviceId),
     cancel: () => invoke('host:cancel'),
-    check: (transcript: string, proof: unknown) => invoke('host:check', transcript, proof),
+    /** With `link` the helper says which computer it is; the app checks its signature. */
+    check: (transcript: string, proof: unknown, link?: unknown) => invoke('host:check', transcript, proof, link),
     approve: (transcript: string, helperName: string, grants: unknown, remember?: boolean) =>
       invoke('host:approve', transcript, helperName, grants, remember) as Promise<{
         proof: string;
@@ -57,6 +59,8 @@ const api = {
         saveFailed?: boolean;
         /** The saved helper behind this session, if any: lets a lost connection offer Reconnect. */
         deviceId?: string;
+        /** Which computer this is, for the welcome. With `lets` the two are linked now. */
+        link?: { lets?: Lets };
       }>,
     project: (clear=false) => invoke('host:project',clear) as Promise<string|undefined>,
     setGrants: (grants: unknown) => invoke('host:grants', grants),
@@ -66,7 +70,7 @@ const api = {
     request: (request: unknown, turn?:string) => invoke('host:request', request, turn),
     control: (local:boolean) => invoke('host:control', local),
     onPresence:(cb:(available:boolean)=>void)=>on('host:presence',cb),
-    onDevice:(cb:(grants:Grants)=>void)=>on('host:device',cb),
+    onDevice:(cb:(local:{grants:Grants;quiet:boolean})=>void)=>on('host:device',cb),
     onScreen:(cb:(state:ScreenState)=>void)=>on('host:screen',cb),
     onShowSharing:(cb:()=>void)=>on('host:showSharing',cb),
     onControl:(cb:(s:{local:boolean;turn:string;screen:ScreenState})=>void)=>on('host:controlChanged',cb),
@@ -77,8 +81,8 @@ const api = {
     /** With a remembered device id the invite is ignored and `name` is the locally remembered name. */
     join: (invite: string, deviceId?: string) => invoke('helper:join', invite, deviceId) as Promise<{ peerId: string; name?: string }>,
     proof: (transcript: string) => invoke('helper:proof', transcript),
-    verifyHost: (transcript: string, proof: unknown, hostName: unknown, grants: unknown, pairSecret?: unknown, remember?: boolean) =>
-      invoke('helper:verifyHost', transcript, proof, hostName, grants, pairSecret, remember) as Promise<false | { deviceId?: string }>,
+    verifyHost: (transcript: string, proof: unknown, hostName: unknown, grants: unknown, pairSecret?: unknown, remember?: boolean, link?: unknown) =>
+      invoke('helper:verifyHost', transcript, proof, hostName, grants, pairSecret, remember, link) as Promise<false | { deviceId?: string; linked?: boolean }>,
     screen:(state:ScreenState)=>invoke('helper:screen',state),
     setGrants: (grants: unknown) => invoke('helper:grants', grants),
     /** 'reconnecting' fails pending requests and pauses the agent; 'live' resumes with the host's resent grants. */
@@ -101,6 +105,21 @@ const api = {
       warning: string;
     }>,
     forget: (id: string) => invoke('devices:forget', id) as Promise<boolean>,
+  },
+  /** Computers linked for good. What they may do here is only ever changed from this window. */
+  links: {
+    list: (look = false) => invoke('links:list', look),
+    code: () => invoke('links:code'),
+    hide: () => invoke('links:hide'),
+    reply: (lets: (Lets & { start: boolean }) | null) => invoke('links:reply', lets),
+    add: (code: string) => invoke('links:add', code),
+    change: (id: string, to: { name?: string; lets?: Lets }) => invoke('links:change', id, to),
+    forget: (id: string) => invoke('links:forget', id),
+    startup: (on: boolean) => invoke('links:startup', on) as Promise<boolean>,
+    awake: (on: boolean) => invoke('links:awake', on) as Promise<boolean>,
+    onChanged: (cb: () => void) => on('links:changed', cb),
+    onAsks: (cb: (asks: unknown) => void) => on('links:asks', cb),
+    onDone: (cb: (done: { linked?: string; id?: string; failed?: string }) => void) => on('links:done', cb),
   },
   updates: {
     status: () => invoke('updates:status') as Promise<UpdateStatus>,

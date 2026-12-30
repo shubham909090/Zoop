@@ -85,6 +85,9 @@ impl History {
             &self.current.as_ref().context("History unavailable")?["id"],
         ))
     }
+    pub fn open(&self) -> bool {
+        self.current.is_some()
+    }
     pub fn begin(&mut self, name: &str, device: Option<&str>) -> Result<()> {
         self.end()?;
         let id = uuid::Uuid::new_v4().to_string();

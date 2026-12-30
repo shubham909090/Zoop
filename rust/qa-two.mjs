@@ -1,0 +1,204 @@
+// Two Zoops on one throwaway computer, each with its own profile: one uses the computer, the other
+// lets it. On Windows they are linked the way people do it: Show code, type it in, Allow. A Mac
+// starts out linked, because nobody there can press Allow for the test.
+// Never on a computer somebody uses: it writes the list of linked computers and presses Allow.
+//   node rust/qa-two.mjs APP CLI --disposable
+import { execFileSync, spawn } from 'node:child_process';
+import { createHash, createPrivateKey, createPublicKey, randomBytes } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+const [app, cli, flag] = process.argv.slice(2);
+if (flag !== '--disposable') throw Error('Only on a throwaway computer: add --disposable');
+const win = process.platform === 'win32';
+const usual = win ? join(process.env.APPDATA, 'Zoop Lab') : join(homedir(), 'Library/Application Support/Zoop Lab');
+const box = mkdtempSync(join(realpathSync.native(tmpdir()), 'zoop-two-'));
+const mine = join(box, 'mine');
+const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+const results = [];
+const need = (yes, what) => { if (!yes) throw Error(what); };
+async function job(name, run) {
+  const t = Date.now();
+  let problem = '';
+  try { await run(); } catch (e) { problem = String(e.message ?? e).slice(0, 600); }
+  results.push(problem);
+  console.log(`${problem ? 'NOT OK ' : 'ok     '} ${name}  [${Date.now() - t} ms]${problem ? `\n        ${problem}` : ''}`);
+}
+/** The Zoop that uses the other one. */
+const env = { ...process.env, PAIRKITE_PROFILE: mine, ZOOP_AGENT: 'two' };
+function zoop(...args) {
+  const t = Date.now();
+  try {
+    const out = execFileSync(cli, args, { env, encoding: 'utf8', timeout: 100_000, stdio: ['ignore', 'pipe', 'pipe'] });
+    console.log(`  $ zoop ${args.join(' ').slice(0, 110)}  [${Date.now() - t} ms]\n    ${out.trim().slice(0, 500).replaceAll('\n', '\n    ')}`);
+    return out;
+  } catch (e) {
+    const out = `${e.stdout ?? ''}${e.stderr ?? ''}` || String(e);
+    console.log(`  $ zoop ${args.join(' ').slice(0, 110)}  [${Date.now() - t} ms, refused]\n    ${out.trim().slice(0, 500)}`);
+    return Object.assign(new String(out), { refused: true });
+  }
+}
+const start = (...args) => (win || args.length > 1
+  ? spawn(app, args, { detached: true, stdio: 'ignore' }).unref()
+  : execFileSync('open', ['-g', '-a', '/Applications/Zoop.app', '--args', ...args]));
+const stopUsual = () => (win
+  ? execFileSync('powershell', ['-NoProfile', '-Command', `Get-CimInstance Win32_Process -Filter "Name='zoop.exe'" | ? { $_.CommandLine -notmatch 'user-data-dir|mcp' } | % { Stop-Process -Id $_.ProcessId -Force }`])
+  : execFileSync('sh', ['-c', `ps -axo pid,command | grep '/Zoop.app/Contents/MacOS/zoop' | grep -v -e user-data-dir -e grep | awk '{print $1}' | xargs kill`]));
+async function until(check, seconds, what) {
+  for (let t = Date.now(); Date.now() - t < seconds * 1000; await pause(500)) { const v = await check(); if (v) return v; }
+  throw Error(what);
+}
+function person(seed) {
+  const key = createPrivateKey({ key: Buffer.concat([Buffer.from('302e020100300506032b657004220420', 'hex'), seed]), format: 'der', type: 'pkcs8' });
+  return createPublicKey(key).export({ format: 'der', type: 'spki' }).subarray(-32).toString('hex');
+}
+/** Presses a button in the window of Zoop, or reads the code there, like a person does. */
+function hand(script) {
+  return execFileSync('powershell', ['-NoProfile', '-Command', `
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+$A = [System.Windows.Automation.AutomationElement]; $T = [System.Windows.Automation.TreeScope]; $C = [System.Windows.Automation.Condition]::TrueCondition
+$ids = Get-CimInstance Win32_Process -Filter "Name='zoop.exe'" | ? { $_.CommandLine -notmatch 'user-data-dir|mcp' } | % ProcessId
+function All { $A::RootElement.FindAll($T::Children, $C) | ? { $ids -contains $_.Current.ProcessId } | % { $_.FindAll($T::Descendants, $C) } }
+function Press($name) { $b = All | ? { $_.Current.Name -eq $name -and $_.Current.ControlType.ProgrammaticName -eq 'ControlType.Button' } | select -First 1
+  if ($b) { $b.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke(); 'pressed' } }
+${script}`], { encoding: 'utf8', timeout: 60_000 }).trim();
+}
+/** One session of the small-model tools, or of the tools for other computers. */
+function session(...args) {
+  const p = spawn(cli, args, { env, stdio: ['pipe', 'pipe', 'inherit'] });
+  let buf = '', n = 0;
+  const waiting = new Map();
+  p.stdout.on('data', (d) => { buf += d; for (let i; (i = buf.indexOf('\n')) >= 0;) { const m = JSON.parse(buf.slice(0, i)); buf = buf.slice(i + 1); waiting.get(m.id)?.(m); } });
+  const rpc = (method, params) => new Promise((ok, no) => {
+    const id = ++n, late = setTimeout(() => no(Error(`${method} took over 100 s`)), 100_000);
+    waiting.set(id, (m) => { clearTimeout(late); ok(m.result ?? m.error); });
+    p.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
+  });
+  return {
+    rpc,
+    end: () => p.stdin.end(),
+    async call(name, args = {}) {
+      const t = Date.now(), r = await rpc('tools/call', { name, arguments: args });
+      const text = r?.content?.[0]?.text ?? JSON.stringify(r);
+      console.log(`  > ${name} ${JSON.stringify(args)}  [${Date.now() - t} ms${r?.isError ? ', error' : ''}]\n    ${text.slice(0, 400).replaceAll('\n', '\n    ')}`);
+      return Object.assign(new String(text), { failed: !!r?.isError });
+    },
+  };
+}
+
+// ---- link them
+let there = '';
+if (win) {
+  start(`--user-data-dir=${mine}`, '--background');
+  await until(() => existsSync(join(mine, 'preferences.json')) || /"ok"/.test(zoop('computers')), 40, 'the second Zoop does not start');
+  let linking;
+  await job('one computer shows a code', async () => {
+    start();
+    await pause(4000);
+    await until(() => hand(`Press 'Show code'`) === 'pressed', 40, 'no button Show code');
+    const code = await until(() => hand(`All | % { $_.Current.Name } | ? { $_ -cmatch '^[0-9A-Z]{4}-[0-9A-Z]{4}$' } | select -First 1`), 40, 'no code on the screen');
+    linking = new Promise((ok) => {
+      const p = spawn(cli, ['computers', 'add', code], { env });
+      let out = '';
+      p.stdout.on('data', (d) => (out += d)); p.stderr.on('data', (d) => (out += d));
+      p.on('close', () => ok(out));
+    });
+  });
+  await job('the other one types it, and one Allow links them', async () => {
+    await until(() => hand(`Press 'Allow'`) === 'pressed', 60, 'no Allow on the screen');
+    const said = await linking;
+    console.log('   ', said.trim());
+    there = JSON.parse(said).linked;
+    need(there, 'not linked');
+  });
+} else {
+  // Both keep the key of the other already.
+  const [a, b] = [randomBytes(32), randomBytes(32)];
+  const all = { see: true, apps: true, files: true, commands: true, ask: false };
+  const row = (seed, name, more) => ({ id: person(seed), name, platform: 'darwin', version: '', linked: Date.now(), seen: Date.now(), uses: null, lets: null, ...more });
+  const write = (dir, v) => { mkdirSync(dir, { recursive: true, mode: 0o700 }); writeFileSync(join(dir, 'computers.json'), JSON.stringify(v), { mode: 0o600 }); };
+  write(usual, { key: a.toString('hex'), computers: [row(b, 'Desk', { lets: all })] });
+  write(mine, { key: b.toString('hex'), computers: [row(a, 'Studio', { uses: all })] });
+  there = 'Studio';
+  stopUsual();
+  await pause(1500);
+  start('--background');
+  start(`--user-data-dir=${mine}`, '--background');
+}
+
+// ---- use it
+await job('it is in the list, and online', () => until(() => {
+  const v = JSON.parse(zoop('computers'));
+  return v.computers?.some((c) => c.name === there && c.state === 'online');
+}, 90, 'not online'));
+const editor = win ? 'Notepad' : 'TextEdit';
+let id = '';
+await job('its windows, an app, typing and reading back', async () => {
+  need(!zoop('on', there, 'windows', '--group').refused, 'no windows');
+  zoop('on', there, 'launch', editor);
+  id = await until(() => zoop('on', there, 'windows', '--app', editor).match(/w-\d+/)?.[0], 30, 'the app did not open');
+  if (!win) {
+    // A Mac may start with the panel to open a file.
+    if (/New Document/.test(zoop('on', there, 'snapshot', id))) {
+      const ref = zoop('on', there, 'snapshot', id, '--query', 'New Document').match(/@\S+/)[0];
+      zoop('on', there, 'click', ref);
+      await pause(1500);
+      id = zoop('on', there, 'windows', '--app', editor).match(/w-\d+/)[0];
+    }
+  }
+  zoop('on', there, 'type', id, 'hello from the other computer');
+  await until(() => /hello from the other computer/.test(zoop('on', there, 'snapshot', id)), 20, 'the text is not there');
+});
+const data = randomBytes(3_000_000), sum = (b) => createHash('sha256').update(b).digest('hex');
+await job('a file goes there and comes back the same', async () => {
+  const file = join(box, 'data.bin'), far = join(box, 'far'), back = join(box, 'back');
+  for (const d of [far, back]) mkdirSync(d);
+  writeFileSync(file, data);
+  need(!zoop('on', there, 'files', 'send', file, join(far, 'data.bin')).refused, 'not sent');
+  need(sum(readFileSync(join(far, 'data.bin'))) === sum(data), 'not the same there');
+  need(!zoop('on', there, 'files', 'fetch', join(far, 'data.bin'), join(back, 'data.bin')).refused, 'not fetched');
+  need(sum(readFileSync(join(back, 'data.bin'))) === sum(data), 'not the same here');
+});
+await job(win ? 'a command that was not allowed is refused' : 'a command that was allowed runs', async () => {
+  const out = zoop('on', there, 'terminal', 'echo zoop-$((40+2))');
+  if (win) need(out.refused && /NOT_ALLOWED/.test(out), 'it was not refused');
+  else need(/zoop-42/.test(out), 'no answer');
+});
+await job('the simple tools work on both computers', async () => {
+  const s = session('mcp', 'local');
+  await s.rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'qa', version: '1' } });
+  const names = (await s.rpc('tools/list', {})).tools.map((t) => t.name);
+  need(names.includes('use_computer') && names.includes('copy_file'), 'no tools for other computers');
+  need(!(await s.call('use_computer', { name: there })).failed, 'cannot go there');
+  need(/hello from the other computer/.test(await s.call('read_window', { window: id })), 'does not read there');
+  need(!(await s.call('use_computer', { name: 'this computer' })).failed, 'cannot come back');
+  s.end();
+});
+await job('the tools for other computers find the only one', async () => {
+  const s = session('mcp');
+  await s.rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'qa', version: '1' } });
+  need(new RegExp(there).test(await s.call('remote_computers')), 'not in the list');
+  need(/"connected": ?true/.test(await s.call('remote_session')), 'not connected');
+  need(/w-\d+/.test(await s.call('remote_windows', {})), 'no windows');
+  need(/w-\d+/.test(await s.call('remote_windows', { computer: there })), 'no windows by name');
+  s.end();
+});
+await job('it is as before after Zoop there was closed and opened: nobody has to allow anything', async () => {
+  stopUsual();
+  await pause(1500);
+  start('--background');
+  await until(() => !zoop('on', there, 'windows').refused, 60, 'not back');
+});
+await job('what was opened there is closed again', async () => {
+  const out = zoop('on', there, 'tidy');
+  need(!out.refused, 'refused');
+});
+await job('unlinked means gone, on both sides', async () => {
+  need(!zoop('computers', 'forget', there).refused, 'refused');
+  need(/NO_COMPUTER/.test(zoop('on', there, 'windows')), 'still there');
+  await until(() => !JSON.parse(readFileSync(join(usual, 'computers.json'), 'utf8')).computers.length, 30, 'the other side still knows this one');
+});
+const bad = results.filter(Boolean).length;
+console.log(`\n=== ${process.platform}: ${results.length - bad} of ${results.length} ok`);
+process.exit(bad ? 1 : 0);

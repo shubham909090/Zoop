@@ -23,7 +23,19 @@ Follow the user's target. If unclear, ask which computer. Never switch from remo
 4. **Missing permission (`PERMISSION_NEEDED` or `PERM_DENIED`).** Stop immediately. Zoop has already opened the exact System Settings page on the owner's screen. Tell the owner in one plain sentence which permission to turn on for which app, using the page name from the error, e.g. "Zoop needs Accessibility: I opened System Settings → Privacy & Security → Device Control and Data Access, please turn on Zoop." Then run `zoop local permissions --wait` once (it returns as soon as macOS reports the grant, up to two minutes; if it fails because Zoop restarted after Quit & Reopen, run it once more) and continue. With the CLI only (`zoop here`), the app to turn on is the terminal running `zoop here start`; that command checks and waits for it itself, so ask the owner to rerun it. Never work around a missing permission with AppleScript, screenshots or other tools.
 5. On owner-control, stop acting and use `zoop local wait`. After Give back check permission and read fresh state. Never repeat an action with an uncertain outcome.
 
-**Another computer** — Use the remote instructions below. Without the local prefix, CLI operations always target the remote session.
+**A linked computer** — Two computers linked once work together for good: no invite, no Allow, also after a restart. `zoop computers` (MCP `remote_computers`) shows which there are, whether they are online or locked, and what each allows. Put its name before any local command, `zoop on "Office PC" snapshot w-1`, or pass `computer: "Office PC"` to a `remote_*` tool. What is allowed there (see, use apps, copy files, run commands, ask first) was chosen by the person at that computer and is changed there, in Zoop on its page. `NOT_ALLOWED` names the missing switch: tell the person, never work around it. While that computer is locked, only files and commands work (`COMPUTER_LOCKED`). `COMPUTER_OFFLINE` means asleep, off or not signed in. Recording, live view and admin commands need a help session. With several computers, name one every time; refs and window ids never carry over. Finish with `tidy` on each computer you used.
+
+```sh
+zoop on "Office PC" launch "Excel"
+zoop on "Office PC" files fetch "~/Desktop/report.xlsx"   # copies it here, to Downloads/Zoop
+zoop on "Office PC" files send ./report.xlsx              # copies it there
+zoop on "Office PC" terminal "dir"                        # when commands are allowed there
+zoop on "Office PC" tidy
+```
+
+To link a new one, the person presses **Show code** in Zoop on that computer and tells you the code. Run `zoop computers add 7K4M-92QX`; they press Allow there once. This code is made to be given to you and works once. Invites (WH2-…) are not: never ask for those.
+
+**Another person's computer (help session)** — Use the remote instructions below. Without `local` or `on NAME`, CLI operations target the help session, or the only linked computer when there is no session.
 
 Start with `remote_session` or its CLI equivalent, `--cli session`. After handoff, check `screen` before requesting a capture. If off, the owner chooses **Share screens** on the top bar and enables it. Missing means unknown on older hosts. If the user just asked you to connect or check setup, report the connection state and permissions and wait for their task. A working local agent connection does not imply an approved remote session.
 

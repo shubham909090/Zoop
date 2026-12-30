@@ -163,9 +163,7 @@ pub fn home() -> Result<V> {
         "Use this Zoop profile. Read the guide, then report only connection and permissions. Wait for my task.\n{raw} --cli guide\n{raw} --cli session"
     );
     // For any other AI app: the small console client, set to use this computer.
-    let standard = dirs::config_dir()
-        .context("Profile unavailable")?
-        .join("Zoop Lab");
+    let standard = usual_profile()?;
     let exe = cli::installed_app()?;
     let client = exe
         .parent()

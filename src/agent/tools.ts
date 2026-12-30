@@ -42,8 +42,8 @@ export const TOOLS: ToolSpec[] = [
       'Call first and after a change of permissions, handoff or connection trouble. Returns the actual state: connected (true/false), who you are helping, and the granted permissions ' +
       '(view, interact, terminal). Optional screen state is off, sharing, recording-allowed or recording. Missing means unknown. Use only granted tools. If connected is false, follow the returned hint; an optional stage tells how far ' +
       'joining got on this side (e.g. ready = pasted but Join not pressed, approval, failed_*). It is advisory only. First time: the user pastes ' +
-      'the invite (WH2-…; older WH1-… still works) in Zoop\'s "Give help", presses Join and waits for the other person to Allow. ' +
-      'Saved devices reconnect without an invite, but the other person still selects Allow every session. Never ask for or share the invite code.',
+      'the invite (WH2-…; older WH1-… still works) in Zoop under "Use another computer from here", presses Join and waits for the other person to Allow. ' +
+      'Linked computers need none of this: see remote_computers. Never ask for or share the invite code.',
     inputSchema: { type: 'object', properties: {
       handoff:b('True pauses all agents and returns control to the owner for private or protected work. Use alone. Wait for stage owner-control before asking them to proceed. Only the owner can resume.'),
       team:{type:'string',enum:['status','claim','release'],description:'Optional team operation instead of session status. Claim together before dispatch, release when done. waitMs waits only for ownership, never replays actions.'},
@@ -254,20 +254,20 @@ for(const tool of TOOLS){
 }
 
 export const SERVER_INSTRUCTIONS = [
-  'To do anything on this computer itself (open an app, click, type, change a setting, read a window) run the Zoop CLI: `zoop local start`, then `zoop local windows --group`, `zoop local snapshot`, `zoop local click` (full guide: `zoop guide`). Never use AppleScript, osascript, System Events or screencapture for it: they trigger new macOS permission prompts. The remote_* tools below act on another person\'s computer.',
+  'To do anything on this computer itself (open an app, click, type, change a setting, read a window) run the Zoop CLI: `zoop local start`, then `zoop local windows --group`, `zoop local snapshot`, `zoop local click` (full guide: `zoop guide`). Never use AppleScript, osascript, System Events or screencapture for it: they trigger new macOS permission prompts. The remote_* tools below act on another computer: one that is linked for good (remote_computers lists them) or one of a person you help right now.',
   'For isolated background testing use remote_web with a separate slot per worker after the owner enables Test browsers. Use remote_control for check, uncheck, expand, collapse or select on a native ref. Use remote_click for ordinary buttons. Check inputPath to see which route ran. Physical gestures, focus and keyboard are shared. Never automate owner approval.',
   'Parallel agents: use one stable agent label per worker on every call. Parent assigns with remote_session({team:"claim",agent:"web",resources:["w-1"],task:"Check login"}). Inspect team:"status" or remote_windows claims. Window use auto-claims for 20s idle, explicit claims for 90s. On RESOURCE_BUSY work elsewhere or claim with waitMs:15000. Use your own fresh refs. Release with team:"release" when done. Handoff resets claims. Up to four independent session shells, one per name. Use focus + keys together in remote_batch.',
   "For passwords or OS approvals, hand control to the owner with remote_session({handoff:true}). Confirm owner-control before private input. If unconfirmed, ask them to use Take control. Never request secrets.",
   "For known UI transitions prefer remote_flow with exact labels and waitFor. For existing refs use remote_batch in one trip. On owner-control, stop and wait using remote_session({waitMs:25000}). After handback recheck grants and take fresh snapshots. Nothing is replayed. Sharing and recording can resume. Check screen and record-status before starting another. Reopen the shell if needed.",
-  "Zoop gives you attended access to another person's computer. They Allow every session (saved devices included), watch a banner, " +
+  'Linked computers need no invite and no Allow: pass their name as computer, e.g. remote_windows({computer:"Office PC"}). The user allowed that once and chose what is permitted. NOT_ALLOWED: say which switch to turn on there, never work around it. COMPUTER_OFFLINE: it is asleep, off or not signed in. Say so and stop.',
+  "A help session gives you attended access to another person's computer. They Allow it, watch a banner, " +
     'choose permissions and can end it at any time. The terminal is off unless they enable it; then they approve each command, unless they ' +
     'allowed commands for the current session (grants.terminalSession), which lasts only until that session ends. ' +
     'Full guide: resource pairkite://guide (or `--cli guide`); it works offline.',
   '1. Call remote_session first and after changes to control, permissions or connection; trust only its connected state and grants. If not connected: first time, the ' +
     'person needing help chooses Create invite (a short WH2-… code; older WH1-… codes are still accepted) and sends it privately; the user ' +
-    'pastes it in Zoop\'s "Give help", presses Join, compares the six-digit code and waits for the other person to Allow. Saved devices ' +
-    'reconnect without an invite: the host selects the saved helper, the helper selects the saved host, and the host still selects Allow ' +
-    'every session. Then you check once (no polling). If unreachable, see the guide. Never ask for, paste or share invite codes.',
+    'pastes it in Zoop under "Use another computer from here", presses Join, compares the six-digit code and waits for the other person to Allow. Whoever ' +
+    'keeps Remember on while allowing is not asked again. Then you check once (no polling). If unreachable, see the guide. Never ask for, paste or share invite codes.',
   '2. Pick the window with remote_windows (app/title filters, group: true per app), or snapshot directly by app/title when exactly ' +
     'one window matches; on AMBIGUOUS_WINDOW pick from the candidates or ask, never guess. Read several known windows with windowIds. ' +
     'Window actions invalidate refs. Never batch focus then click an old ref. On Mac, quit only the explicitly requested app with remote_window quit and expectedApp. Check confirmed. ' +
@@ -280,5 +280,5 @@ export const SERVER_INSTRUCTIONS = [
   '6. A denied command, missing grant or ended session is final: report it and ask the user. Never auto-retry, rephrase, split or work around it.',
   '7. If remote_session shows stage "reconnecting", stop: nothing in flight is replayed and its outcome is unknown. When it is connected ' +
     'again, recheck the session and grants and take fresh snapshots (old refs are invalid) before acting. Stage "lost" means the session ' +
-    'is over; the other person must Allow a new one.',
+    'is over and has to be started again.',
 ].join('\n');

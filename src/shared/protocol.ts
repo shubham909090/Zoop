@@ -208,8 +208,8 @@ export type PeerMessage =
   | import('../renderer/fileExchange').Parcel
   | import('./watch').WatchMessage
   | { t: 'screen'; state: ScreenState }
-  | { t: 'hello'; files?:2; liveView?:1; liveAudio?:1; v: number; name: string; proof: string; remember?: boolean }
-  | { t: 'welcome'; handoff?:1; admin?:1; files?:2; liveView?:1; liveAudio?:1; screen?: ScreenState; name: string; grants: Grants; proof: string; pairSecret?: string }
+  | { t: 'hello'; files?:2; liveView?:1; liveAudio?:1; v: number; name: string; proof: string; remember?: boolean; link?: unknown }
+  | { t: 'welcome'; handoff?:1; admin?:1; files?:2; liveView?:1; liveAudio?:1; screen?: ScreenState; name: string; grants: Grants; proof: string; pairSecret?: string; link?: unknown }
   | { t: 'deny'; reason: string }
   // `sync` marks the host's answer to a helper's `sync`: the current grants after a recovery.
   | { t: 'grants'; grants: Grants; sync?: true }

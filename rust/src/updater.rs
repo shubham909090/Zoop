@@ -23,6 +23,7 @@ pub async fn run(app: &App, apply: bool, background: bool) -> Result<V> {
     let (epoch, version) = {
         let mut c = state.lock().unwrap();
         if c.s.role != Role::Idle
+            || links::at_work(app)
             || c.endpoint.is_none()
             || busy(&c.update["phase"])
             || (!apply && c.update["phase"] == "ready")

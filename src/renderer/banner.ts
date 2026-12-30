@@ -84,10 +84,27 @@ export function bannerSentence(helper: string, grants: Partial<Grants> | undefin
     : `${helper} is connected but may not do anything right now.`;
 }
 
+/** A linked computer works here for a moment. A help session has the full bar. */
+function renderGuest(name: string, activity: string): void {
+  document.body.className = 'guest';
+  const sentence = `${name} is using this computer${activity ? ` · ${activity}` : ''}. Stop ends it, and it has to ask you next time.`;
+  $('name').hidden = false;
+  $('name').textContent = name;
+  $('verb').textContent = activity ? `· ${activity}` : 'is using this computer';
+  $('grants').hidden = true;
+  $('summary').title = sentence;
+  document.querySelector('.bar')!.setAttribute('aria-label', sentence);
+  $('end-text').textContent = 'Stop';
+  $('end').title = `Stop ${name} now. It has to ask you next time.`;
+}
+
 let owner=false;
 let sharing=false;
-function render(state: { mic?:boolean; watching?:boolean; local?: boolean; helperName: string; grants: Grants; collapsed?: boolean; reconnecting?: boolean; capture?: string; resumeScreen?: string; running?: boolean; activity?: string }): void {
+function render(state: { guest?:boolean; mic?:boolean; watching?:boolean; local?: boolean; helperName: string; grants: Grants; collapsed?: boolean; reconnecting?: boolean; capture?: string; resumeScreen?: string; running?: boolean; activity?: string }): void {
   const helper = oneLineName(state.helperName);
+  if (state.guest) return renderGuest(helper, state.activity ? oneLineName(state.activity) : '');
+  document.body.classList.remove('guest');
+  $('end-text').textContent = 'End';
   const allowed = grantChips(state.grants);
   const reconnecting = state.reconnecting === true;
   owner=state.local===true;

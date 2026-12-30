@@ -1,7 +1,7 @@
 use crate::*;
 use std::io::{BufRead, Read, Write};
 #[path = "simple.rs"]
-mod simple;
+pub mod simple;
 const GUIDE: &str = include_str!("../../skills/pairkite/SKILL.md");
 const GUIDE_MORE: &str = include_str!("../../skills/pairkite/more.md");
 fn protocol() -> V {
@@ -104,7 +104,9 @@ fn shorthand() -> Result<()> {
     Ok(())
 }
 fn with_worker(mut req: V, name: Option<&str>) -> Result<V> {
-    if req["kind"] == "engine" && req["request"].get("agent").is_none() {
+    if req["on"].is_string() {
+        req["request"] = with_worker(req["request"].take(), name)?;
+    } else if req["kind"] == "engine" && req["request"].get("agent").is_none() {
         let env = std::env::var("ZOOP_AGENT").ok();
         if let Some(agent) = name.or(env.as_deref()) {
             ensure!(!agent.is_empty(), "Expected agent name");
@@ -127,6 +129,37 @@ fn parse(args: &[String]) -> Result<V> {
 }
 fn parse_command(args: &[String]) -> Result<V> {
     let (cmd, rest) = args.split_first().context("Missing command")?;
+    if cmd == "on" {
+        let (name, rest) = rest
+            .split_first()
+            .context("Use on \"COMPUTER\" COMMAND, e.g. on \"Office PC\" windows")?;
+        let rest = match rest.first() {
+            Some(word) if word == "local" => &rest[1..],
+            _ => rest,
+        };
+        let request = match rest.first().map(String::as_str) {
+            // There is nothing to start or to ask for: it was allowed when the two were linked.
+            None | Some("start" | "stop" | "permissions" | "session" | "wait") => {
+                json!({"kind":"session"})
+            }
+            Some("on" | "computers") => bail!("Name one computer, then one command."),
+            Some(_) => parse(rest)?,
+        };
+        return Ok(json!({"on":name,"request":request}));
+    }
+    if cmd == "computers" {
+        let words: Vec<&str> = rest.iter().map(String::as_str).collect();
+        return Ok(match words.as_slice() {
+            [] | ["list"] => json!({"kind":"computers","action":"list"}),
+            ["add", code @ ..] if !code.is_empty() => {
+                json!({"kind":"computers","action":"add","code":code.concat()})
+            }
+            ["forget", name @ ..] if !name.is_empty() => {
+                json!({"kind":"computers","action":"forget","name":name.join(" ")})
+            }
+            _ => bail!("Use computers, computers add CODE or computers forget NAME."),
+        });
+    }
     if cmd == "local" && rest.first().is_some_and(|a| a == "permissions") {
         // --wait blocks until macOS reports the grant (up to two minutes).
         let wait = rest.get(1).is_some_and(|w| w == "--wait");
@@ -637,11 +670,225 @@ fn skill(target: &str) -> Result<()> {
     println!("{}", path.display());
     Ok(())
 }
+/// The computers that let this one use them: name, and whether it runs Windows. The app keeps the
+/// list, and it does not have to run for this.
+fn linked() -> Vec<(String, bool)> {
+    let read = || -> Result<V> {
+        let file = profile_home()?.join("computers.json");
+        Ok(serde_json::from_slice(&fs::read(file)?)?)
+    };
+    let book = read().unwrap_or_default();
+    let rows = book["computers"].as_array().into_iter().flatten();
+    rows.filter(|r| r["uses"].is_object())
+        .map(|r| (string(&r["name"]).to_owned(), r["platform"] == "win32"))
+        .collect()
+}
 /// `zoop mcp local` for one connection. Calls run one at a time: each answer shows the
 /// window the next call acts on.
 struct Local {
     vision: bool,
+    agent: String,
     desk: tokio::sync::Mutex<simple::Simple>,
+    place: std::sync::Mutex<Place>,
+}
+/// Where the steps go now, and which computers were used on the way. None is this one.
+#[derive(Default)]
+struct Place {
+    now: Option<String>,
+    been: Vec<Option<String>>,
+}
+impl Place {
+    fn visit(&mut self, place: &Option<String>) {
+        if !self.been.contains(place) {
+            self.been.push(place.clone());
+        }
+    }
+}
+type Told = (String, Option<String>, bool);
+impl Local {
+    fn now(&self) -> Option<String> {
+        self.place.lock().unwrap().now.clone()
+    }
+    async fn step(&self, sent: std::time::Instant, name: &str, args: &V) -> Told {
+        let word = |keys: &[&str]| -> Option<String> {
+            let v = keys.iter().find_map(|k| args[*k].as_str())?.trim();
+            (!v.is_empty()).then(|| v.to_owned())
+        };
+        let told = |done: Result<String>| match done {
+            Ok(text) => (text, None, false),
+            Err(e) => (e.to_string(), None, true),
+        };
+        match name {
+            "use_computer" => told(
+                self.go(word(&["name", "computer"]).unwrap_or_default())
+                    .await,
+            ),
+            "copy_file" => {
+                let path = word(&["path", "file"]).unwrap_or_default();
+                let places = (word(&["from"]), word(&["to"]));
+                told(self.copy(&path, places, word(&["folder"])).await)
+            }
+            // What was opened on the other computers is closed too.
+            "clean_up" => {
+                let now = self.now();
+                let done = self.there(&now, sent, name, args).await;
+                let been = std::mem::take(&mut self.place.lock().unwrap().been);
+                for place in been.into_iter().filter(|p| *p != now) {
+                    self.there(&place, sent, name, args).await;
+                }
+                done
+            }
+            _ => {
+                let now = self.now();
+                self.place.lock().unwrap().visit(&now);
+                self.there(&now, sent, name, args).await
+            }
+        }
+    }
+    async fn there(
+        &self,
+        place: &Option<String>,
+        sent: std::time::Instant,
+        name: &str,
+        args: &V,
+    ) -> Told {
+        let Some(on) = place else {
+            return self.desk.lock().await.call_sent(sent, name, args).await;
+        };
+        let tool = json!({"tool":{"name":name,"arguments":args},"agent":self.agent,"waited":sent.elapsed().as_millis() as u64});
+        match local_call(json!({"on":on,"request":tool})).await {
+            Ok(v) => (
+                format!("[{on}] {}", string(&v["text"])),
+                v["picture"].as_str().map(str::to_owned),
+                v["failed"] == true,
+            ),
+            Err(e) => (e.to_string(), None, true),
+        }
+    }
+    /// From here on the steps go to this computer.
+    async fn go(&self, name: String) -> Result<String> {
+        let Some((name, windows)) = which(&name)? else {
+            self.place.lock().unwrap().now = None;
+            return Ok("You are on this computer again.".to_owned());
+        };
+        let at = local_call(json!({"on":name,"request":{"kind":"session"}})).await?;
+        ensure!(
+            at["connected"] == true,
+            "{}",
+            at["hint"]
+                .as_str()
+                .unwrap_or("It does not let this computer use it.")
+        );
+        ensure!(
+            at["stage"] != "locked",
+            "{name} is locked, so its apps cannot be used. Tell the user to unlock it. Copying files may still work."
+        );
+        self.place.lock().unwrap().now = Some(name.clone());
+        let (system, key) = if windows {
+            ("Windows", "ctrl")
+        } else {
+            ("a Mac", "cmd")
+        };
+        Ok(format!(
+            "You are on {name} now ({system}: shortcuts use {key}). Every step happens there until you call use_computer again; \"this computer\" brings you back. Start with open_app, open_website or list_windows."
+        ))
+    }
+    async fn copy(
+        &self,
+        path: &str,
+        places: (Option<String>, Option<String>),
+        folder: Option<String>,
+    ) -> Result<String> {
+        ensure!(!path.is_empty(), "Give the full path of the file.");
+        let now = self.now();
+        let place = |said: Option<String>| match said {
+            Some(name) => Ok(which(&name)?.map(|(name, _)| name)),
+            None => Ok::<_, anyhow::Error>(now.clone()),
+        };
+        let (from, to) = (place(places.0)?, place(places.1)?);
+        ensure!(
+            from != to,
+            "Say which computer it goes to, or comes from: to or from."
+        );
+        // The end says that it is a folder.
+        let folder = folder.map(|f| {
+            if f.ends_with(['/', '\\']) {
+                f
+            } else {
+                format!("{f}/")
+            }
+        });
+        let ask = async |on: &str, action: &str, path: &str, to: Option<String>| {
+            let mut r = json!({"op":"files","action":action,"path":path,"agent":self.agent});
+            if let Some(to) = to {
+                r["to"] = json!(to);
+            }
+            local_call(json!({"on":on,"request":{"kind":"engine","request":r}})).await
+        };
+        let done = match (&from, &to) {
+            (Some(from), None) => ask(from, "fetch", path, folder).await?,
+            (None, Some(to)) => ask(to, "send", path, folder).await?,
+            (Some(from), Some(to)) => {
+                let way = tempfile::tempdir()?;
+                let over = format!("{}/", way.path().display());
+                let here = ask(from, "fetch", path, Some(over)).await?;
+                ask(to, "send", string(&here["path"]), folder).await?
+            }
+            _ => bail!("Say which computer it goes to, or comes from: to or from."),
+        };
+        let name = |p: &Option<String>| p.clone().unwrap_or_else(|| "this computer".to_owned());
+        Ok(format!(
+            "Copied from {} to {}: {}",
+            name(&from),
+            name(&to),
+            string(&done["path"])
+        ))
+    }
+}
+/// The computer a name means. None is this one.
+fn which(name: &str) -> Result<Option<(String, bool)>> {
+    let want = name.trim().to_lowercase();
+    let here = [
+        "this computer",
+        "this one",
+        "this",
+        "here",
+        "local",
+        "localhost",
+        "this mac",
+        "this pc",
+        "back",
+    ];
+    if want.is_empty() || here.contains(&want.as_str()) {
+        return Ok(None);
+    }
+    let all = linked();
+    let same = |(n, _): &&(String, bool)| n.to_lowercase() == want;
+    let part = |(n, _): &&(String, bool)| n.to_lowercase().contains(&want);
+    let some: Vec<_> = all.iter().filter(part).collect();
+    let one = all
+        .iter()
+        .find(same)
+        .or(if some.len() == 1 { Some(some[0]) } else { None });
+    let names: Vec<_> = all.iter().map(|(n, _)| n.as_str()).collect();
+    one.cloned().map(Some).with_context(|| {
+        format!(
+            "There is no computer called \"{name}\". There is: this computer, {}.",
+            names.join(", ")
+        )
+    })
+}
+/// The two tools for other computers. They are only there when there is one.
+fn far_tools(all: &[(String, bool)]) -> Vec<V> {
+    let names: Vec<&str> = all.iter().map(|(n, _)| n.as_str()).collect();
+    let text = |d: &str| json!({"type":"string","description":d});
+    let which = format!("this computer, {}", names.join(", "));
+    vec![
+        json!({"name":"use_computer","description":format!("Work on another computer of the user. All steps after this happen there. There is: {which}."),
+            "inputSchema":{"type":"object","properties":{"name":text("Its name, or: this computer")},"required":["name"]}}),
+        json!({"name":"copy_file","description":"Copy a file from one computer to another.",
+            "inputSchema":{"type":"object","properties":{"path":text("Full path of the file"),"from":text("The computer it is on. Default: the one you use now"),"to":text("The computer it goes to. Default: the one you use now"),"folder":text("Full path of the folder it goes to. Default: Downloads/Zoop")},"required":["path"]}}),
+    ]
 }
 fn worker() -> &'static str {
     static WORKER: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
@@ -654,16 +901,20 @@ async fn local_rpc(l: &Local, m: V, sent: std::time::Instant) -> V {
     let params = &m["params"];
     let result = match string(&m["method"]) {
         "initialize" => {
-            json!({"protocolVersion":protocol_version(params),"capabilities":{"tools":{"listChanged":false}},"serverInfo":{"name":"zoop-local","title":"Zoop · This computer","version":VERSION},"instructions":simple::instructions()})
+            json!({"protocolVersion":protocol_version(params),"capabilities":{"tools":{"listChanged":false}},"serverInfo":{"name":"zoop-local","title":"Zoop · This computer","version":VERSION},"instructions":far_words(simple::instructions())})
         }
         "ping" => json!({}),
-        "tools/list" => json!({"tools":simple::tools(l.vision)}),
+        "tools/list" => {
+            let mut tools = simple::tools(l.vision);
+            let all = linked();
+            if !all.is_empty() {
+                tools.extend(far_tools(&all));
+            }
+            json!({"tools":tools})
+        }
         "tools/call" => {
             let (text, picture, failed) = l
-                .desk
-                .lock()
-                .await
-                .call_sent(sent, string(&params["name"]), &params["arguments"])
+                .step(sent, string(&params["name"]), &params["arguments"])
                 .await;
             let mut content = vec![json!({"type":"text","text":text})];
             if let Some(data) = picture {
@@ -676,6 +927,16 @@ async fn local_rpc(l: &Local, m: V, sent: std::time::Instant) -> V {
         }
     };
     json!({"jsonrpc":"2.0","id":id,"result":result})
+}
+fn far_words(text: String) -> String {
+    let names: Vec<_> = linked().into_iter().map(|(n, _)| n).collect();
+    if names.is_empty() {
+        return text;
+    }
+    format!(
+        "{text}\nThe user has more computers: {}. To work on one, call use_computer first.",
+        names.join(", ")
+    )
 }
 fn protocol_version(params: &V) -> &str {
     let v = string(&params["protocolVersion"]);
@@ -713,9 +974,32 @@ async fn rpc(p: &V, m: V) -> V {
             for t in tools.as_array_mut().unwrap() {
                 t.as_object_mut().unwrap().remove("template");
             }
+            let all: Vec<_> = linked().into_iter().map(|(n, _)| n).collect();
+            if !all.is_empty() {
+                let computer = json!({"type":"string","description":format!("The linked computer to use, no invite needed: {}. Leave out for a help session, or when only one is linked.", all.join(", "))});
+                for t in tools.as_array_mut().unwrap() {
+                    if !matches!(string(&t["name"]), "local_history" | "remote_admin") {
+                        t["inputSchema"]["properties"]["computer"] = computer.clone();
+                    }
+                }
+                tools.as_array_mut().unwrap().push(json!({"name":"remote_computers","description":"The computers linked with this one for good: which are online, locked or offline, and what each allows.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}}));
+            }
             json!({"tools":tools})
         }
         "tools/call" => {
+            let mut params = params.clone();
+            let computer = params["arguments"]
+                .as_object_mut()
+                .and_then(|a| a.remove("computer"));
+            if computer.as_ref().is_some_and(|c| !c.is_string()) {
+                return err(-32602, "computer is the name of a linked computer");
+            }
+            if params["name"] == "remote_computers" {
+                let v = local_call(json!({"kind":"computers","action":"list"})).await;
+                let failed = v.is_err();
+                let text = v.map_or_else(|e| e.to_string(), |v| v.to_string());
+                return json!({"jsonrpc":"2.0","id":id,"result":{"content":[{"type":"text","text":text}],"isError":failed}});
+            }
             let Some(tool) = p["tools"]
                 .as_array()
                 .unwrap()
@@ -789,7 +1073,10 @@ async fn rpc(p: &V, m: V) -> V {
             if req["kind"] == "engine" && req["request"].get("agent").is_none() {
                 req["request"]["agent"] = json!(worker());
             }
-            let (mut v, failed) = match ipc::call(req).await {
+            if let Some(name) = computer {
+                req = json!({"on":name,"request":req});
+            }
+            let (mut v, failed) = match local_call(req).await {
                 Ok(v) => {
                     let failed = v["ok"] == false;
                     (v, failed)
@@ -939,9 +1226,11 @@ pub fn error_json(e: &anyhow::Error) -> String {
 /// Same rule as asksForHelp in src/agent/cli.ts.
 fn asks_for_help(args: &[String]) -> bool {
     let help = |a: &String| matches!(a.as_str(), "--help" | "-h" | "help");
+    let on = args.len() > 2 && args[0] == "on";
+    let args = if on { &args[2..] } else { args };
     let local = args.first().is_some_and(|a| a == "local");
     let inner = &args[usize::from(local)..];
-    (local && inner.first().is_none_or(help))
+    ((local || on) && inner.first().is_none_or(help))
         || (inner.len() == 2 && inner[1] != "help" && help(&inner[1]))
 }
 pub async fn run(args: &[String]) -> Result<()> {
@@ -993,15 +1282,14 @@ pub async fn run(args: &[String]) -> Result<()> {
                 "Use zoop mcp local [--vision] for this computer, or zoop mcp for another computer."
             );
             let local = here.then(|| {
+                let agent = std::env::var("ZOOP_AGENT").ok().filter(|a| !a.is_empty());
+                let agent = agent.unwrap_or_else(|| worker().to_owned());
+                let hands: simple::Backend = Box::new(|r| Box::pin(local_call(r)));
                 std::sync::Arc::new(Local {
                     vision,
-                    desk: tokio::sync::Mutex::new(simple::Simple::new(
-                        Box::new(|r| Box::pin(local_call(r))),
-                        std::env::var("ZOOP_AGENT")
-                            .ok()
-                            .filter(|a| !a.is_empty())
-                            .unwrap_or_else(|| worker().to_owned()),
-                    )),
+                    agent: agent.clone(),
+                    desk: tokio::sync::Mutex::new(simple::Simple::new(hands, agent)),
+                    place: Default::default(),
                 })
             });
             // A long claim wait must not prevent another caller on the same
@@ -1081,7 +1369,8 @@ pub async fn run(args: &[String]) -> Result<()> {
         _ => {
             let req = parse(args)?;
             let waiting = req["request"]["waitSeconds"].is_u64()
-                || req["command"]["request"]["waitSeconds"].is_u64();
+                || req["command"]["request"]["waitSeconds"].is_u64()
+                || req["request"]["request"]["waitSeconds"].is_u64();
             let mut v = local_call(req).await?;
             // An older Zoop app ignores waitSeconds and answers one plain read.
             ensure!(
@@ -1099,8 +1388,9 @@ pub async fn run(args: &[String]) -> Result<()> {
 /// Local work starts the app in the background when it is closed. Nothing is sent before that.
 async fn local_call(req: V) -> Result<V> {
     #[cfg(any(target_os = "macos", windows))]
-    if req["kind"] == "device"
-        && req["action"] != "stop"
+    if (req["kind"] == "device" && req["action"] != "stop"
+        || req["on"].is_string()
+        || req["kind"] == "computers")
         && std::env::var_os("PAIRKITE_PROFILE").is_none()
         && zoop_client::discover().is_err()
     {
@@ -1160,6 +1450,9 @@ fn desktop_beside(exe: &std::path::Path) -> Option<PathBuf> {
     }
 }
 fn update_home() -> Result<PathBuf> {
+    Ok(profile_home()?.join("Updates"))
+}
+fn profile_home() -> Result<PathBuf> {
     let flag = std::env::args()
         .nth(1)
         .and_then(|s| s.strip_prefix("--user-data-dir=").map(PathBuf::from));
@@ -1174,8 +1467,7 @@ fn update_home() -> Result<PathBuf> {
         None => dirs::config_dir()
             .context("Profile unavailable")?
             .join(name),
-    }
-    .join("Updates"))
+    })
 }
 fn newer_client(exe: &std::path::Path, updates: &std::path::Path) -> Option<PathBuf> {
     if updated(exe) {
@@ -1294,6 +1586,39 @@ fn calls_go_to_the_newest_client() {
     );
     assert_eq!(beside("/tools/zoop.exe"), None);
     assert_eq!(beside("/usr/local/bin/zoop"), None);
+}
+#[test]
+fn commands_for_another_computer() -> Result<()> {
+    let of = |a: &[&str]| parse(&a.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+    let v = of(&["on", "Office PC", "click", "@abc:e1"])?;
+    assert_eq!(v["on"], "Office PC");
+    assert_eq!(v["request"]["request"]["op"], "click");
+    // "local" is what people know from this computer.
+    let same = of(&["on", "Office PC", "local", "click", "@abc:e1"])?;
+    assert_eq!(v, same);
+    let v = of(&["on", "Office PC", "--agent", "web", "windows"])?;
+    assert_eq!(v["request"]["request"]["agent"], "web");
+    let v = of(&["--agent", "web", "on", "Office PC", "windows"])?;
+    assert_eq!(v["request"]["request"]["agent"], "web");
+    for word in [&["on", "Office PC"][..], &["on", "Office PC", "start"]] {
+        assert_eq!(of(word)?["request"]["kind"], "session");
+    }
+    assert!(of(&["on", "A", "on", "B", "windows"]).is_err());
+    assert!(of(&["on"]).is_err());
+    assert_eq!(
+        of(&["computers", "add", "7K4M", "92QX"])?["code"],
+        "7K4M92QX"
+    );
+    assert_eq!(
+        of(&["computers", "forget", "Office", "PC"])?["name"],
+        "Office PC"
+    );
+    assert!(of(&["computers", "allow", "Office PC"]).is_err());
+    let help = |a: &[&str]| asks_for_help(&a.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+    assert!(help(&["on", "Office PC", "help"]) && help(&["on", "Office PC", "click", "--help"]));
+    assert!(help(&["local"]) && help(&["local", "help"]) && help(&["click", "--help"]));
+    assert!(!help(&["on", "Office PC", "windows"]) && !help(&["on", "help"]));
+    Ok(())
 }
 #[test]
 fn verbatim() {

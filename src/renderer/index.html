@@ -60,6 +60,14 @@
         <input type="checkbox" class="switch" id="local-trust" />
       </label>
       <label class="grant inline">
+        <span class="grant-text"><strong>Start Zoop when you log in</strong><small>In the background, so your other computers can reach this one</small></span>
+        <input type="checkbox" class="switch" id="startup" />
+      </label>
+      <label class="grant inline">
+        <span class="grant-text"><strong>Keep this computer awake</strong><small>The screen may still turn off. Closing a laptop still puts it to sleep.</small></span>
+        <input type="checkbox" class="switch" id="awake" />
+      </label>
+      <label class="grant inline">
         <span class="grant-text"><strong>Session sounds</strong></span>
         <input type="checkbox" class="switch" id="sounds" checked />
       </label>
@@ -124,16 +132,28 @@
           <p id="network-error-text"></p>
         </div>
 
+        <button class="local-now" id="local-now" hidden>
+          <span class="live-dot" aria-hidden="true"></span>
+          <span>An agent is using this computer in the background</span>
+          <span class="link">Show</span>
+        </button>
+
+        <section class="computers" id="computers" aria-labelledby="computers-title" hidden>
+          <h2 class="eyebrow" id="computers-title">Your computers</h2>
+          <ul class="computers-list" id="computers-list"></ul>
+        </section>
+
         <div class="stack">
           <div class="role host" role="group" aria-labelledby="choose-host">
-            <h2 class="eyebrow" id="choose-host">Get help</h2>
-            <button class="primary big" id="host-start">Create invite</button>
+            <h2 class="eyebrow" id="choose-host">Let another computer use this one</h2>
+            <button class="primary big" id="code-start">Show code</button>
+            <p class="hint">Allow it once. After that it connects by itself.</p>
           </div>
 
           <div class="divider" aria-hidden="true"><span>or</span></div>
 
           <div class="role helper" role="group" aria-labelledby="choose-helper">
-            <h2 class="eyebrow" id="choose-helper">Give help</h2>
+            <h2 class="eyebrow" id="choose-helper">Use another computer from here</h2>
             <div class="join">
               <input
                 id="helper-invite"
@@ -141,8 +161,8 @@
                 spellcheck="false"
                 autocomplete="off"
                 autocapitalize="off"
-                placeholder="Paste invite code"
-                aria-label="Invite code"
+                placeholder="Type its code"
+                aria-label="Code or invite from the other computer"
                 aria-describedby="helper-invite-hint"
               />
               <button class="join-go" id="helper-connect" disabled>
@@ -154,6 +174,7 @@
             <p class="error small" id="helper-join-error" role="alert" hidden></p>
           </div>
         </div>
+        <p class="once">Getting help from someone? <button class="link" id="host-start">Create an invite</button></p>
 
         <!-- A Mac with encrypted pairings starts collapsed until an explicit click. -->
         <section class="saved" id="saved" aria-labelledby="saved-title" hidden>
@@ -249,6 +270,99 @@
         </details>
       </section>
 
+      <!-- Linking: this computer shows the code -->
+      <section data-view="link-code" class="view">
+        <h1>Type this code on the other computer</h1>
+        <p class="lead">Open Zoop there, or give the code to your agent.</p>
+        <div class="sas link-code" id="link-code"></div>
+        <p class="status-line"><span class="wait-dot" aria-hidden="true"></span><span role="status">Waiting for the other computer…</span></p>
+        <p class="quiet-line" id="link-left"></p>
+        <button class="secondary" id="code-stop">Cancel</button>
+      </section>
+
+      <!-- Linking: the one question, on the computer that will be used -->
+      <section data-view="link-allow" class="view">
+        <h1 class="ask"><span class="peer-name" id="link-name"></span> <span>wants to use this computer</span></h1>
+        <p class="lead">You allow it once. It won’t ask again, and you can change this anytime.</p>
+        <fieldset class="grants card">
+          <legend class="sr-only">Allow</legend>
+          <label class="grant">
+            <span class="grant-text"><strong>See your windows</strong><small>Also the ones in the background</small></span>
+            <input type="checkbox" class="switch" id="l-see" />
+          </label>
+          <label class="grant risk">
+            <span class="grant-text"><strong>Use your apps</strong><small>Click, type and open things, also in Terminal</small></span>
+            <input type="checkbox" class="switch" id="l-apps" />
+          </label>
+          <label class="grant risk">
+            <span class="grant-text"><strong>Copy files</strong><small>To and from this computer</small></span>
+            <input type="checkbox" class="switch" id="l-files" />
+          </label>
+          <label class="grant risk">
+            <span class="grant-text"><strong>Run commands</strong><small>As you, without asking</small></span>
+            <input type="checkbox" class="switch" id="l-commands" />
+          </label>
+          <label class="grant">
+            <span class="grant-text"><strong>Ask me first</strong><small>Each time it starts to work here</small></span>
+            <input type="checkbox" class="switch" id="l-ask" />
+          </label>
+        </fieldset>
+        <p class="quiet-line" id="link-offers" hidden>You can use that computer from here too.</p>
+        <p class="quiet-line">Zoop starts with this computer, so it can be reached. Turn that off in Settings.</p>
+        <div class="actions">
+          <button class="secondary" id="link-no">Deny</button>
+          <button class="primary" id="link-yes">Allow</button>
+        </div>
+      </section>
+
+      <!-- Linking: this computer typed the code -->
+      <section data-view="link-wait" class="view">
+        <span class="spinner" aria-hidden="true"></span>
+        <h1>Press Allow on the other computer</h1>
+        <p class="lead" role="status">You only do this once.</p>
+        <button class="secondary" id="link-stop">Cancel</button>
+      </section>
+
+      <!-- One linked computer -->
+      <section data-view="computer" class="view top">
+        <div class="computer-page">
+          <p class="computer-fresh" id="computer-fresh" role="status" hidden>Linked. From now on it just works, without asking.</p>
+          <input id="computer-name" class="computer-name" maxlength="60" autocomplete="off" spellcheck="false" aria-label="Name of this computer" title="Click to rename" />
+          <p class="computer-state"><i class="dot" id="computer-dot"></i><span id="computer-state" role="status"></span></p>
+          <section id="computer-uses">
+            <h2 class="eyebrow">What you can do there</h2>
+            <div class="pills" id="computer-can"></div>
+            <button class="primary big" id="computer-copy">Copy for agent</button>
+          </section>
+          <h2 class="eyebrow">What it may do on this computer</h2>
+          <p class="quiet-line" id="computer-lets-note"></p>
+          <fieldset class="grants card">
+            <legend class="sr-only">What it may do on this computer</legend>
+          <label class="grant">
+            <span class="grant-text"><strong>See your windows</strong><small>Also the ones in the background</small></span>
+            <input type="checkbox" class="switch" id="c-see" />
+          </label>
+          <label class="grant risk">
+            <span class="grant-text"><strong>Use your apps</strong><small>Click, type and open things, also in Terminal</small></span>
+            <input type="checkbox" class="switch" id="c-apps" />
+          </label>
+          <label class="grant risk">
+            <span class="grant-text"><strong>Copy files</strong><small>To and from this computer</small></span>
+            <input type="checkbox" class="switch" id="c-files" />
+          </label>
+          <label class="grant risk">
+            <span class="grant-text"><strong>Run commands</strong><small>As you, without asking</small></span>
+            <input type="checkbox" class="switch" id="c-commands" />
+          </label>
+          <label class="grant">
+            <span class="grant-text"><strong>Ask me first</strong><small>Each time it starts to work here</small></span>
+            <input type="checkbox" class="switch" id="c-ask" />
+          </label>
+          </fieldset>
+          <button class="link quiet computer-forget" id="computer-forget">Remove</button>
+        </div>
+      </section>
+
       <!-- Host: waiting with invite -->
       <section data-view="host-invite" class="view">
         <span class="beacon" aria-hidden="true"><span></span></span>
@@ -335,7 +449,7 @@
           </div>
         </fieldset>
         <label class="grant remember" id="g-remember-row">
-          <span class="grant-text"><strong>Remember this helper</strong></span>
+          <span class="grant-text"><strong id="g-remember-title">Remember this helper</strong><small id="g-remember-note" hidden>Keeps these choices and never asks again. Change them anytime on the home screen.</small></span>
           <input type="checkbox" class="switch" id="g-remember" checked />
         </label>
         <p class="retention">Activity and captures stay on their computer until cleared.</p>

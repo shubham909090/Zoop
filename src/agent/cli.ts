@@ -31,6 +31,10 @@ export const LOCAL_HELP = `Zoop · use the apps on this computer
   zoop local tidy                         last step: close what you opened   (--keep NAME leaves one open)
   zoop local permissions                  what macOS still needs
 
+  zoop computers                          other computers of this user, linked for good
+  zoop on "Office PC" windows --group     every command above also works there: "on", its name, the command
+  zoop on "Office PC" files send FILE [FOLDER THERE] | files fetch FILE [FOLDER HERE] | terminal "dir"
+
 Take REF from the newest read of that window: a new read replaces the old refs.
 How to work well: zoop guide   ·   all commands: zoop help
 A model without a shell: connect it to "zoop mcp local" instead.
@@ -39,6 +43,7 @@ A model without a shell: connect it to "zoop mcp local" instead.
 export function asksForHelp(args: string[]): boolean {
   const help = (a?: string) => a === '--help' || a === '-h' || a === 'help';
   const inner = args[0] === 'local' ? args.slice(1) : args;
+  if (args[0] === 'on' && args.length > 2) return asksForHelp(['local', ...args.slice(2)]);
   return (args[0] === 'local' && (!inner.length || help(inner[0]))) || (inner.length === 2 && inner[1] !== 'help' && help(inner[1]));
 }
 
@@ -51,6 +56,10 @@ export const CLI_USAGE = `Zoop agent CLI
   --cli local start | stop          approve local desktop testing or end it
   --cli local permissions [--wait]  what macOS still needs; --wait blocks until the owner allows it
   --cli local <command>             only this computer, e.g. local windows --group
+  --cli computers                   the computers linked with this one: online, locked, what each allows
+  --cli computers add CODE          link one for good, with the code Zoop shows there; its user presses Allow once
+  --cli computers forget NAME       unlink it
+  --cli on NAME <command>           any local command on a linked computer, e.g. on "Office PC" windows --group
   --cli history [offset]            local session shared in History, even after disconnect
   --cli record start|status|stop     background video in History (also --cli local record)
   --cli gesture hover|right|double <frame> <x> <y> | gesture drag <frame> <x> <y> <toX> <toY>\n  --cli gesture drop <frame> <x> <y> <toX> <toY> <destination-window-id>

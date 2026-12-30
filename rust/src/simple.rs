@@ -367,7 +367,7 @@ const NO_CURSOR: &str = "No text field has keyboard focus";
 const NO_TEXT_BOX: &str = "This window has no text box yet, so nothing was typed.";
 
 pub type Reply = Pin<Box<dyn Future<Output = Result<V>> + Send>>;
-type Backend = Box<dyn Fn(V) -> Reply + Send + Sync>;
+pub type Backend = Box<dyn Fn(V) -> Reply + Send + Sync>;
 
 pub fn instructions() -> String {
     let (app, cmd, name, file) = match MAC {

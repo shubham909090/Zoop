@@ -29,6 +29,21 @@ void zoop_observe(void (*event)(int)) {
         event(2);
     }];
 }
+void zoop_keep_awake(int on) {
+    static IOPMAssertionID held = 0;
+    if (on && !held) {
+        IOPMAssertionCreateWithName(kIOPMAssertPreventUserIdleSystemSleep, kIOPMAssertionLevelOn, CFSTR("Zoop: this computer stays available to your other computers"), &held);
+    } else if (!on && held) {
+        IOPMAssertionRelease(held);
+        held = 0;
+    }
+}
+int zoop_locked(void) {
+    NSDictionary *s = CFBridgingRelease(CGSessionCopyCurrentDictionary());
+    // Without a session on the screen another user has it.
+    if (!s || ![s[(__bridge NSString *)kCGSessionOnConsoleKey] boolValue]) return 1;
+    return [s[@"CGSSessionScreenIsLocked"] boolValue] ? 1 : 0;
+}
 void zoop_request_access(void) {
     static dispatch_once_t prompt;
     dispatch_once(&prompt, ^{

@@ -138,6 +138,18 @@ fn unlocked() -> bool {
             .eq_ignore_ascii_case("default")
     }
 }
+/// Nobody can use the apps of a locked computer, not even its user.
+pub fn locked() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        unsafe extern "C" {
+            fn zoop_locked() -> i32;
+        }
+        unsafe { zoop_locked() == 1 }
+    }
+    #[cfg(windows)]
+    !unlocked()
+}
 pub fn poll(app: &App, c: &mut Core) {
     #[cfg(windows)]
     if !unlocked() {

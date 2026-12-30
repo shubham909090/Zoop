@@ -10,6 +10,8 @@ import { WatchHost } from '../shared/watch';
 import { watchViewer } from './watch';
 import { initVisual } from './visual';
 import { AccessWatch, type AxReading, axRow } from './accessWatch';
+import { computersView } from './computers';
+import { linkCode } from '../shared/computers';
 import { Attempt, JOIN_REFUSED_TEXT, type WaitStage, joinControl, waitTimeoutText } from './joinFlow';
 import { Link, type LinkState } from './link';
 import { importRelay } from './relay';
@@ -19,6 +21,7 @@ import { type SavedDevice, deviceTag, grantLabels, savedRows, sessionNote } from
 import { updateLine } from './updateLine';
 import type { HelperStage } from '../shared/helperStage';
 import type { UpdateStatus } from '../shared/updates';
+import type { Lets } from '../shared/computers';
 
 declare global {
   interface Window {
@@ -33,7 +36,7 @@ interface AppConfig {
   /** Set when network.json exists but cannot be used. Sharing and joining stay off until restart. */
   networkError?: string;
   /** What agents of this computer may do, when one was at work before this window loaded. */
-  local?: Grants | null;
+  local?: { grants: Grants; quiet: boolean } | null;
   agentCommand: { command: string; args: string[] };
 }
 
@@ -78,6 +81,9 @@ type RegisterResult = { outcome: 'added' | 'cancelled' | 'exists' | 'unavailable
 
 import { historyView } from './history';
 let historyPage: ReturnType<typeof historyView>;
+let computers: ReturnType<typeof computersView>;
+/** Agents of this computer work without asking. Their page is there, and home stays home. */
+let quietLocal = false;
 
 // No audio files, recording or network. Short rising/falling intervals complement the visible state.
 let sound: AudioContext | undefined;
@@ -118,7 +124,7 @@ function show(name: string): void {
     el.hidden = el.dataset.view !== name;
   });
   document.body.dataset.view = name;
-  $('back').hidden = name !== 'agent-setup' && name !== 'history';
+  $('back').hidden = !['agent-setup', 'history', 'computer'].includes(name) && !(name === 'host-active' && quietLocal);
   if ($('names').matches(':popover-open')) $('names').hidePopover();
   // Every view starts at its top; focus below must not scroll it away again.
   document.querySelector('main')!.scrollTop = 0;
@@ -138,6 +144,7 @@ function show(name: string): void {
   if (name === 'home') {
     updateInviteHint();
     void refreshSaved();
+    void computers.look();
     if (focusOnHome) $(focusOnHome).focus({ preventScroll: true });
     focusOnHome = undefined;
     return;
@@ -147,7 +154,16 @@ function show(name: string): void {
     $('back').focus({ preventScroll: true });
     return;
   }
+  if (name === 'computer') {
+    void computers.look();
+    $('back').focus({ preventScroll: true });
+    return;
+  }
   // Never start on Allow: a stray Enter must not grant access.
+  if (name === 'link-allow') {
+    $('link-no').focus({ preventScroll: true });
+    return;
+  }
   if (name === 'host-approve') {
     $('approve-deny').focus({ preventScroll: true });
     return;
@@ -597,9 +613,13 @@ async function startHosting(deviceId?: string, savedName?: string): Promise<void
           current.close();
           return;
         }
-        let result: { ok: boolean; code?: string; reason?: string; inviteClosed?: boolean; saved?: { name: string; grants: Grants } };
+        let result: {
+          ok: boolean; code?: string; reason?: string; inviteClosed?: boolean; saved?: { name: string; grants: Grants };
+          /** The helper proved which computer it is. `lets` is what this one allowed it before. */
+          link?: { name: string; lets: Lets | null; grants: Grants };
+        };
         try {
-          result = (await api.host.check(transcript, hello.proof)) as typeof result;
+          result = (await api.host.check(transcript, hello.proof, message.link)) as typeof result;
         } catch (error) {
           console.error(error);
           current.close();
@@ -631,8 +651,11 @@ async function startHosting(deviceId?: string, savedName?: string): Promise<void
         $('approve-lead').textContent = saved ? 'Review previous access. Enable control or commands again if needed.' : 'Allow only if their code matches.';
         // Saving must be a joint choice. A helper who opts out cannot use a stored
         // connection, so don't create an unusable record on the host either.
-        const canRemember = !saved && message.remember === true;
+        const canRemember = message.remember === true && (Boolean(result.link) || !saved);
         $('g-remember-row').hidden = !canRemember;
+        $('g-remember-title').textContent = result.link ? 'Remember this computer' : 'Remember this helper';
+        $('g-remember-note').hidden = !result.link;
+        const known = result.link?.lets ?? undefined;
         $<HTMLInputElement>('g-remember').checked = true;
         // Least privilege by default: only "see". Using apps and running commands are opt-in.
         $<HTMLInputElement>('g-share').checked=false;
@@ -640,13 +663,16 @@ async function startHosting(deviceId?: string, savedName?: string): Promise<void
         $<HTMLInputElement>('g-audio').checked=false;
         approvalAudio(false);
         selectedProject=undefined;
-        writeGrants('g', saved ? {view:saved.grants?.view===true,interact:false,terminal:false} : { view: true, interact: false, terminal: false });
+        // What was allowed to this very computer before is what is allowed now.
+        writeGrants('g', known ? result.link!.grants : saved ? {view:saved.grants?.view===true,interact:false,terminal:false} : { view: true, interact: false, terminal: false });
         const allow = $<HTMLButtonElement>('approve-allow');
         const deny = $<HTMLButtonElement>('approve-deny');
         allow.disabled = false;
         deny.disabled = false;
-        show('host-approve');
-        allow.onclick = async () => {
+        // The person allowed it once and wanted that remembered: no second question.
+        const again = known !== undefined && !known.ask;
+        if (!again) show('host-approve');
+        const approve = async () => {
           if (allow.disabled || link !== current) return;
           // One approval at a time: a second click would fail in main and tear down the first.
           allow.disabled = true;
@@ -657,7 +683,7 @@ async function startHosting(deviceId?: string, savedName?: string): Promise<void
           const audio=share && $<HTMLInputElement>('g-audio').checked;
           let granted: Awaited<ReturnType<typeof api.host.approve>>;
           // First pairing: the person's choice. A saved helper is already remembered.
-          const remember = canRemember && $<HTMLInputElement>('g-remember').checked;
+          const remember = canRemember && !again && $<HTMLInputElement>('g-remember').checked;
           try {
             granted = await api.host.approve(transcript, helperName, readGrants('g'), remember);
           } catch (error) {
@@ -700,13 +726,14 @@ async function startHosting(deviceId?: string, savedName?: string): Promise<void
             if (recovery === r) r.linkState(state);
           });
           // The pairing secret travels only inside the verified, encrypted welcome. Never shown or logged.
-          const welcome: { t: 'welcome'; handoff:1; admin:1; files?:2; liveView?:1; liveAudio?:1; screen: ScreenState; name: string; grants: Grants; proof: string; pairSecret?: string } = {
+          const welcome: { t: 'welcome'; handoff:1; admin:1; files?:2; liveView?:1; liveAudio?:1; screen: ScreenState; name: string; grants: Grants; proof: string; pairSecret?: string; link?: unknown } = {
             t: 'welcome', handoff:1, admin:1, screen:'off',
             name: hostName,
             grants: granted.grants,
             proof: granted.proof,
           };
           if (typeof granted.pairSecret === 'string' && granted.pairSecret) welcome.pairSecret = granted.pairSecret;
+          if (granted.link) welcome.link = granted.link;
           if(message.liveView===1){
             watchHost=new WatchHost(beginSharing.watch,()=>current.deferWatch,message.liveAudio===1?beginSharing.watchSound:undefined);
             if(message.liveAudio===1)welcome.liveAudio=1;
@@ -729,6 +756,7 @@ async function startHosting(deviceId?: string, savedName?: string): Promise<void
           savedNote.classList.toggle('warn', Boolean(granted.saveFailed));
           savedNote.textContent = granted.saveFailed
             ? `Couldn’t save ${helperName} on this computer. This session still works.`
+            : granted.link?.lets ? 'Remembered. It connects by itself from now on. Change it on the home screen.'
             : remember ? 'Saved for next time. Forget it on the home screen.' : '';
           resetActivity('host-activity', 'Nothing yet.');
           renderConnection('host', 'live', false);
@@ -737,6 +765,8 @@ async function startHosting(deviceId?: string, savedName?: string): Promise<void
             void beginSharing(record && $<HTMLInputElement>('g-video').checked,audio && $<HTMLInputElement>('g-audio').checked,mic && $<HTMLInputElement>('g-mic').checked);
           }
         };
+        allow.onclick = () => void approve();
+        if (again) void approve();
         deny.onclick = () => {
           if (deny.disabled) return;
           current.send({ t: 'deny', reason: 'The other person declined.' });
@@ -806,16 +836,19 @@ function inviteLooksValid(text: string): boolean {
 
 function updateInviteHint(): void {
   const text = $<HTMLInputElement>('helper-invite').value;
-  const valid = inviteLooksValid(text);
+  const code = linkCode(text) !== undefined;
+  // An invite is a secret. A short code is read off the other screen, so it has to be seen.
+  $('helper-invite').classList.toggle('plain', !/^\s*wh/i.test(text) && text.trim().length <= 12);
+  const valid = code || inviteLooksValid(text);
   const control = joinControl({ valid, empty: !text.trim(), busy: joinPending, blocked: Boolean(config.networkError) });
   const hint = $('helper-invite-hint');
   const button = $<HTMLButtonElement>('helper-connect');
   button.disabled = control.disabled;
   button.dataset.ready = String(valid && !control.disabled);
-  $('helper-connect-label').textContent = control.label;
+  $('helper-connect-label').textContent = code && !joinPending ? 'Link' : control.label;
   hint.classList.toggle('ok', control.tone === 'ok');
   hint.classList.toggle('warn', control.tone === 'warn');
-  hint.textContent = control.hint;
+  hint.textContent = code && !joinPending ? 'Ready. Press Link or Enter.' : control.hint;
 }
 
 /** Updates the helper wait screen. Nothing here names servers, codes or credentials. */
@@ -844,6 +877,7 @@ async function startHelping(saved?: { id: string; tag?: string }, retryOf?: stri
   const reconnect = saved !== undefined;
   const invite = reconnect ? '' : (retryOf ?? $<HTMLInputElement>('helper-invite').value);
   const from = view;
+  if (!reconnect && retryOf === undefined && from === 'home' && !joinPending && computers.typeCode(invite)) return;
   if (joinPending || (!reconnect && !inviteLooksValid(invite)) || (from !== 'home' && from !== 'notice') || config.networkError) return;
   const name = $<HTMLInputElement>('helper-name').value.trim() || 'Helper';
   const remember = $<HTMLInputElement>('helper-remember').checked;
@@ -958,8 +992,9 @@ async function startHelping(saved?: { id: string; tag?: string }, retryOf?: stri
       }
       let proof: string;
       let code: string;
+      let mine: unknown;
       try {
-        ({ proof, code } = (await api.helper.proof(transcript)) as { proof: string; code: string });
+        ({ proof, code, link: mine } = (await api.helper.proof(transcript)) as { proof: string; code: string; link?: unknown });
       } catch {
         fail('Could not connect', 'The connection could not be secured.', 'failed_proof', true);
         return;
@@ -972,7 +1007,7 @@ async function startHelping(saved?: { id: string; tag?: string }, retryOf?: stri
       $('helper-code-panel').hidden = reconnect;
       if (reconnect) helperWaitText(`Waiting for ${savedName}`, 'They choose whether to let you in.');
       else helperWaitText('Waiting for approval', 'They choose whether to let you in.');
-      current.send({ t: 'hello', files:2, liveView:1, liveAudio:1, v: PROTOCOL_VERSION, name, proof, remember: !reconnect && remember });
+      current.send({ t: 'hello', files:2, liveView:1, liveAudio:1, v: PROTOCOL_VERSION, name, proof, remember, ...(mine ? { link: mine } : {}) });
       reportStage('approval');
     }));
 
@@ -1027,6 +1062,7 @@ async function startHelping(saved?: { id: string; tag?: string }, retryOf?: stri
             message.grants,
             reconnect ? undefined : message.pairSecret,
             reconnect ? undefined : remember,
+            message.link,
           );
           if (!a.active || link !== current) return; // cancelled or replaced while checking
           if (!ok) {
@@ -1067,6 +1103,7 @@ async function startHelping(saved?: { id: string; tag?: string }, retryOf?: stri
           showHelperHold(false);
           renderHelperGrants(message.grants);
           resetActivity('helper-activity', 'Waiting for your agent.');
+          if (ok.linked) addActivity('helper-activity', { at: Date.now(), summary: 'Remembered. From now on it connects by itself.', outcome: 'done' });
           renderConnection('helper', 'live', false);
           show('helper-active');
           return;
@@ -1546,6 +1583,16 @@ async function init(): Promise<void> {
   beginSharing = initVisual(api);
   watcher = watchViewer();
   historyPage = historyView(api);
+  computers = computersView(api, {
+    view: () => view,
+    show,
+    notice: (title, text) => notice(title, text, undefined, undefined, 'alert'),
+    whenText: (at) => lastUsedText(at)?.short,
+    home: (focus) => {
+      focusOnHome = focus;
+      show('home');
+    },
+  });
   $('history-open').onclick = () => show('history');
   api.history.onWarning(() => { $('history-warning').hidden = false; });
   // Helping another computer never requires this Mac's Accessibility grant.
@@ -1569,6 +1616,7 @@ async function init(): Promise<void> {
   $('setup-claude-add').onclick = () => void registerAgent('claude', $<HTMLButtonElement>('setup-claude-add'));
   $('setup-codex-add').onclick = () => void registerAgent('codex', $<HTMLButtonElement>('setup-codex-add'));
   function goBack() {
+    if (view === 'computer' || view === 'host-active') return show('home');
     if (view !== 'history') return leaveSetup();
     if (!historyPage.back()) {
       focusOnHome = 'history-open';
@@ -1577,7 +1625,7 @@ async function init(): Promise<void> {
   }
   $('back').onclick = goBack;
   document.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape' && (view === 'agent-setup' || view === 'history') && !event.defaultPrevented) goBack();
+    if (event.key === 'Escape' && ['agent-setup', 'history', 'computer'].includes(view) && !event.defaultPrevented) goBack();
   });
   revealOpenedDetails();
   $('notice-home').onclick = () => {
@@ -1721,8 +1769,10 @@ async function init(): Promise<void> {
     note.hidden=!$('owner-note').hidden;
     note.textContent=available?'Click or type outside Zoop to pause your helper.':'Use Take control before private input.';
   });
-  const deviceStarted=(grants:Grants)=>{
+  const deviceStarted=({grants,quiet}:{grants:Grants;quiet:boolean})=>{
     if(joinPending||link||peer){void api.host.end();return}
+    quietLocal=quiet;
+    $('local-now').hidden=!quiet;
     $('active-name').textContent='Local agent';
     $('yield-note').hidden=true;
     selectedProject=undefined;
@@ -1744,8 +1794,11 @@ async function init(): Promise<void> {
     },()=>undefined);
     resetActivity('host-activity','Nothing yet.');
     renderConnection('host','live',false);
-    show('host-active');
+    // Always allowed agents come and go in the background. They have a line on home.
+    if(!quiet)show('host-active');
+    else if(view==='host-active')$('back').hidden=false;
   };
+  $('local-now').onclick=()=>show('host-active');
   api.host.onDevice(deviceStarted);
   api.host.onShowSharing(()=>{
     if(view!=='host-active')return;
@@ -1801,8 +1854,16 @@ async function init(): Promise<void> {
     link?.send({t:'control',local,turn,screen});
     addActivity('host-activity',{at:Date.now(),summary:local?'You took control':'Control returned to helper',outcome:'done'});
   });
-  $('active-end').onclick = () => endHosting();
-  api.host.onForceEnd(() => endHosting());
+  const ended=()=>{
+    const quiet=quietLocal;
+    quietLocal=false;
+    $('local-now').hidden=true;
+    if(!quiet)return endHosting();
+    void api.host.end();
+    if(view==='host-active')show('home');
+  };
+  $('active-end').onclick = ended;
+  api.host.onForceEnd(ended);
   $('g-share').onchange=()=>{
     approvalAudio($<HTMLInputElement>('g-share').checked);
     queueMicrotask(()=>{renderMacRows();void checkScreenPermission();});
@@ -1894,7 +1955,7 @@ async function init(): Promise<void> {
   window.addEventListener('online', () => link?.probe());
 
   if (config.local) deviceStarted(config.local);
-  else show('home');
+  if (!config.local || config.local.quiet) show('home');
 }
 
 // ---------------------------------------------------------------- accessibility (macOS)

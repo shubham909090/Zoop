@@ -79,7 +79,8 @@ pub async fn call(profile: &Path, req: V) -> Result<V> {
     let path = string(&ep["path"]);
     ensure!(string(&ep["token"]).len() == 64);
     let deadline = if req["kind"] == "session" {
-        5 + req["waitMs"]
+        // It may have to look for a linked computer first.
+        25 + req["waitMs"]
             .as_u64()
             .unwrap_or(0)
             .min(60000)
