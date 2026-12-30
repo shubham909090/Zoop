@@ -160,7 +160,7 @@ test('cli argument parsing', () => {
   assert.match(CLI_USAGE, /--cli guide/);
 });
 
-const SKILL_FILE = path.join(import.meta.dirname, '..', '..', 'skills', 'pairkite', 'SKILL.md');
+const SKILL_FILE = path.join(import.meta.dirname, 'guide.md');
 
 test('the guide is a portable Agent Skill', () => {
   const text = guideMarkdown();

@@ -1,4 +1,4 @@
-// The agent guide (skills/pairkite/SKILL.md), served by `--cli guide` and the MCP
+// The agent guide (src/agent/guide.md), served by `--cli guide` and the MCP
 // resource pairkite://guide (windowharbor://guide still reads it for existing clients). scripts/build.mjs inlines the file into the bundle, so
 // reading it needs no connection, running window or file outside app.asar. Running from
 // source (tests), it is read from the checkout instead.
@@ -20,7 +20,7 @@ export function guideMarkdown(): string {
     cached =
       typeof PAIRKITE_GUIDE === 'string'
         ? PAIRKITE_GUIDE
-        : readFileSync(path.join(__dirname, '..', '..', 'skills', 'pairkite', 'SKILL.md'), 'utf8');
+        : readFileSync(path.join(__dirname, 'guide.md'), 'utf8');
   }
   return cached;
 }

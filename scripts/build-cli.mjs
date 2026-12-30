@@ -25,7 +25,7 @@ await build({
   bundle: true,
   outfile: out + '/pairkite.cjs',
   banner: { js: '#!/usr/bin/env node' },
-  define: {'process.env.WS_NO_BUFFER_UTIL':'true','process.env.WS_NO_UTF_8_VALIDATE':'true', PAIRKITE_GUIDE: JSON.stringify(readFileSync('skills/pairkite/SKILL.md', 'utf8')) },
+  define: {'process.env.WS_NO_BUFFER_UTIL':'true','process.env.WS_NO_UTF_8_VALIDATE':'true', PAIRKITE_GUIDE: JSON.stringify(readFileSync('src/agent/guide.md', 'utf8')) },
 });
 chmodSync(out + '/pairkite.cjs', 0o755);
 cpSync('LICENSE', out + '/LICENSE');

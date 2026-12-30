@@ -31,6 +31,7 @@ button "Submit"
      `{ "mcpServers": { "zoop": { "command": "/Applications/Zoop.app/Contents/MacOS/zoop-cli", "args": ["mcp", "local"] } } }`
    - **Claude Code:** `/plugin install zoop --marketplace shubham909090/Zoop`
    - **Codex:** install the [command line](#command-line), then run `zoop skill install codex`
+   - **Any agent that uses skills:** install the [command line](#command-line), then run `npx skills add shubham909090/Zoop`
 3. **Ask for something:** *"Open Notes and write down my shopping list."* Choose **Always allow** once, and it never asks again.
 
 ## Why it works with small models

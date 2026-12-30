@@ -12,11 +12,11 @@ rmSync('dist', { recursive: true, force: true });
 mkdirSync('dist/renderer', { recursive: true });
 mkdirSync('dist/command', { recursive: true });
 
-// The agent guide has one source, skills/pairkite/SKILL.md. It is inlined into the main
+// The agent guide has one source, src/agent/guide.md. It is inlined into the main
 // bundle (served by `--cli guide` and MCP pairkite://guide without any file lookup) and
 // shipped beside app.asar by electron-builder.yml for direct reading.
-const guide = readFileSync('skills/pairkite/SKILL.md', 'utf8');
-if (!/^---\r?\nname: pairkite\r?\n/.test(guide)) throw new Error('skills/pairkite/SKILL.md must start with its frontmatter');
+const guide = readFileSync('src/agent/guide.md', 'utf8');
+if (!/^---\r?\nname: pairkite\r?\n/.test(guide)) throw new Error('src/agent/guide.md must start with its frontmatter');
 
 let jobHash = '';
 if (process.platform === 'win32' && production) {

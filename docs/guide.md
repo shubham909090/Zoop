@@ -182,7 +182,7 @@ The MCP server gives the agent startup instructions. Clients with resource suppo
 
 While disconnected, `remote_session` and `--cli session` can return a `stage` and a short `hint`. For example, `ready` means the invite looks complete and still needs **Join**. The agent never needs the invite or the six digits.
 
-The [optional skill](../skills/pairkite/SKILL.md) ships in the app's resources under `skills/pairkite/SKILL.md`. The app does not edit skill folders or project instructions. An agent with neither MCP nor local command execution can read the guide but cannot operate the app.
+The [optional skill](../skills/zoop/SKILL.md) installs with `npx skills add shubham909090/Zoop`. The app does not edit skill folders or project instructions. An agent with neither MCP nor local command execution can read the guide but cannot operate the app.
 
 ## The plain tools
 
