@@ -66,7 +66,9 @@ function failureOf(thrown: unknown, result?: unknown): Failure {
   }
   const message = thrown instanceof Error ? thrown.message : String(thrown);
   const code = ENGINE_CODE.exec(message)?.[1];
-  const notSent = code ? NOT_SENT_CODES.has(code) : NOT_SENT_TEXT.test(message);
+  // Of several steps in one trip, those before the failed one were sent.
+  const notSent = !/failed after [1-9]\d* completed/.test(message)
+    && ((!!code && NOT_SENT_CODES.has(code)) || ((!code || code === 'TIMEOUT') && NOT_SENT_TEXT.test(message)));
   return { error: code ? { code, message } : { message }, delivered: notSent ? false : 'unknown', canRead: !notSent && !!code && code !== 'ENGINE_CLOSED' };
 }
 

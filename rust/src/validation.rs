@@ -367,6 +367,14 @@ pub fn flow_steps(r: &V) -> Result<&Vec<V>> {
 pub fn canvas(app: &str) -> bool {
     cfg!(target_os = "macos") && matches!(app, "Numbers" | "Pages" | "Keynote")
 }
+/// Excel on Windows. Its cells take text only through its own objects, see `windows::excel_fill`.
+pub fn excel(app: &str) -> bool {
+    cfg!(windows) && app.eq_ignore_ascii_case("excel.exe")
+}
+/// Its cells are filled by their names, a whole table at once.
+pub fn sheet(app: &str) -> bool {
+    canvas(app) || excel(app)
+}
 /// Its window is a web page with the browser's own buttons around it.
 pub fn browser(app: &str) -> bool {
     matches!(

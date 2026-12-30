@@ -346,7 +346,7 @@ const TEMPLATES: &str = "For a blank document press return. For another template
 const TEMPLATE: &str = "template";
 /// Turning a picture and exporting it is a common task, and Preview changes the original too.
 const KEEPS: &str = "Preview saves every change into this file by itself. If the original has to stay as it is, click File > Duplicate first and work in the copy.\n";
-/// A table of Numbers, Pages or Keynote.
+/// A table of Numbers, Pages, Keynote or Excel.
 const SHEET: &str = "To fill cells use type_text with control \"A1\". It takes a whole table at once: a tab between columns, a new line for each row, =SUM(B2:B4) for a formula.\n";
 /// A web page's box for a number. It takes keys, and a direct write empties it.
 const NUMBER: &str = "numberfield";
@@ -3111,7 +3111,7 @@ impl Simple {
         if MAC && self.app == "Preview" && !panel && find.is_empty() {
             out += KEEPS;
         }
-        let canvas = crate::validation::canvas(&self.app) && !panel;
+        let canvas = crate::validation::sheet(&self.app) && !panel;
         if canvas && title == self.app {
             out += TEMPLATES;
         }
@@ -6128,7 +6128,7 @@ impl Simple {
             self.read(&window, "", 1).await?;
         }
         // With the cursor in a cell, keys go on where it is.
-        if !crate::validation::canvas(&self.app) || self.typing.focused && !block {
+        if !crate::validation::sheet(&self.app) || self.typing.focused && !block {
             return Ok(None);
         }
         let at = self.typing.cell.clone();
@@ -6631,7 +6631,7 @@ impl Simple {
         };
         if let Some(c) = into
             .as_ref()
-            .filter(|c| !c.cell.is_empty() && crate::validation::canvas(&self.app))
+            .filter(|c| !c.cell.is_empty() && crate::validation::sheet(&self.app))
             && !text.trim().is_empty()
         {
             let done = self.fill(c, &text).await?;

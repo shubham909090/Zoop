@@ -32,12 +32,14 @@ const ICON: &str = "Nothing was clicked: Finder takes no click on an icon that i
 struct InputRefusal(V);
 impl std::fmt::Display for InputRefusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "{} ({})",
-            string(&self.0["message"]),
-            string(&self.0["code"])
-        )
+        let (says, code) = (string(&self.0["message"]), string(&self.0["code"]));
+        // A step that ran out of time can have been done, so it is said when it was not begun.
+        let sent = if code == "TIMEOUT" && self.0["disposition"]["delivery"] == "not_delivered" {
+            ". Nothing was sent"
+        } else {
+            ""
+        };
+        write!(f, "{}{sent} ({code})", says.trim_end_matches('.'))
     }
 }
 impl std::error::Error for InputRefusal {}
@@ -669,6 +671,8 @@ struct Window {
     together: HashSet<String>,
     /// Items of a list and cells that Windows clicks twice, by ref, with what in them to press.
     twice: HashMap<String, Option<String>>,
+    /// The items of a list that were chosen when it was read, by ref.
+    chosen: HashSet<String>,
     /// The cells of a spreadsheet, by ref.
     cells: HashMap<String, rows::Cell>,
     /// The title of a new document that is in no file yet.
@@ -3235,6 +3239,9 @@ impl Engine {
                         _ => {}
                     }
                 }
+                if crate::validation::excel(&owner.1) {
+                    rows::excel(&mut d["tree"]);
+                }
                 let cut = rows::cut(&d["tree"]);
                 drop_clutter(&mut d["tree"]);
                 let sid = string(&d["snapshot_id"]).to_owned();
@@ -3300,7 +3307,17 @@ impl Engine {
                     } else {
                         Default::default()
                     };
-                    w.cells = if canvas {
+                    #[cfg(windows)]
+                    {
+                        // A second click on a file gives it another name.
+                        let files = window_number(&id).is_none_or(crate::windows::shows_files);
+                        w.chosen = if w.page || files {
+                            Default::default()
+                        } else {
+                            rows::chosen_items(&d["tree"])
+                        };
+                    }
+                    w.cells = if canvas || crate::validation::excel(&owner.1) {
                         rows::cells(&d["tree"])
                     } else {
                         Default::default()
@@ -3533,9 +3550,12 @@ impl Engine {
                         }
                     }
                     done = self.desktop(&home, &first, "").await;
-                    again = done.as_ref().is_err_and(not_begun)
-                        && started.elapsed() + Duration::from_millis(100)
-                            >= Duration::from_millis(ms);
+                    // A page that is still loading can use up the time a little sooner.
+                    let late =
+                        started.elapsed() + Duration::from_millis(100) >= Duration::from_millis(ms);
+                    again = done
+                        .as_ref()
+                        .is_err_and(|e| not_begun(e) && (late || timed_out(e)));
                 }
                 if again {
                     self.check()?;
@@ -3575,8 +3595,9 @@ impl Engine {
                 return Ok(done);
             }
             {
+                // To open a dropdown shows nothing of what is private on the same page.
                 let guard = self.fallback.lock().unwrap();
-                if guard.full || guard.blocked.contains(&id) {
+                if args[0] != "expand" && (guard.full || guard.blocked.contains(&id)) {
                     return Err(error);
                 }
             }
@@ -4261,6 +4282,21 @@ impl Engine {
                     "foregroundRequested": true,
                 })
             }
+            "click"
+                if r["double"] != true && panel.is_none() && w.chosen.contains(reference) && {
+                    let at = (home.as_path(), selector.as_str(), id.as_str());
+                    let done = Box::pin(self.click_words(at, &owner, &wins, reference)).await;
+                    // Not done: the usual way does no harm then, it chooses it again.
+                    self.check()?;
+                    done.is_ok()
+                } =>
+            {
+                json!({
+                    "steps": [{"mechanism":"physical_synthetic","outcome":"succeeded","label":"words"}],
+                    "disposition": {"delivery":"delivered_unverified"},
+                    "foregroundRequested": true,
+                })
+            }
             "click" | "rightClick" => {
                 let inner = w.twice.get(reference).cloned().flatten();
                 let inner = inner.filter(|_| op == "click" && r["double"] != true);
@@ -4308,6 +4344,31 @@ impl Engine {
                 ensure!(text.len() <= 131072 && !text.contains('\0'), "Invalid text");
                 let cells = rows::block(&w.cells, reference, text)?;
                 Box::pin(self.fill(&home, (&selector, &owner.1), &cells)).await?
+            }
+            #[cfg(windows)]
+            "setValue" if crate::validation::excel(&owner.1) && w.cells.contains_key(reference) => {
+                let text = r["text"].as_str().context("Invalid text")?;
+                ensure!(text.len() <= 131072 && !text.contains('\0'), "Invalid text");
+                let all = rows::grid(w.cells[reference], text, 1000)?;
+                let all = all.into_iter();
+                let all: Vec<_> = all
+                    .map(|(at, text)| (rows::cell_name(at), text.to_owned()))
+                    .collect();
+                let (count, last) = (all.len(), all[all.len() - 1].0.clone());
+                let (wid, cancel) = (
+                    window_number(&id).context("Invalid window")?,
+                    self.cancel.subscribe(),
+                );
+                let go = move || system::safe() && !*cancel.borrow();
+                self.check()?;
+                tokio::task::spawn_blocking(move || crate::windows::excel_fill(wid, &all, &go))
+                    .await??;
+                json!({
+                    "steps": [{"mechanism":"semantic_api","outcome":"succeeded","label":"Excel"}],
+                    "disposition": {"delivery":"delivered_verified"},
+                    "filled": count,
+                    "to": last,
+                })
             }
             "setValue" => {
                 let text = r["text"].as_str().context("Invalid text")?;

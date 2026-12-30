@@ -234,18 +234,16 @@ pub fn open(target: &str, argument: &str) -> Result<()> {
     unsafe { ShellExecuteExW(&mut what) }.context("Windows did not open it")
 }
 
-/// The text box of the new Notepad mixes up keys that were not typed by hand, also slow ones:
-/// "Milk, eggs" became "Milk,ssss". It takes the text itself, at the cursor.
-fn insert(text: &str) -> Option<bool> {
-    use ::windows::Win32::{
-        Foundation::{LPARAM, WPARAM},
-        UI::WindowsAndMessaging::{
-            GUITHREADINFO, GWL_STYLE, GetClassNameW, GetForegroundWindow, GetGUIThreadInfo,
-            GetWindowLongW, GetWindowThreadProcessId, SMTO_ABORTIFHUNG, SendMessageTimeoutW,
-        },
+fn class(w: ::windows::Win32::Foundation::HWND) -> String {
+    let mut class = [0u16; 32];
+    let n = unsafe { ::windows::Win32::UI::WindowsAndMessaging::GetClassNameW(w, &mut class) };
+    String::from_utf16_lossy(&class[..n.max(0) as usize])
+}
+/// The part of the window in front that gets the keys, and its class.
+fn keys_go_to() -> Option<(::windows::Win32::Foundation::HWND, String)> {
+    use ::windows::Win32::UI::WindowsAndMessaging::{
+        GUITHREADINFO, GetForegroundWindow, GetGUIThreadInfo, GetWindowThreadProcessId,
     };
-    const EM_REPLACESEL: u32 = 0xC2;
-    const ES_READONLY: i32 = 0x800;
     unsafe {
         let mut gui = GUITHREADINFO {
             cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
@@ -256,17 +254,31 @@ fn insert(text: &str) -> Option<bool> {
             &mut gui,
         )
         .ok()?;
-        let mut class = [0u16; 32];
-        let n = GetClassNameW(gui.hwndFocus, &mut class).max(0) as usize;
-        if !String::from_utf16_lossy(&class[..n]).starts_with("RichEditD2D") {
+        Some((gui.hwndFocus, class(gui.hwndFocus)))
+    }
+}
+/// The text box of the new Notepad mixes up keys that were not typed by hand, also slow ones:
+/// "Milk, eggs" became "Milk,ssss". It takes the text itself, at the cursor.
+fn insert(text: &str) -> Option<bool> {
+    use ::windows::Win32::{
+        Foundation::{LPARAM, WPARAM},
+        UI::WindowsAndMessaging::{
+            GWL_STYLE, GetWindowLongW, SMTO_ABORTIFHUNG, SendMessageTimeoutW,
+        },
+    };
+    const EM_REPLACESEL: u32 = 0xC2;
+    const ES_READONLY: i32 = 0x800;
+    let (to, class) = keys_go_to()?;
+    unsafe {
+        if !class.starts_with("RichEditD2D") {
             return None;
         }
-        if GetWindowLongW(gui.hwndFocus, GWL_STYLE) & ES_READONLY != 0 {
+        if GetWindowLongW(to, GWL_STYLE) & ES_READONLY != 0 {
             return Some(false);
         }
         let text: Vec<u16> = text.encode_utf16().chain([0]).collect();
         let sent = SendMessageTimeoutW(
-            gui.hwndFocus,
+            to,
             EM_REPLACESEL,
             WPARAM(1), // can be undone
             LPARAM(text.as_ptr() as isize),
@@ -277,35 +289,166 @@ fn insert(text: &str) -> Option<bool> {
         Some(sent.0 != 0)
     }
 }
+/// The first part inside a window, however deep, that is of this class and can be seen.
+fn inside(wid: usize, of: &str) -> Option<::windows::Win32::Foundation::HWND> {
+    use ::windows::Win32::{
+        Foundation::{HWND, LPARAM},
+        UI::WindowsAndMessaging::{EnumChildWindows, IsWindowVisible},
+    };
+    unsafe extern "system" fn each(w: HWND, look: LPARAM) -> ::windows::core::BOOL {
+        let look = unsafe { &mut *(look.0 as *mut (&str, Option<HWND>)) };
+        if class(w) == look.0 && unsafe { IsWindowVisible(w) }.as_bool() {
+            look.1 = Some(w);
+        }
+        look.1.is_none().into()
+    }
+    let mut look = (of, None);
+    let at = LPARAM(&raw mut look as isize);
+    let _ = unsafe { EnumChildWindows(Some(HWND(wid as *mut _)), Some(each), at) };
+    look.1
+}
+/// It lists files: File Explorer, and the windows that open and save.
+pub fn shows_files(wid: usize) -> bool {
+    inside(wid, "SHELLDLL_DefView").is_some()
+}
+
+/// Writes into cells of the sheet that an Excel window shows, as if they were typed there. A write
+/// through accessibility is no way: Excel takes it, says the new value, and the sheet stays empty.
+/// So this goes through Excel's own objects, those of this very window.
+pub fn excel_fill(wid: usize, cells: &[(String, String)], go: &dyn Fn() -> bool) -> Result<()> {
+    use ::windows::{
+        Win32::{
+            System::{
+                Com::{
+                    COINIT_MULTITHREADED, CoInitializeEx, DISPATCH_FLAGS, DISPATCH_PROPERTYPUT,
+                    DISPPARAMS, EXCEPINFO, IDispatch,
+                },
+                Ole::DISPID_PROPERTYPUT,
+                Variant::VARIANT,
+            },
+            UI::{Accessibility::AccessibleObjectFromWindow, WindowsAndMessaging::OBJID_NATIVEOM},
+        },
+        core::{BSTR, GUID, HSTRING, Interface, PCWSTR},
+    };
+    const GET: DISPATCH_FLAGS = DISPATCH_FLAGS(3);
+    // The language of the person, and English where Office has no other.
+    const LANGUAGES: [u32; 2] = [0x400, 0x409];
+    const NO_SUCH_LANGUAGE: u32 = 0x8002_8018;
+    /// A cell is being typed into, or a question is open.
+    const BUSY: [u32; 3] = [0x800A_C472, 0x8001_0001, 0x8001_010A];
+    fn ask(of: &IDispatch, name: &str, flags: DISPATCH_FLAGS, with: &str) -> Result<VARIANT> {
+        let (wide, none) = (HSTRING::from(name), GUID::zeroed());
+        let mut last = anyhow!("Excel gave no answer");
+        for language in LANGUAGES {
+            let mut id = 0;
+            unsafe { of.GetIDsOfNames(&none, &PCWSTR(wide.as_ptr()), 1, language, &mut id) }?;
+            let (mut value, mut put) = ([VARIANT::from(with)], DISPID_PROPERTYPUT);
+            let puts = flags == DISPATCH_PROPERTYPUT;
+            let params = DISPPARAMS {
+                rgvarg: value.as_mut_ptr(),
+                rgdispidNamedArgs: if puts { &mut put } else { std::ptr::null_mut() },
+                cArgs: u32::from(puts || !with.is_empty()),
+                cNamedArgs: u32::from(puts),
+            };
+            let (mut out, mut why) = (VARIANT::default(), EXCEPINFO::default());
+            let done = unsafe {
+                let (out, why) = (Some(&raw mut out), Some(&raw mut why));
+                of.Invoke(id, &none, language, flags, &params, out, why, None)
+            };
+            let Err(e) = done else { return Ok(out) };
+            let code = [e.code().0.cast_unsigned(), why.scode.cast_unsigned()];
+            let said = why.bstrDescription.to_string();
+            last = if code.iter().any(|c| BUSY.contains(c)) {
+                anyhow!(
+                    "A cell is being typed into or Excel asks something. Press return or escape first"
+                )
+            } else if said.trim().is_empty() {
+                anyhow!("Excel refused it ({:#x})", code[0])
+            } else {
+                anyhow!("Excel says: {}", said.trim())
+            };
+            if code[0] != NO_SUCH_LANGUAGE {
+                break;
+            }
+        }
+        Err(last)
+    }
+    fn object(of: &IDispatch, name: &str, with: &str) -> Result<IDispatch> {
+        IDispatch::try_from(&ask(of, name, GET, with)?).context("Excel gave no answer")
+    }
+    fn says(cell: &IDispatch) -> Result<String> {
+        Ok(BSTR::try_from(&ask(cell, "FormulaLocal", GET, "")?)
+            .map(|s| s.to_string())
+            .unwrap_or_default())
+    }
+    unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.ok()?;
+    let _com = Apartment;
+    let sheet = || -> Result<IDispatch> {
+        let grid = inside(wid, "EXCEL7").context("No sheet is open in this window")?;
+        let mut at = std::ptr::null_mut();
+        let kind = OBJID_NATIVEOM.0.cast_unsigned();
+        unsafe { AccessibleObjectFromWindow(grid, kind, &IDispatch::IID, &mut at) }
+            .context("This sheet cannot be changed now. If it says Enable Editing, click that")?;
+        object(&unsafe { IDispatch::from_raw(at) }, "ActiveSheet", "")
+    };
+    let sheet = sheet().map_err(|e| anyhow!("{e}. Nothing was typed."))?;
+    let one = |name: &str, text: &str| -> Result<()> {
+        let cell = object(&sheet, "Range", name)?;
+        // A formula is given in English, as everywhere on the web, and else as it is typed here.
+        let english =
+            text.starts_with('=') && ask(&cell, "Formula", DISPATCH_PROPERTYPUT, text).is_ok();
+        if !english {
+            ask(&cell, "FormulaLocal", DISPATCH_PROPERTYPUT, text)?;
+        }
+        ensure!(
+            text.trim().is_empty() || !says(&cell)?.is_empty(),
+            "Excel did not keep it"
+        );
+        Ok(())
+    };
+    for (n, (name, text)) in cells.iter().enumerate() {
+        let before = match n {
+            0 => "Nothing was typed.".into(),
+            _ => format!("The {n} cells before it are filled."),
+        };
+        ensure!(go(), "Access paused or ended. {before}");
+        one(name, text).map_err(|e| anyhow!("{name} was not filled. {e}. {before}"))?;
+    }
+    Ok(())
+}
+
 /// Unicode keyboard input to the foreground focus (proven by keyboard_target).
 pub fn type_text(text: &str) -> bool {
     if let Some(done) = insert(text) {
         return done;
     }
     use ::windows::Win32::UI::Input::KeyboardAndMouse::{
-        INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, SendInput,
-        VIRTUAL_KEY,
+        INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP,
+        KEYEVENTF_UNICODE, SendInput, VIRTUAL_KEY, VK_DELETE,
     };
-    let key = |unit: u16, up: bool| INPUT {
+    // Excel completes a word from the cells above, and return would take its word. Delete takes
+    // away what it added, and nothing else: the cursor is at the end.
+    let completes = keys_go_to().is_some_and(|(_, class)| class == "EXCEL7");
+    let send = |virtual_key: VIRTUAL_KEY, unit: u16, kind: KEYBD_EVENT_FLAGS, up: bool| INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
             ki: KEYBDINPUT {
-                wVk: VIRTUAL_KEY(0),
+                wVk: virtual_key,
                 wScan: unit,
-                dwFlags: if up {
-                    KEYEVENTF_UNICODE | KEYEVENTF_KEYUP
-                } else {
-                    KEYEVENTF_UNICODE
-                },
+                dwFlags: if up { kind | KEYEVENTF_KEYUP } else { kind },
                 time: 0,
                 dwExtraInfo: 0,
             },
         },
     };
-    let inputs: Vec<INPUT> = text
+    let mut inputs: Vec<INPUT> = text
         .encode_utf16()
-        .flat_map(|u| [key(u, false), key(u, true)])
+        .flat_map(|u| [false, true].map(|up| send(VIRTUAL_KEY(0), u, KEYEVENTF_UNICODE, up)))
         .collect();
+    if completes {
+        let away = [false, true].map(|up| send(VK_DELETE, 0, KEYBD_EVENT_FLAGS(1), up));
+        inputs.extend(away);
+    }
     let sent = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
     sent as usize == inputs.len()
 }
@@ -636,42 +779,27 @@ pub fn real_key(front: usize, combo: &str) -> Option<bool> {
 /// No key does anything there. A person would click between the files first.
 fn into_the_files(front: usize) {
     use ::windows::Win32::{
-        Foundation::{HWND, LPARAM},
+        Foundation::HWND,
         System::Com::{
             CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
         },
         UI::{
             Accessibility::{CUIAutomation, IUIAutomation},
-            WindowsAndMessaging::{
-                EnumChildWindows, FindWindowExW, GetClassNameW, IsWindowVisible,
-            },
+            WindowsAndMessaging::FindWindowExW,
         },
     };
-    fn class(w: HWND) -> String {
-        let mut class = [0u16; 32];
-        let n = unsafe { GetClassNameW(w, &mut class) }.max(0) as usize;
-        String::from_utf16_lossy(&class[..n])
-    }
-    // Every tab has files of its own. Only those of the one shown can be seen.
-    unsafe extern "system" fn each(w: HWND, files: LPARAM) -> ::windows::core::BOOL {
-        let found = class(w) == "SHELLDLL_DefView" && unsafe { IsWindowVisible(w) }.as_bool();
-        if found {
-            unsafe { *(files.0 as *mut usize) = w.0 as usize };
-        }
-        (!found).into()
-    }
-    let top = HWND(front as *mut _);
-    if class(top) != "CabinetWClass" {
+    if class(HWND(front as *mut _)) != "CabinetWClass" {
         return;
     }
-    let mut files = 0usize;
+    // Every tab has files of its own. Only those of the one shown can be seen.
+    let Some(files) = inside(front, "SHELLDLL_DefView") else {
+        return;
+    };
     unsafe {
-        let _ = EnumChildWindows(Some(top), Some(each), LPARAM(&raw mut files as isize));
-        if files == 0 || CoInitializeEx(None, COINIT_MULTITHREADED).is_err() {
+        if CoInitializeEx(None, COINIT_MULTITHREADED).is_err() {
             return;
         }
         let _com = Apartment;
-        let files = HWND(files as *mut _);
         let list = ::windows::core::w!("DirectUIHWND");
         let list = FindWindowExW(Some(files), None, list, None).unwrap_or(files);
         let ui: ::windows::core::Result<IUIAutomation> =
@@ -837,11 +965,14 @@ pub fn focused_input() -> Result<Option<String>> {
         if focused.CurrentIsPassword()?.as_bool() {
             return Ok(Some("password".into()));
         }
-        // ComboBox, Edit, Document, and Spinner: a box for a number.
+        // ComboBox, Edit, Document, and Spinner: a box for a number. And a cell of Excel, or the
+        // box that opens in it.
+        let class = focused.CurrentClassName().unwrap_or_default().to_string();
         if !matches!(
             focused.CurrentControlType()?.0,
             50003 | 50004 | 50016 | 50030
-        ) {
+        ) && !matches!(class.as_str(), "XLSpreadsheetCell" | "EXCEL6")
+        {
             return Ok(None);
         }
         Ok(Some(format!(

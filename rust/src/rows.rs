@@ -352,6 +352,30 @@ pub fn cells(tree: &V) -> HashMap<String, Cell> {
     look(tree, &mut (0, 0), &mut out);
     out
 }
+/// Excel names a cell by its place and has what is in it as the value. Then the same as in Numbers.
+pub fn excel(n: &mut V) {
+    if n["role"] == "cell" && address(string(&n["name"])).is_some() {
+        n["native_id"] = json!({"kind":"grid_cell","value":n["name"].take()});
+        n["name"] = json!("");
+    }
+    for c in n["children"].as_array_mut().into_iter().flatten() {
+        excel(c);
+    }
+}
+/// The items of a list that are chosen already. To choose one again does nothing, and a person who
+/// clicks it means something: Office opens what its start screen has there.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn chosen_items(tree: &V) -> std::collections::HashSet<String> {
+    let mut all = vec![];
+    all_in(tree, &mut all);
+    let chosen = |n: &&V| {
+        let states = n["states"].as_array();
+        n["role"] == "option" && states.is_some_and(|s| s.iter().any(|s| s == "selected"))
+    };
+    let all = all.into_iter().filter(chosen);
+    all.filter_map(|n| n["ref_id"].as_str().map(str::to_owned))
+        .collect()
+}
 /// What the part with this ref is called.
 pub fn name_of<'a>(n: &'a V, reference: &str) -> Option<&'a str> {
     if n["ref_id"] == reference {
@@ -382,35 +406,47 @@ pub fn cell_name((_, mut column, row): Cell) -> String {
 }
 /// What goes into which cell, from the first one on: a tab goes to the next column, a new line to
 /// the next row. Nothing between two tabs leaves a cell as it is.
+pub fn grid((table, left, top): Cell, text: &str, most: usize) -> Result<Vec<(Cell, &str)>> {
+    if !text.contains(['\t', '\n']) {
+        return Ok(vec![((table, left, top), text)]);
+    }
+    let mut out = vec![];
+    for (line, row) in text.trim_end().lines().zip(top..) {
+        let line = line.split('\t').map(str::trim).zip(left..);
+        out.extend(
+            line.filter(|(text, _)| !text.is_empty())
+                .map(|(text, column)| ((table, column, row), text)),
+        );
+    }
+    ensure!(!out.is_empty(), "Give the text for the cells.");
+    ensure!(
+        out.len() <= most,
+        "That is more than {most} cells, so nothing was typed. Fill them in parts."
+    );
+    Ok(out)
+}
+/// The same with the ref of each cell.
 pub fn block<'a>(
     cells: &'a HashMap<String, Cell>,
     first: &'a str,
     text: &'a str,
 ) -> Result<Vec<(&'a str, Cell, &'a str)>> {
-    let (table, left, top) = *cells.get(first).context("No such cell")?;
-    if !text.contains(['\t', '\n']) {
-        return Ok(vec![(first, (table, left, top), text)]);
+    let start = *cells.get(first).context("No such cell")?;
+    let all = grid(start, text, 150)?;
+    if let [(at, text)] = all[..]
+        && at == start
+    {
+        return Ok(vec![(first, at, text)]);
     }
     let by_place: HashMap<Cell, &str> = cells.iter().map(|(r, at)| (*at, r.as_str())).collect();
-    let mut out = vec![];
-    for (line, row) in text.trim_end().lines().zip(top..) {
-        for (text, column) in line.split('\t').map(str::trim).zip(left..) {
-            let at = (table, column, row);
-            if !text.is_empty() {
-                let cell = by_place.get(&at).with_context(|| {
-                    let name = cell_name(at);
-                    format!("This table has no cell {name}, so nothing was typed. Add rows or columns first, or start somewhere else.")
-                })?;
-                out.push((*cell, at, text));
-            }
-        }
-    }
-    ensure!(!out.is_empty(), "Give the text for the cells.");
-    ensure!(
-        out.len() <= 150,
-        "That is more than 150 cells, so nothing was typed. Fill them in parts."
-    );
-    Ok(out)
+    let with_ref = |(at, text)| {
+        let cell = by_place.get(&at).with_context(|| {
+            let name = cell_name(at);
+            format!("This table has no cell {name}, so nothing was typed. Add rows or columns first, or start somewhere else.")
+        })?;
+        Ok((*cell, at, text))
+    };
+    all.into_iter().map(with_ref).collect()
 }
 /// How deep the list of files is in the Save or Open panel in front of a window, and what is chosen
 /// in its dropdowns: one of them is the folder.
@@ -737,6 +773,47 @@ mod tests {
     }
     fn t(s: &str) -> V {
         n("statictext", s)
+    }
+    #[test]
+    fn a_sheet_of_excel_is_read_and_filled_like_one_of_numbers() -> Result<()> {
+        let cell = |name: &str, value: &str, id: &str| json!({"role":"cell","name":name,"value":value,"ref_id":id});
+        let mut tree = json!({"role":"window","children":[{"role":"table","name":"Sheet1","children":[
+            cell("A", "", "@h"), cell("A1", "Book", "@1"), cell("B1", "", "@2")]}]});
+        excel(&mut tree);
+        let all = &tree["children"][0]["children"];
+        assert_eq!(
+            (&all[0]["name"], &all[0]["native_id"]),
+            (&json!("A"), &V::Null)
+        );
+        assert_eq!(
+            (&all[1]["name"], &all[1]["value"]),
+            (&json!(""), &json!("Book"))
+        );
+        let cells = cells(&tree);
+        assert_eq!((cells.len(), cells["@2"]), (2, (1, 2, 1)));
+        // Rows that are not on the screen are there too, and nothing between two tabs stays.
+        let all = grid(cells["@2"], "Price\t\tSum\n45.17\r\n=SUM(B2:B4)\t1", 9)?;
+        let all: Vec<_> = all.iter().map(|(at, t)| (cell_name(*at), *t)).collect();
+        let is = [
+            ("B1", "Price"),
+            ("D1", "Sum"),
+            ("B2", "45.17"),
+            ("B3", "=SUM(B2:B4)"),
+            ("C3", "1"),
+        ];
+        assert_eq!(all, is.map(|(at, t)| (at.to_owned(), t)));
+        assert_eq!(grid(cells["@1"], "", 9)?.len(), 1);
+        assert!(grid(cells["@1"], "1\t2\t3", 2).is_err());
+        Ok(())
+    }
+    #[test]
+    fn an_item_that_is_chosen_already_is_known() {
+        let item =
+            |role: &str, id: &str, states: V| json!({"role":role,"ref_id":id,"states":states});
+        let tree = json!({"role":"window","children":[
+            item("option", "@1", json!(["focused", "selected"])), item("option", "@2", V::Null),
+            item("tab", "@3", json!(["selected"]))]});
+        assert_eq!(chosen_items(&tree), ["@1".to_owned()].into());
     }
     #[test]
     fn an_item_that_windows_clicks_twice_is_clicked_on_its_words() {

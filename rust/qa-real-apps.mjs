@@ -105,6 +105,8 @@ const pages = {
   // Its message comes when the next step is on its way.
   '/late': `<title>Late shop</title><h1>Late shop</h1><button onclick="setTimeout(()=>alert('Lamp added'),4000)">Add lamp</button> <button onclick="did('cart');document.querySelector('p').textContent='Total 45'">Open cart</button><p>Closed</p>`,
   '/ask': `<title>Cart</title><h1>Cart</h1><button onclick="say(confirm('Empty the cart?')?'Emptied':'Kept')">Empty</button> <button onclick="say('List '+prompt('Name of the list?'))">Name it</button><p>Three things</p><script>const say=(t)=>{document.querySelector('p').textContent=t;did(t)}</script>`,
+  // Something private is on it, and that is no reason to leave its dropdown to the person.
+  '/join': `<title>Join us</title><h1>Join us</h1><form onsubmit="event.preventDefault();did('join '+[...new FormData(this)].map(x=>x.join('=')).join('&'))"><p><label>City <input name=city></label><p><label>Password <input type=password name=secret></label><p><label>Size <select name=size><option>Small<option>Medium<option>Large</select></label><p><button>Join</button></form>`,
   '/twins': `<title>Shelf</title><h1>Shelf</h1><p><label>Pieces <input type=number value=1 min=1></label><p>${[1, 2, 3].map((n) => `<button onclick="did('put ${n} x'+document.querySelector('input').value)">Put</button>`).join(' ')}`,
   // Words of a list and of tables that a click does something to: exactly one click each.
   '/once': `<title>Only once</title><h1>Only once</h1><script>let sent=0;addEventListener('dblclick',()=>did('twice'))</script>
@@ -372,6 +374,28 @@ await job('a number box, and one of three equal buttons', async () => {
   need(r.failed && all.length === 3, 'it did not ask which one');
   r = await call('click', { control: `Put ${all[1]}` });
   need(!r.failed && await has('put 2 x4'), `the page got: ${done.at(-1)}`);
+});
+
+await job('a dropdown next to a password box', async () => {
+  let r = await call('open_website', { url: `${site}/join` });
+  if (!/Size/.test(r.text)) { await call('wait_for', { text: 'Size' }); r = await call('read_window'); }
+  await call('type_text', { control: 'City', text: 'Lima' });
+  r = await call('select_option', { control: 'Size', option: 'Large' });
+  need(!r.failed, 'the option was not chosen');
+  await call('click', { control: 'Join' });
+  need(await has('join '), 'the form was not sent');
+  need(done.at(-1) === 'join city=Lima&secret=&size=Large', `the page got: ${done.at(-1)}`);
+});
+
+// The start screen of Office has its first item chosen already, and opens what is clicked.
+if (win) await job('an item of a list that is chosen already', async () => {
+  const p = spawn('powershell', ['-NoProfile', '-STA', '-Command', `Add-Type -A PresentationFramework; $w=New-Object Windows.Window; $w.Title='Start screen'; $w.Width=420; $w.Height=320; $l=New-Object Windows.Controls.ListBox; 'Blank document','Letter','Invoice' | % { [void]$l.Items.Add($_) }; $l.SelectedIndex=0; $l.Add_PreviewMouseLeftButtonUp({ $w.Title='Opened '+$l.SelectedItem }); $w.Content=$l; [void]$w.ShowDialog()`], { stdio: 'ignore' });
+  try {
+    need(await until(() => windows().some((w) => w.title === 'Start screen'), 25), 'the test window did not come up');
+    await call('read_window', { window: 'Start screen' });
+    const r = await call('click', { control: 'Blank document' });
+    need(!r.failed && await until(() => windows().some((w) => w.title === 'Opened Blank document'), 5), 'it was not opened');
+  } finally { p.kill(); }
 });
 
 await job('an app that is already open', async () => {

@@ -250,6 +250,12 @@ test('connection-level action failures are never followed by a read or retry', a
   const denied = await refused(ws.run(engine({ op: 'click', ref: '@snap1:e1', verify: true }), send));
   assert.equal(denied.delivered, false);
 
+  // The host says when a step that ran out of time was not even begun, and only then.
+  fail = new Error('Step 1 failed after 0 completed. Do not replay. The page did not answer. Nothing was sent (TIMEOUT)');
+  assert.equal((await refused(ws.run(engine({ op: 'click', ref: '@snap1:e1', verify: true }), send))).delivered, false);
+  fail = new Error('Step 2 failed after 1 completed. Do not replay. Access paused or ended. Nothing was sent.');
+  assert.equal((await refused(ws.run(engine({ op: 'click', ref: '@snap1:e1', verify: true }), send))).delivered, 'unknown');
+
   fail = new Error('The person you are helping changed permissions while this was running; it was stopped.');
   const revoked = await refused(ws.run(engine({ op: 'click', ref: '@snap1:e1', verify: true }), send));
   assert.equal(revoked.delivered, 'unknown');
