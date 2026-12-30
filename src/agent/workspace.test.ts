@@ -260,7 +260,7 @@ test('connection-level action failures are never followed by a read or retry', a
   const revoked = await refused(ws.run(engine({ op: 'click', ref: '@snap1:e1', verify: true }), send));
   assert.equal(revoked.delivered, 'unknown');
   assert.equal(revoked.snapshot, undefined);
-  assert.deepEqual(sent.map((r) => r.op), ['snapshot', 'click', 'click', 'click']);
+  assert.deepEqual(sent.map((r) => r.op), ['snapshot', 'click', 'click', 'click', 'click', 'click']);
 });
 
 test('disconnect during an action: rejected like main.ts (pending failed, then reset), nothing read', async () => {
