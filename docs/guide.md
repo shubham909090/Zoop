@@ -6,7 +6,7 @@ Older installs may appear as Pairkite or WindowHarbor. The owner approves access
 
 Link them once. After that your agent can work on either, without an invite and without **Allow**.
 
-1. On the computer to be used, open Zoop and choose **Show code**. The code works once, for ten minutes.
+1. On the computer to be used, open Zoop and choose **Show code**. The code works once, for ten minutes; **Copy code** copies it.
 2. On the other computer, type it under **Use another computer from here** and press **Link**. Or tell your agent the code: it runs `zoop computers add 7K4M-92QX`.
 3. Back on the first one, choose what is permitted and press **Allow**. This is the only time.
 
@@ -23,6 +23,8 @@ Zoop now starts when you log in on that computer, in the background, so it can b
 | Ask me first | A question each time it starts to work here. Your yes lasts until it did nothing for 30 minutes. |
 
 To use two computers in both directions, link them and turn on the switches on each side. A link is between two computers. If A can use B, and B can use C, A gets no way to C.
+
+A Mac asks once whether Zoop may find devices on your local network. With **Allow** two computers in the same place talk directly, which is faster. Without it they still connect, over the internet.
 
 While another computer works on yours, a small sign says which one and what it does. **Stop** ends it at once. From then on it has to ask you first, until you turn that off on its page. When the computer is locked, only copying files and commands work. Watching live, recording and administrator commands need a help session.
 
