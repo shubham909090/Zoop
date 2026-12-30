@@ -852,6 +852,8 @@ pub fn come(wid: usize) -> bool {
     }
     for _ in 0..30 {
         if there() {
+            std::thread::sleep(std::time::Duration::from_millis(60));
+            beside::out_of_menu(wid);
             return true;
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
@@ -1553,6 +1555,7 @@ pub mod beside {
             Ole::{SafeArrayAccessData, SafeArrayGetUBound, SafeArrayUnaccessData},
             SystemInformation::GetTickCount,
             Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
+            Variant::VARIANT,
         },
         UI::{
             Accessibility::*,
@@ -2246,6 +2249,40 @@ pub mod beside {
                 .ok()?;
             Some([r.left, r.top, r.right - r.left, r.bottom - r.top].map(f64::from))
         })
+    }
+    /// Some apps come to the front with the cursor on their closed menu, like the Notepad of Windows
+    /// 11. With only one text in the window that is where it was.
+    pub fn out_of_menu(wid: usize) {
+        with(|ui| unsafe {
+            let on = ui.GetFocusedElement().ok()?.CurrentControlType().ok()?;
+            if on != UIA_MenuItemControlTypeId && on != UIA_MenuBarControlTypeId {
+                return None;
+            }
+            let is = |kind: UIA_CONTROLTYPE_ID| {
+                ui.CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(kind.0))
+            };
+            let text = ui
+                .CreateOrCondition(
+                    &is(UIA_EditControlTypeId).ok()?,
+                    &is(UIA_DocumentControlTypeId).ok()?,
+                )
+                .ok()?;
+            let all = ui
+                .ElementFromHandle(hwnd(wid))
+                .ok()?
+                .FindAll(TreeScope_Descendants, &text)
+                .ok()?;
+            let mut boxes = (0..all.Length().ok()?)
+                .filter_map(|n| all.GetElement(n).ok())
+                .filter(|e| {
+                    e.CurrentIsKeyboardFocusable().is_ok_and(|b| b.as_bool())
+                        && e.CurrentIsOffscreen().is_ok_and(|b| !b.as_bool())
+                });
+            let (Some(one), None) = (boxes.next(), boxes.next()) else {
+                return None;
+            };
+            one.SetFocus().ok()
+        });
     }
     pub fn cursor_to_end() -> bool {
         with(|ui| unsafe {
