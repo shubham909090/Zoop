@@ -52,7 +52,7 @@ strong, b { font-weight: 700 }
 .dark { color: var(--cream) }
 
 h1, h2, h3 { text-wrap: balance; font-weight: 800; line-height: .98; letter-spacing: -.028em }
-h1 { font-size: clamp(3rem, 5.9vw, 6rem); line-height: .92 }
+h1 { font-size: clamp(3rem, 5.5vw, 5.6rem); line-height: .94 }
 h2 { font-size: clamp(2.5rem, 5vw, 4.75rem) }
 h3 { font-size: 1.625rem; line-height: 1.12; letter-spacing: -.015em }
 p { text-wrap: pretty; max-width: 34em }
@@ -73,7 +73,7 @@ nav a.star { padding-block: 0; text-decoration: none }
 .star:hover svg { transform: rotate(72deg) scale(1.18) }
 .dark .star { background: var(--cream); color: var(--ink) }
 .dark .star svg { fill: #e88b00 }
-.like { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 18px; max-width: none; margin-block: 0 30px }
+.like { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 18px; max-width: none }
 @media (prefers-reduced-motion: reduce) { .star svg { transition: none } }
 
 /* The word: x-height and stem, measured for the track. */
@@ -108,7 +108,8 @@ html:not(.gl) .split:not(.steps-wrap) { grid-template-columns: minmax(0, 1fr) }
 .rows { aspect-ratio: 1.42 }
 .switches { aspect-ratio: 1.08 }
 .coil { height: clamp(760px, 125vh, 1180px) }
-.pcs { aspect-ratio: 2.35; width: min(100%, 1180px); margin: clamp(120px, 22vh, 220px) auto 0 }
+.mac { aspect-ratio: 1; width: min(100%, 520px); justify-self: center }
+.pcs { aspect-ratio: 2.45; margin-top: clamp(56px, 9vh, 96px) }
 .stick { align-self: start; position: sticky; top: 16vh }
 
 .chat {
@@ -116,10 +117,9 @@ html:not(.gl) .split:not(.steps-wrap) { grid-template-columns: minmax(0, 1fr) }
   font: 500 .9375rem/1.7 var(--mono);
 }
 .dark .chat { background: rgb(0 0 0 / .24) }
-.count { display: block; font-variant-numeric: tabular-nums }
-.facts { display: grid; gap: 1rem; margin-top: 2rem }
-.facts div { display: flex; flex-wrap: wrap; gap: 0 .7em; align-items: baseline }
-.facts dt { font-size: 1.5rem; font-weight: 800; letter-spacing: -.015em }
+.facts { display: grid; gap: 1.4rem; margin-top: 2.5rem }
+.facts dt { font-size: 1.5rem; font-weight: 800; line-height: 1.2; letter-spacing: -.015em }
+.facts dd { max-width: 30em }
 .versus { margin-top: 2rem; max-width: 34rem }
 .versus figcaption { font-weight: 700 }
 .versus dl { display: grid; gap: 1rem; margin-top: .9rem }
@@ -133,10 +133,9 @@ html:not(.gl) .split:not(.steps-wrap) { grid-template-columns: minmax(0, 1fr) }
 .versus dd b::after { content: " of 6"; font-size: 1.0625rem; font-weight: 600 }
 .asks { display: grid; gap: 1.35rem; margin-block: 2.25rem }
 .asks li { font-size: clamp(1.375rem, 2vw, 1.75rem); font-weight: 600; line-height: 1.32; letter-spacing: -.012em; text-wrap: balance; max-width: 21em }
-.asks b { display: block; font-size: 1rem; font-weight: 600; letter-spacing: 0; opacity: .68 }
 
-.far { position: relative; padding-left: 50% }
-.lane { position: absolute; top: 0; bottom: 0; left: 19%; width: 1px }
+.last { position: relative }
+.lane { position: absolute; top: 0; bottom: clamp(120px, 16vw, 230px); left: 94%; width: 1px }
 
 .steps-wrap .say { padding-right: 12% }
 .steps { display: grid; gap: clamp(56px, 9vh, 96px) }
@@ -150,15 +149,14 @@ html:not(.gl) .split:not(.steps-wrap) { grid-template-columns: minmax(0, 1fr) }
 .cmd button:hover { background: #ffffff38 }
 .cmd button[data-done] { background: var(--mint); color: var(--ink) }
 
-.know { position: relative; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: clamp(32px, 6vw, 96px); padding-right: 16% }
-.know .lane { left: 94% }
+.know { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: clamp(32px, 6vw, 96px); margin-block: clamp(80px, 14vh, 140px) clamp(56px, 9vh, 90px); padding-right: 16% }
 .know p { font-size: 1.125rem }
-.close { margin-top: clamp(110px, 20vh, 200px); padding-right: 26% }
+.close { padding-right: 26% }
 .close h2 { max-width: 10em }
 .links a { margin-right: 1.1em }
-.close .fine { margin-top: .6rem }
+.last > .fine { margin-top: .6rem; max-width: 38em }
 .end { padding-bottom: 0; overflow: clip }
-.pit { height: clamp(300px, 46vh, 480px); margin-top: 30px }
+.pit { height: clamp(300px, 46vh, 480px); margin-top: clamp(110px, 17vw, 210px) }
 html:not(.gl) .end { padding-bottom: 100px }
 
 .scene { position: absolute; inset: 0; overflow: clip; pointer-events: none; z-index: 5 }
@@ -196,9 +194,10 @@ html:not(.gl) .end { padding-bottom: 100px }
   .say, .steps, .know, .close { padding-right: var(--lane) }
   .stick { position: static }
   .coil { height: 620px }
-  .far { padding-left: 0 }
-  .far .lane, .know .lane { display: none }
-  .pcs { aspect-ratio: 1.8; margin-top: clamp(140px, 30vw, 256px) }
+  .last .lane { display: none }
+  .last > .fine { padding-right: var(--lane) }
+  .mac { width: min(82%, 400px) }
+  .pcs { aspect-ratio: .57; max-width: 520px; margin-inline: auto }
   .steps li { grid-template-columns: 60px minmax(0, 1fr); gap: 18px }
   .disc { width: 60px; font-size: 1.75rem }
   .steps h3 { font-size: 1.625rem; margin-top: 6px }
