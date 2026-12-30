@@ -1,10 +1,10 @@
 {
   "name": "zoop",
   "version": "0.9.1",
-  "description": "Give Claude Code hands: it opens, reads, clicks and types in the real apps on your Mac or Windows PC, or a friend's with their permission. Works from text, not screenshots. Asks once, then stays in the background.",
+  "description": "One AI, all your computers: link your Macs and Windows PCs once, peer to peer, and Claude Code opens, clicks and types in the real apps on any of them. Works from text, not screenshots, and stays in the background.",
   "author": { "name": "Zoop", "url": "https://github.com/shubham909090/Zoop" },
   "homepage": "https://getzoop.vercel.app/",
   "repository": "https://github.com/shubham909090/Zoop",
   "license": "MIT",
-  "keywords": ["computer-use", "desktop", "automation", "macos", "windows", "remote-desktop", "accessibility", "mcp"]
+  "keywords": ["computer-use", "remote-control", "multiple-computers", "peer-to-peer", "desktop", "automation", "macos", "windows", "remote-desktop", "accessibility", "mcp"]
 }

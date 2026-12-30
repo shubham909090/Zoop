@@ -1,6 +1,6 @@
 ---
 name: zoop
-description: Use the real desktop apps on this Mac or Windows PC through the Zoop command line. Read a window as text, click by name, fill fields, press shortcuts, open pages in Chrome or Safari, test an app. Also works on another computer the user has linked, or on somebody else's with their permission. Use when a task needs an app on the screen and has no API or file to use instead, or when the user mentions Zoop.
+description: Use the real desktop apps on this computer and on every other Mac or Windows PC the user has linked, through the Zoop command line. One agent, many computers. Read a window as text, click by name, fill fields, press shortcuts, open pages in Chrome or Safari, copy files between computers, test an app. Also works on somebody else's computer with their permission. Use when a task needs an app on a screen here or on another computer, and has no API or file to use instead, or when the user mentions Zoop.
 license: MIT
 ---
 

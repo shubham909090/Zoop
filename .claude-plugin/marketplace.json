@@ -1,15 +1,15 @@
 {
   "name": "zoop",
   "owner": { "name": "Zoop", "url": "https://github.com/shubham909090/Zoop" },
-  "metadata": { "description": "Zoop: computer use for any AI model, and AnyDesk for AI agents." },
+  "metadata": { "description": "Zoop: one AI for all your computers. Peer-to-peer computer use for Mac and Windows." },
   "plugins": [
     {
       "name": "zoop",
       "source": "./plugins/zoop",
-      "description": "Give Claude Code hands: it uses the real apps on your Mac or Windows PC in the background, or a friend's with their permission.",
+      "description": "One AI, all your computers: Claude Code opens, clicks and types in the real apps on this computer and on every Mac or Windows PC you linked.",
       "version": "0.9.1",
       "category": "productivity",
-      "keywords": ["computer-use", "desktop", "automation", "remote-desktop"]
+      "keywords": ["computer-use", "remote-control", "multiple-computers", "peer-to-peer", "desktop", "automation", "remote-desktop"]
     }
   ]
 }
