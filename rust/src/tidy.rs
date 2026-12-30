@@ -1029,10 +1029,30 @@ pub fn number(id: &str) -> usize {
         .and_then(|n| n.parse().ok())
         .unwrap_or(0)
 }
-/// This window was made after all of these. A Mac counts its windows up, and an app can have old ones
-/// that nobody sees and that are there again for a moment.
-pub fn made_since(before: &[V], w: &V) -> bool {
+/// When a step began, and the newest window there was then: a Mac counts its windows up.
+#[derive(Clone, Copy)]
+pub struct Since {
+    at: Instant,
+    newest: usize,
+}
+impl Since {
+    pub fn now() -> Self {
+        Self {
+            at: Instant::now(),
+            newest: native::newest_window(),
+        }
+    }
+    fn elapsed(&self) -> Duration {
+        self.at.elapsed()
+    }
+}
+/// This window was made after all of these. An app can have old ones that nobody sees, are in no
+/// list, and are there again for a moment.
+pub fn made_since(before: &[V], newest: usize, w: &V) -> bool {
     let id = string(&w["windowId"]);
+    if newest > 0 && number(id) <= newest {
+        return false;
+    }
     let old = |b: &V| {
         let old = string(&b["windowId"]);
         old == id || cfg!(target_os = "macos") && number(old) > number(id)
@@ -1433,11 +1453,11 @@ impl Engine {
     }
 
     /// An app was opened. What came up with it can be closed again.
-    pub fn launched(&self, r: &V, app: &str, before: &[V], wins: &[V], since: Instant) {
+    pub fn launched(&self, r: &V, app: &str, before: &[V], wins: &[V], since: Since) {
         self.came_up(r, app, before, wins, since, true);
     }
     /// `sure`: a single new window can only be the one that was asked for.
-    fn came_up(&self, r: &V, app: &str, before: &[V], wins: &[V], since: Instant, sure: bool) {
+    fn came_up(&self, r: &V, app: &str, before: &[V], wins: &[V], since: Since, sure: bool) {
         let who = string(&r["for"]);
         if r["show"] == true {
             // It is the user's now.
@@ -1448,7 +1468,10 @@ impl Engine {
             }
             return;
         }
-        let new: Vec<&V> = wins.iter().filter(|w| made_since(before, w)).collect();
+        let new: Vec<&V> = wins
+            .iter()
+            .filter(|w| made_since(before, since.newest, w))
+            .collect();
         let Some(first) = new.first() else { return };
         let pid = pid_of(first);
         let name = if string(&first["app"]).is_empty() {
@@ -2180,7 +2203,7 @@ impl Engine {
             wins
         };
         // One that could not be read for a moment is not new either.
-        let (before, since) = (self.live_windows().await?, Instant::now());
+        let (before, since) = (self.live_windows().await?, Since::now());
         // In these it is always one more window or document, whatever it is called there.
         const PLAIN: [&str; 9] = [
             "Finder",
@@ -2200,7 +2223,7 @@ impl Engine {
         while since.elapsed() < Duration::from_secs(5) {
             tokio::time::sleep(Duration::from_millis(60)).await;
             let wins = of(self.live_windows().await?);
-            let new = |w: &&V| made_since(&before, w);
+            let new = |w: &&V| made_since(&before, since.newest, w);
             let Some(w) = wins.iter().find(new).cloned() else {
                 continue;
             };
@@ -2262,11 +2285,11 @@ impl Engine {
         before: &[V],
         wins: &[V],
         pids: &[u32],
-        since: Instant,
+        since: Since,
     ) -> Result<Option<V>> {
         let new: Vec<&V> = wins
             .iter()
-            .filter(|w| w["accessible"] != false && made_since(before, w))
+            .filter(|w| w["accessible"] != false && made_since(before, since.newest, w))
             .collect();
         let (own, show) = (string(&r["for"]).to_owned(), r["show"] == true);
         // The first window of a browser that was not open can be one of the last time.
@@ -2351,7 +2374,7 @@ impl Engine {
             }
             if let [one] = fits.as_slice() {
                 // Also one that could not be asked about.
-                if made_since(before, one) {
+                if made_since(before, since.newest, one) {
                     self.came_up(r, string(&one["app"]), before, wins, since, false);
                     let brought = !before.iter().any(|w| w["pid"] == one["pid"]);
                     if !show {
@@ -2625,6 +2648,8 @@ pub mod native {
         fn zoop_stay(pid: u32, wid: u32) -> i32;
         fn zoop_plays(pid: u32) -> i32;
         fn zoop_window_there(wid: u32) -> i32;
+        fn zoop_newest_window() -> u32;
+        fn zoop_window_unseen(wid: u32) -> i32;
         fn zoop_window_over(pid: u32, wid: u32) -> u32;
         fn zoop_full_screen() -> i32;
         fn zoop_passing(pid: u32) -> i32;
@@ -2728,6 +2753,14 @@ pub mod native {
     /// Also when it is hidden, or cannot be read for a moment.
     pub fn window_there(wid: usize) -> bool {
         unsafe { zoop_window_there(wid as u32) == 1 }
+    }
+    /// For a window that is not on screen: an app keeps it, and nobody can get to see it.
+    pub fn unseen(wid: usize) -> bool {
+        unsafe { zoop_window_unseen(wid as u32) == 1 }
+    }
+    /// The number of the last window made on this computer, seen or not.
+    pub fn newest_window() -> usize {
+        unsafe { zoop_newest_window() as usize }
     }
     pub fn passing(pid: u32) -> bool {
         unsafe { zoop_passing(pid) == 1 }
@@ -2918,9 +2951,12 @@ mod tests {
     fn an_old_window_that_comes_back_is_not_new() {
         let w = |id: &str| json!({"windowId":id});
         let before = [w("w-40"), w("w-9")];
-        assert!(made_since(&before, &w("w-41")) && made_since(&[], &w("w-1")));
+        let made = |before: &[V], id: &str| made_since(before, 0, &w(id));
+        assert!(made(&before, "w-41") && made(&[], "w-1"));
         // One of the person that was hidden, and one that was there.
-        assert!(!made_since(&before, &w("w-12")) && !made_since(&before, &w("w-9")));
+        assert!(!made(&before, "w-12") && !made(&before, "w-9"));
+        // Chrome had it hidden all the time, in no list.
+        assert!(!made_since(&before, 45, &w("w-44")) && made_since(&before, 45, &w("w-46")));
     }
     #[test]
     fn a_long_page_says_what_was_asked() {

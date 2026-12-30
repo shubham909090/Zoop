@@ -863,6 +863,27 @@ int zoop_window_there(unsigned int wid) {
     NSArray *all = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionIncludingWindow,wid));
     return all.count > 0;
 }
+// Private, like the number of a window above, and just as widely used.
+extern int CGSMainConnectionID(void);
+extern unsigned long long CGSGetActiveSpace(int);
+extern CFArrayRef CGSCopySpacesForWindows(int, int, CFArrayRef);
+// For a window that is not on screen: nobody can get to see it, as it is on no desktop, or on the
+// one that shows now.
+int zoop_window_unseen(unsigned int wid) {
+    @autoreleasepool {
+        int all = CGSMainConnectionID();
+        NSArray *spaces = CFBridgingRelease(CGSCopySpacesForWindows(all,7,(__bridge CFArrayRef)@[@(wid)]));
+        return spaces && (!spaces.count || [spaces containsObject:@(CGSGetActiveSpace(all))]);
+    }
+}
+unsigned int zoop_newest_window(void) {
+    CFArrayRef all = CGWindowListCreate(kCGWindowListOptionAll,kCGNullWindowID);
+    if (!all) return 0;
+    uintptr_t newest = 0;
+    for (CFIndex i = 0; i < CFArrayGetCount(all); i++) newest = MAX(newest,(uintptr_t)CFArrayGetValueAtIndex(all,i));
+    CFRelease(all);
+    return (unsigned int)newest;
+}
 // A question hangs in this window, or in one of its own that holds the whole app.
 int zoop_window_asks(unsigned int pid, unsigned int wid) {
     @autoreleasepool {

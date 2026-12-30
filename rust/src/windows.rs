@@ -1696,6 +1696,10 @@ pub mod beside {
     pub fn window_there(wid: usize) -> bool {
         unsafe { IsWindow(Some(hwnd(wid))).as_bool() }
     }
+    /// The numbers of windows say nothing of their age here.
+    pub fn newest_window() -> usize {
+        0
+    }
     pub fn leave_page(_: u32, _: usize) -> bool {
         false
     }

@@ -1674,6 +1674,11 @@ impl Engine {
             &named
         };
         let (mut wins, mut messages) = (vec![], vec![]);
+        #[cfg(target_os = "macos")]
+        let in_sight = |pid: u64| {
+            let mut of_it = list.iter().filter(|w| w["pid"] == pid);
+            of_it.any(|w| w["state"]["visible"] == true)
+        };
         for w in list {
             let Some(pid) = w["pid"].as_u64() else {
                 continue;
@@ -1716,6 +1721,16 @@ impl Engine {
                 continue;
             }
             let minimized = flag(["minimized", "is_minimized"]);
+            // An app that is busy does not say which of its windows are real. Chrome keeps some that
+            // it closed long ago.
+            #[cfg(target_os = "macos")]
+            if minimized != Some(true)
+                && w["state"]["visible"] == false
+                && in_sight(pid)
+                && window_number(id).is_some_and(crate::tidy::native::unseen)
+            {
+                continue;
+            }
             let mut readable = flag(["accessible", "is_accessible"]);
             // The app will come: until then there is nothing in this window to use.
             if empty_frame(string(app)) && minimized != Some(true) {
@@ -1763,7 +1778,7 @@ impl Engine {
         let back = wins.iter().filter(|w| {
             browser(string(&w["app"]))
                 && !arrivals.known.contains(string(&w["windowId"]))
-                && !crate::tidy::made_since(&known, w)
+                && !crate::tidy::made_since(&known, 0, w)
         });
         let back: Vec<String> = back.map(|w| string(&w["windowId"]).to_owned()).collect();
         arrivals.look(ids, |id| {
@@ -2211,7 +2226,7 @@ impl Engine {
         })
         .await?;
         self.check()?;
-        let since = Instant::now();
+        let since = crate::tidy::Since::now();
         #[cfg(windows)]
         {
             windows::awake::all();
@@ -2549,6 +2564,7 @@ impl Engine {
                 }
                 self.pages_before(string(&r["for"]), "", &before).await?;
             }
+            let since = crate::tidy::Since::now();
             let app = tokio::task::spawn_blocking(move || {
                 if path && crate::validation::document(&wanted) {
                     // Its app shows it, whichever that is.
@@ -2602,7 +2618,7 @@ impl Engine {
                     if document {
                         self.shown_in(name, &wins);
                     }
-                    self.launched(r, &app, &before, &wins, started);
+                    self.launched(r, &app, &before, &wins, since);
                     if behind && let Some(w) = wins.first() {
                         self.lend(&before, w);
                     }
@@ -2671,6 +2687,7 @@ impl Engine {
                 c.arg(&paths[0]).env_clear().envs(environment());
                 self.opened(c)
             };
+            let since = crate::tidy::Since::now();
             let v = open(r["show"] == true).await?;
             ensure!(
                 v["exitCode"] == 0,
@@ -2688,7 +2705,7 @@ impl Engine {
                     .filter(|w| string(&w["app"]).eq_ignore_ascii_case(name))
                     .collect();
                 if !wins.is_empty() || started.elapsed() > Duration::from_secs(8) {
-                    self.launched(r, name, &before, &wins, started);
+                    self.launched(r, name, &before, &wins, since);
                     if behind && let Some(w) = wins.first() {
                         self.lend(&theirs, w);
                     }
