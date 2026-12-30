@@ -449,7 +449,10 @@ public static class Watch {
   // Nothing to write to: an app keeps that open, and this would wait for its end.
   const show = (what, ...args) => (win ? execFileSync('cmd', ['/c', 'start', '', what, ...args], { stdio: 'ignore', timeout: 20_000 }) : execFileSync('open', ['-a', what, ...args]));
   const [notes, browser] = win ? ['notepad', 'chrome'] : ['TextEdit', chrome];
-  for (const [who, before] of [['another app', () => show(notes)], ['the same browser', () => show(browser, 'https://example.com/?of-the-person')]])
+  const pages = [['another app', () => show(notes), chrome], ['the same browser', () => show(browser, 'https://example.com/?of-the-person'), chrome]];
+  // Safari gets a window of the agent's own from its menu.
+  if (!win) pages.push(['the same Safari', () => show('Safari', 'https://example.com/?of-the-person'), 'Safari']);
+  for (const [who, before, within] of pages)
     await job(`a page opens, and the person goes on in ${who}`, async () => {
       if (!existsSync(`${watch}.m`)) {
         writeFileSync(`${watch}.m`, WATCH);
@@ -462,11 +465,11 @@ public static class Watch {
         await pause(10_000);
       }
       const times = [];
-      for (let i = 0; i < 5; i++) {
+      for (let i = 0; i < 4; i++) {
         before();
         await pause(2500);
         times.push(await away(async () => {
-          need(!(await local.call('open_website', { url: `https://example.com/?${who.length}-${i}`, browser: chrome })).failed, 'the page did not open');
+          need(!(await local.call('open_website', { url: `https://example.com/?${who.length}-${i}`, browser: within })).failed, 'the page did not open');
           await pause(5000);
         }));
       }

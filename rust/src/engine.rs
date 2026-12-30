@@ -379,7 +379,7 @@ impl PhotoGuard {
 }
 fn private_search(value: &str) -> bool {
     static SECRET: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
-        Regex::new(r"(?i)\b(pass(word|phrase|code)s?|verification[ _-]?code|security[ _-]?code|one[ _-]?time[ _-]?(code|password)|(2fa|mfa|auth(entication)?)[ _-]?code|otp|pin|\d+[ -]?digits?[ _-]?codes?|(?:six|four|eight)[ -]?digits?|(?:sms|text|email|login|sign[ _-]?in|confirmation|access|recovery|backup|two[ _-]?factor|2[ _-]?step)[ _-]?codes?|two[ _-]?factor|cvv|cvc|card[ _-]?number|(?:api|access|auth|secret)[ _-]?(?:key|token)s?|secret)\b|^((?:(?:enter|type|your|the)\s+)*code\s*[:*]?|(ax)?(protected|secure[ _-]?text([ _-]?field)?|password([ _-]?(field|text|box))?))$").unwrap()
+        Regex::new(r"(?i)\b(pass(word|phrase|code)s?|verification[ _-]?code|security[ _-]?code|one[ _-]?time[ _-]?(code|password)|(2fa|mfa|auth(entication)?)[ _-]?code|otp|pin|\d+[ -]?digits?[ _-]?codes?|(?:six|four|eight)[ -]?digits?|(?:sms|text|email|login|sign[ _-]?in|confirmation|access|recovery|backup|two[ _-]?factor|2[ _-]?step)[ _-]?codes?|two[ _-]?factor|cvv|cvc|card[ _-]?number|(?:api|access|auth|secret)[ _-]?(?:key|token)s?|secret|codes?\s+(?:(?:that\s+)?(?:we|you)\b.{0,12}\b(?:sent|send|texted|emailed|received|got)|(?:was\s+|is\s+)?(?:sent|texted|emailed)|from\s+(?:your|the)\s+(?:phone|e-?mail|text|sms|authenticator|app)))\b|^((?:(?:enter|type|your|the)\s+)*code\s*[:*]?|(ax)?(protected|secure[ _-]?text([ _-]?field)?|password([ _-]?(field|text|box))?))$").unwrap()
     });
     SECRET.is_match(value.trim())
 }
@@ -2226,7 +2226,7 @@ impl Engine {
                 .collect())
         };
         let theirs = r["show"] != true && crate::tidy::at_work();
-        let all = self.read_list().await?;
+        let mut all = self.read_list().await?;
         #[cfg_attr(windows, allow(unused_mut))]
         let mut before = browsers().await?;
         // The one it will open in, and its tabs of now, so that the new one is known for sure.
@@ -2258,8 +2258,13 @@ impl Engine {
             .await?;
             if own && theirs {
                 self.pause().await?;
+                // They can have gone to another window before that.
+                all = self.read_list().await?;
             }
         }
+        let mut hold = theirs
+            .then(|| crate::tidy::Hold::new(&all, &target))
+            .flatten();
         #[cfg(target_os = "macos")]
         if own && !system::chromium(&target) {
             // These take no wish for a window with the page.
@@ -2267,7 +2272,11 @@ impl Engine {
             match self.own_window(r, &target, pids[0]).await? {
                 Some((w, true)) => {
                     self.keep_in_sight(&w).await?;
-                    return self.page_shown(address, &w, true).await;
+                    let shown = self.page_shown(address, &w, true).await;
+                    if let Some(hold) = hold.take() {
+                        hold.settle().await;
+                    }
+                    return shown;
                 }
                 Some((_, false)) => before = browsers().await?,
                 None => {}
@@ -2287,9 +2296,6 @@ impl Engine {
         .await?;
         self.check()?;
         let since = crate::tidy::Since::now();
-        let mut hold = theirs
-            .then(|| crate::tidy::Hold::new(&all, &target))
-            .flatten();
         #[cfg(windows)]
         {
             windows::awake::all();
@@ -2370,7 +2376,7 @@ impl Engine {
                 if own {
                     self.keep_in_sight(&w).await?;
                 }
-                if theirs {
+                if hold.as_ref().is_some_and(|h| h.watches()) {
                     // They go on where they were, also while the page still loads.
                     self.lend(&all, &w);
                     self.give_back().await;
@@ -2409,8 +2415,9 @@ impl Engine {
                 break;
             }
         }
-        // The browser shows something of its own first, or is slow. The person goes on all the same.
-        if theirs {
+        // The browser shows something of its own first, or is slow. The person goes on all the same,
+        // unless they went to it themselves.
+        if hold.as_ref().is_some_and(|h| h.watches()) {
             let now = self.live_windows().await?;
             let new = |w: &&V| w["focused"] == true && browser(string(&w["app"]));
             if let Some(w) = now.iter().find(new)
@@ -4101,6 +4108,8 @@ impl Engine {
                 #[cfg(not(test))]
                 let check = system::keyboard_target;
                 let proven = system::front_window();
+                // From here on the cursor is where the agent wants it, unless the person goes there.
+                let begun = Instant::now();
                 let ready = async |behind: u32| -> Result<bool> {
                     let ask = system::ask(behind, move || check(pid, wid));
                     tokio::time::timeout(Duration::from_secs(2), ask).await?
@@ -4241,6 +4250,10 @@ impl Engine {
                         self.check()?;
                         let end = ["ctrl+end", "cmd+down"][usize::from(cfg!(target_os = "macos"))];
                         let sent = system::ask(behind, move || {
+                            #[cfg(target_os = "macos")]
+                            if crate::tidy::person_in(behind, begun) {
+                                return Some(false);
+                            }
                             let _own = crate::tidy::Own::new();
                             system::real_key(pid, proven, end)
                         });
@@ -4259,14 +4272,9 @@ impl Engine {
                     );
                     let (t, total) = (t.to_owned(), t.chars().count());
                     let rx = self.cancel.subscribe();
-                    let begun = Instant::now();
                     let go = move || {
-                        // The person went to that window meanwhile, and types there themselves.
                         #[cfg(target_os = "macos")]
-                        if behind != 0
-                            && system::in_front(behind)
-                            && crate::tidy::native::went(begun)
-                        {
+                        if crate::tidy::person_in(behind, begun) {
                             return false;
                         }
                         let _ = begun;
@@ -4377,6 +4385,10 @@ impl Engine {
                     let press = || {
                         let k = key.to_owned();
                         system::ask(behind, move || {
+                            #[cfg(target_os = "macos")]
+                            if crate::tidy::person_in(behind, begun) {
+                                return Some(false);
+                            }
                             let _own = crate::tidy::Own::new();
                             system::real_key(pid, proven, &k)
                         })
@@ -6048,14 +6060,19 @@ mod tests {
             "API key",
             "Enter code",
             "Code:",
+            "Enter the code we sent you",
+            "Type the code that we just texted to +1 555",
+            "Code sent to your phone",
+            "Enter the code from your authenticator app",
         ] {
-            assert!(private_search(q));
+            assert!(private_search(q), "{q}");
         }
         for q in [
             "Code editor",
             "Postal code",
             "Promo code",
             "Country code",
+            "Code of the item you want",
             "Keynote",
         ] {
             assert!(!private_search(q), "{q}");

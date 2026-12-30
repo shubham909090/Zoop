@@ -7022,10 +7022,17 @@ impl Simple {
             if let Some(at) = again {
                 press["into"] = json!(at);
             }
-            self.engine(press).await?;
+            let sent = self.engine(press).await?;
             self.boxed = None;
             self.on(&window);
             self.cursor = Some(window.clone());
+            // Enter would send what was in it before.
+            if enter && sent["delivery"] == "unknown" {
+                let now = self.read(&window, "", 1).await.unwrap_or_default();
+                bail!(
+                    "The text box says the same as before, so Enter was not pressed. Look if the text is there. If it is, use press_key enter. If not, call type_text again.\n{now}"
+                );
+            }
             window
         };
         if enter {

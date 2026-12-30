@@ -137,6 +137,14 @@ pub fn at_work() -> bool {
     person().is_some_and(|t| t < AT_WORK) || native::full_screen()
 }
 
+/// The person went to this app since then, which gets keys of an agent behind theirs. What is typed
+/// there now would go where they put the cursor.
+#[cfg(target_os = "macos")]
+pub fn person_in(behind: u32, since: Instant) -> bool {
+    behind != 0
+        && crate::system::in_front(behind)
+        && (native::went(since) || person().is_some_and(|p| p < since.elapsed()))
+}
 /// While an agent opens something, its app may put itself in front. The person has their window
 /// back before they notice, and what they type goes on arriving there.
 pub struct Hold {
@@ -167,6 +175,10 @@ impl Hold {
             state,
             watch: Some(watch),
         }
+    }
+    /// Not any more when the person went to another window themselves.
+    pub fn watches(&self) -> bool {
+        self.watch.as_ref().is_some_and(|w| !w.is_finished())
     }
     /// What was opened is there. The person's window is on top when this returns.
     pub async fn settle(mut self) {

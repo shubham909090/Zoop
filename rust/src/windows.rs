@@ -2278,8 +2278,10 @@ pub mod beside {
     /// 11. With only one text in the window that is where it was.
     pub fn out_of_menu(wid: usize) {
         with(|ui| unsafe {
+            let there = || super::front().0 == wid;
             let on = ui.GetFocusedElement().ok()?.CurrentControlType().ok()?;
-            if on != UIA_MenuItemControlTypeId && on != UIA_MenuBarControlTypeId {
+            // Or the person opened a menu in another window just now.
+            if !there() || on != UIA_MenuItemControlTypeId && on != UIA_MenuBarControlTypeId {
                 return None;
             }
             let is = |kind: UIA_CONTROLTYPE_ID| {
@@ -2305,7 +2307,7 @@ pub mod beside {
             let (Some(one), None) = (boxes.next(), boxes.next()) else {
                 return None;
             };
-            one.SetFocus().ok()
+            there().then(|| one.SetFocus().ok())?
         });
     }
     pub fn cursor_to_end() -> bool {
