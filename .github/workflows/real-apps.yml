@@ -208,6 +208,10 @@ jobs:
           if gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p zoop-cli.tgz -D npm; then
             tar -xzf npm/zoop-cli.tgz -C npm; export ZOOP_NPM_CLI="$PWD/npm/package/pairkite.cjs"
           fi
+          # The jobs before had only Accessibility. Pictures of the screen need the second permission.
+          db='/Library/Application Support/com.apple.TCC/TCC.db'
+          sudo sqlite3 "$db" "INSERT OR REPLACE INTO access (service, client, client_type, auth_value, auth_reason, auth_version, indirect_object_identifier) VALUES ('kTCCServiceScreenCapture', 'com.pairkite.zoop.lab', 0, 2, 4, 1, 'UNUSED');"
+          sudo pkill -x tccd || true
           node rust/qa-two.mjs /Applications/Zoop.app/Contents/MacOS/zoop /Applications/Zoop.app/Contents/MacOS/zoop-cli --disposable
       - name: What the screen looks like
         if: always()
