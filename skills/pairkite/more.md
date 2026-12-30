@@ -35,7 +35,7 @@ zoop on "Office PC" tidy
 
 To link a new one, the person presses **Show code** in Zoop on that computer and tells you the code. Run `zoop computers add 7K4M-92QX`; they press Allow there once. This code is made to be given to you and works once. Invites (WH2-…) are not: never ask for those.
 
-**Another person's computer (help session)** — Use the remote instructions below. Without `local` or `on NAME`, CLI operations target the help session, or the only linked computer when there is no session.
+**Another person's computer (help session)** — Use the remote instructions below. Without `local` or `on NAME`, CLI operations target the help session, never a linked computer.
 
 Start with `remote_session` or its CLI equivalent, `--cli session`. After handoff, check `screen` before requesting a capture. If off, the owner chooses **Share screens** on the top bar and enables it. Missing means unknown on older hosts. If the user just asked you to connect or check setup, report the connection state and permissions and wait for their task. A working local agent connection does not imply an approved remote session.
 

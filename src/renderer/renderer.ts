@@ -1075,7 +1075,8 @@ async function startHelping(saved?: { id: string; tag?: string }, retryOf?: stri
           if(message.files===2)connectFiles('helper',current);
           if(message.liveView===1)watcher.connect(m=>current.send(m),message.liveAudio===1);
           showScreens(screens ?? parseScreenState(message.screen));
-          sessionDevice = reconnect ? saved.id : ok.deviceId;
+          // A linked computer needs no saved device any more, so there is none to go back to.
+          sessionDevice = ok.linked ? undefined : reconnect ? saved.id : ok.deviceId;
           a.settle();
           const r = new Recovery({
             role: 'helper',
@@ -1854,16 +1855,18 @@ async function init(): Promise<void> {
     link?.send({t:'control',local,turn,screen});
     addActivity('host-activity',{at:Date.now(),summary:local?'You took control':'Control returned to helper',outcome:'done'});
   });
-  const ended=()=>{
-    const quiet=quietLocal;
+  /** The app ended it itself: ending it again could hit what came after it, like a new invite. */
+  const quietGone=()=>{
     quietLocal=false;
     $('local-now').hidden=true;
-    if(!quiet)return endHosting();
-    void api.host.end();
     if(view==='host-active')show('home');
   };
-  $('active-end').onclick = ended;
-  api.host.onForceEnd(ended);
+  $('active-end').onclick = () => {
+    if(!quietLocal)return endHosting();
+    void api.host.end();
+    quietGone();
+  };
+  api.host.onForceEnd(() => quietLocal ? quietGone() : endHosting());
   $('g-share').onchange=()=>{
     approvalAudio($<HTMLInputElement>('g-share').checked);
     queueMicrotask(()=>{renderMacRows();void checkScreenPermission();});

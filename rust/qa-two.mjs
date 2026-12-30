@@ -173,14 +173,16 @@ await job('the simple tools work on both computers', async () => {
   need(!(await s.call('use_computer', { name: there })).failed, 'cannot go there');
   need(/hello from the other computer/.test(await s.call('read_window', { window: id })), 'does not read there');
   need(!(await s.call('use_computer', { name: 'this computer' })).failed, 'cannot come back');
+  const [no, then] = await Promise.all([s.call('use_computer', { name: 'Nowhere' }), s.call('open_app', { name: editor })]);
+  need(no.failed && then.failed && /Not done/.test(then), 'went on after it could not go there');
   s.end();
 });
-await job('the tools for other computers find the only one', async () => {
+await job('the tools for other computers want its name', async () => {
   const s = session('mcp');
   await s.rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'qa', version: '1' } });
   need(new RegExp(there).test(await s.call('remote_computers')), 'not in the list');
-  need(/"connected": ?true/.test(await s.call('remote_session')), 'not connected');
-  need(/w-\d+/.test(await s.call('remote_windows', {})), 'no windows');
+  need(/"connected": ?true/.test(await s.call('remote_session', { computer: there })), 'not connected');
+  need(/WHICH_COMPUTER/.test(await s.call('remote_windows', {})), 'took one by itself');
   need(/w-\d+/.test(await s.call('remote_windows', { computer: there })), 'no windows by name');
   s.end();
 });

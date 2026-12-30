@@ -367,6 +367,23 @@ const NO_CURSOR: &str = "No text field has keyboard focus";
 const NO_TEXT_BOX: &str = "This window has no text box yet, so nothing was typed.";
 
 pub type Reply = Pin<Box<dyn Future<Output = Result<V>> + Send>>;
+const LOOKS: [&str; 4] = ["read_window", "list_windows", "wait_for", "look"];
+/// Some agents send steps one by one, the next right after the answer to the one before. No model
+/// reads that answer and decides in a quarter of a second.
+const SOON: Duration = Duration::from_millis(250);
+/// The answer to a step that was sent together with the one that failed: it is not done.
+pub fn together(
+    failed: &mut Option<std::time::Instant>,
+    sent: std::time::Instant,
+    name: &str,
+) -> Option<(String, Option<String>, bool)> {
+    if LOOKS.contains(&name) || !failed.is_some_and(|at| sent < at + SOON) {
+        return None;
+    }
+    *failed = Some(std::time::Instant::now());
+    let text = "Not done: the step before this one failed, and this one was sent together with it. See why, then go on one step at a time.";
+    Some((text.to_owned(), None, true))
+}
 pub type Backend = Box<dyn Fn(V) -> Reply + Send + Sync>;
 
 pub fn instructions() -> String {
@@ -2170,19 +2187,14 @@ impl Simple {
         name: &str,
         args: &V,
     ) -> (String, Option<String>, bool) {
-        let looks = matches!(name, "read_window" | "list_windows" | "wait_for" | "look");
-        // Some agents send them one by one, the next right after the answer to the one before. No
-        // model reads that answer and decides in a quarter of a second.
-        let soon = Duration::from_millis(250);
-        if !looks && self.failed.is_some_and(|at| sent < at + soon) {
-            self.failed = Some(std::time::Instant::now());
-            let text = "Not done: the step before this one failed, and this one was sent together with it. See why, then go on one step at a time.";
-            return (text.to_owned(), None, true);
+        let looks = LOOKS.contains(&name);
+        if let Some(refused) = together(&mut self.failed, sent, name) {
+            return refused;
         }
         // Return says yes to whatever is in front.
         let key = arg(args, &["key", "keys"]).to_lowercase();
         let yes = name == "press_key" && ["return", "enter", "space"].contains(&key.trim());
-        if yes && self.came.is_some_and(|at| sent < at + soon) {
+        if yes && self.came.is_some_and(|at| sent < at + SOON) {
             let text = "Not done: the step before this one brought up something new, and this key was sent before you saw it. Read it first (read_window), then press the key if it is right.";
             return (text.to_owned(), None, true);
         }

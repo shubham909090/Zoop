@@ -591,12 +591,9 @@ async fn agent(app: App, raw: &V) -> Result<V> {
     let role = app.state::<State>().lock().unwrap().s.role;
     if matches!(string(&raw["kind"]), "session" | "engine")
         && !matches!(role, Role::Helper | Role::Joining)
-        && let Some(v) = links::the_one(raw)?
+        && let Some(v) = links::say_which(raw)?
     {
-        return match v["on"].as_str() {
-            Some(name) => links::on(&app, name, raw).await,
-            None => Ok(v),
-        };
+        return Ok(v);
     }
     agent_for(app, raw.clone(), None).await
 }
@@ -606,6 +603,7 @@ async fn agent_for(app: App, raw: V, guest: Option<links::Guest>) -> Result<V> {
     let state = app.state::<State>();
     let local = raw["kind"] == "device";
     if let Some(guest) = &guest {
+        links::still(&app, guest, &["see", "apps"])?;
         guest_start(&app, guest).await?;
         if raw["action"] == "start" {
             let mut status = state.lock().unwrap().s.status(true);
@@ -649,7 +647,7 @@ async fn agent_for(app: App, raw: V, guest: Option<links::Guest>) -> Result<V> {
     if local && raw["action"] == "start" {
         // A background launch loads both views shortly after the endpoint opens.
         // A Stop in the meantime bumps the epoch, so this start is dropped.
-        let epoch = state.lock().unwrap().epoch;
+        let mut epoch = state.lock().unwrap().epoch;
         views(&app).await?;
         let trusted = local_trusted();
         let mut hidden = false;
@@ -660,8 +658,9 @@ async fn agent_for(app: App, raw: V, guest: Option<links::Guest>) -> Result<V> {
                 return Ok(c.s.status(true));
             }
             // Only linked computers use this one so far. The owner is asked as always.
-            if c.s.role == Role::Local {
+            if c.s.role == Role::Local && c.epoch == epoch {
                 c.end(&app);
+                epoch = c.epoch;
             }
             ensure!(
                 c.s.role == Role::Idle
@@ -1466,8 +1465,12 @@ async fn dispatch(window: tauri::WebviewWindow, ch: &str, a: &V) -> Result<V> {
     // Agents that need no question start again by themselves. A person who wants help goes first.
     let gives_way = role == Role::Local && c.s.quiet && c.pending.is_empty();
     if gives_way && matches!(ch, "host:invite" | "helper:join") {
+        let own = c.s.own;
         c.end(app);
-        emit(app, "host:forceEnd", V::Null);
+        // The window shows only agents of this computer.
+        if own {
+            emit(app, "host:forceEnd", V::Null);
+        }
     }
     let role = c.s.role;
     if c.repairing && ch == "host:control" && a[0] == false {

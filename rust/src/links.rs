@@ -166,18 +166,17 @@ pub fn my_name() -> String {
 fn about_me() -> V {
     json!({"name":my_name(),"platform":if cfg!(windows) {"win32"} else {"darwin"},"version":VERSION})
 }
-/// The one computer meant by a name, or a part of it that only one has.
+/// The computer with this name, or this id.
 fn meant<'a>(rows: &'a [V], name: &str) -> Result<&'a V> {
+    if let Some(row) = rows.iter().find(|r| r["id"] == name) {
+        return Ok(row);
+    }
     let want = name.trim().to_lowercase();
     let named = |r: &&V| string(&r["name"]).to_lowercase() == want;
     if let Some(row) = rows.iter().find(named) {
         return Ok(row);
     }
-    let part = |r: &&V| !want.is_empty() && string(&r["name"]).to_lowercase().contains(&want);
-    let mut some = rows.iter().filter(part);
-    if let (Some(row), None) = (some.next(), some.next()) {
-        return Ok(row);
-    }
+    // A part of a name may fit another computer after the next change, so it is not enough.
     let all: Vec<_> = rows.iter().map(|r| string(&r["name"])).collect();
     if all.is_empty() {
         bail!(
@@ -185,7 +184,7 @@ fn meant<'a>(rows: &'a [V], name: &str) -> Result<&'a V> {
         );
     }
     bail!(
-        "No linked computer is called \"{}\". There is: {}. (NO_COMPUTER)",
+        "No linked computer is called \"{}\". There is: {}. Nothing was done. (NO_COMPUTER)",
         peer_name(name, "?"),
         all.join(", ")
     )
@@ -251,6 +250,10 @@ struct Work {
     doing: &'static str,
     /// The person said yes for now.
     yes: Option<Instant>,
+    /// The person said no, or nothing, to the last question.
+    no: Option<Instant>,
+    /// One question at a time. What came in meanwhile goes by the same answer.
+    asking: Arc<AsyncMutex<()>>,
     stopped: Option<Instant>,
 }
 type Desk = (Arc<AsyncMutex<Simple>>, Instant);
@@ -563,7 +566,7 @@ async fn answer(app: &App, id: &str, v: &V) -> Result<V> {
         !film,
         "Watching live and recording need a help session: ask the person there to choose Create invite in Zoop. (NEEDS_HELP_SESSION)"
     );
-    guest.need(match op {
+    let key = match op {
         "files" => "files",
         "terminal" | "shell" => "commands",
         "status" | "windows" | "snapshot" | "look" | "team" => "see",
@@ -575,8 +578,11 @@ async fn answer(app: &App, id: &str, v: &V) -> Result<V> {
             _ => "apps",
         },
         _ => "apps",
-    })?;
+    };
+    guest.need(key)?;
     allowed(app, &guest).await?;
+    // That can have taken a while.
+    still(app, &guest, &[key])?;
     let direct = matches!(op, "files" | "terminal" | "shell");
     ensure!(
         direct || !system::locked(),
@@ -735,6 +741,8 @@ fn with_work<T>(app: &App, id: &str, f: impl FnOnce(&mut Work) -> T) -> T {
         busy: 0,
         doing: "",
         yes: None,
+        no: None,
+        asking: Default::default(),
         stopped: None,
     }))
 }
@@ -758,6 +766,23 @@ async fn allowed(app: &App, guest: &Guest) -> Result<()> {
         Some(false) => return Err(stopped()),
         Some(true) => return Ok(()),
         None if guest.lets["ask"] != true => return Ok(()),
+        None => {}
+    }
+    let declined = || {
+        anyhow!(
+            "Nobody at {} pressed Allow. Nothing was done. (NOT_ALLOWED)",
+            my_name()
+        )
+    };
+    let came = Instant::now();
+    let asking = with_work(app, &guest.id, |w| w.asking.clone());
+    let _one = asking.lock().await;
+    match with_work(app, &guest.id, state) {
+        Some(false) => return Err(stopped()),
+        Some(true) => return Ok(()),
+        None if with_work(app, &guest.id, |w| w.no.is_some_and(|at| at >= came)) => {
+            return Err(declined());
+        }
         None => {}
     }
     ensure!(
@@ -785,16 +810,35 @@ async fn allowed(app: &App, guest: &Guest) -> Result<()> {
             told(app);
         }
         Some(2) => {}
-        _ => bail!(
-            "Nobody at {} pressed Allow. Nothing was done. (NOT_ALLOWED)",
-            my_name()
-        ),
+        _ => {
+            with_work(app, &guest.id, |w| w.no = Some(Instant::now()));
+            return Err(declined());
+        }
     }
     with_work(app, &guest.id, |w| {
         w.yes = Some(Instant::now());
         w.last = Instant::now();
         w.stopped = None;
     });
+    Ok(())
+}
+/// Is this still allowed? A step can wait behind others while the person changes their mind.
+pub fn still(app: &App, guest: &Guest, keys: &[&str]) -> Result<()> {
+    let now = Guest {
+        lets: lets_now(&guest.id),
+        ..guest.clone()
+    };
+    for key in keys.iter().filter(|k| guest.lets[**k] == true) {
+        now.need(key)?;
+    }
+    let stopped = with_work(app, &guest.id, |w| {
+        w.stopped.is_some_and(|at| at.elapsed() < STOP_LASTS)
+    });
+    ensure!(
+        !stopped,
+        "The person at {} pressed Stop. Tell your user, and go on only when they say so. (STOPPED_THERE)",
+        my_name()
+    );
     Ok(())
 }
 /// The person at this computer pressed Stop. From now on it asks them first.
@@ -961,9 +1005,10 @@ pub fn tick(app: &App, tidy: bool) {
 
 // ---------------------------------------------------------------- at work elsewhere
 
-/// An agent asks for "the other computer" and there is no help session. A linked one is meant then,
-/// if it is clear which.
-pub fn the_one(v: &V) -> Result<Option<V>> {
+/// An agent asks for "the other computer" and there is no help session. It is told which linked
+/// ones there are. None is taken by itself: a help session that ended a moment ago would turn into
+/// another computer that way.
+pub fn say_which(v: &V) -> Result<Option<V>> {
     let names = names();
     let all: Vec<&str> = names["computers"]
         .as_array()
@@ -971,17 +1016,18 @@ pub fn the_one(v: &V) -> Result<Option<V>> {
         .flatten()
         .map(|c| string(&c["name"]))
         .collect();
-    match all.as_slice() {
-        [] => Ok(None),
-        [one] => Ok(Some(json!({"on":one}))),
-        _ if v["kind"] == "session" && v["handoff"] != true => Ok(Some(
-            json!({"connected":false,"computers":all,"hint":"These computers can be used without an invite. Say which one on every call: computer \"NAME\" in a remote_ tool, or zoop on \"NAME\" COMMAND."}),
-        )),
-        _ => bail!(
-            "Say which computer you mean: {}. Use computer in a remote_ tool, or zoop on \"NAME\" COMMAND. Nothing was done. (WHICH_COMPUTER)",
-            all.join(", ")
-        ),
+    if all.is_empty() {
+        return Ok(None);
     }
+    if v["kind"] == "session" && v["handoff"] != true {
+        return Ok(Some(
+            json!({"connected":false,"computers":all,"hint":"There is no help session. These computers can be used without an invite: say which one on every call, with computer \"NAME\" in a remote_ tool, or zoop on \"NAME\" COMMAND."}),
+        ));
+    }
+    bail!(
+        "There is no help session. To use a linked computer, name it: {}. Use computer in a remote_ tool, or zoop on \"NAME\" COMMAND. Nothing was done. (WHICH_COMPUTER)",
+        all.join(", ")
+    )
 }
 /// A request of an agent here for another computer.
 pub async fn on(app: &App, name: &str, v: &V) -> Result<V> {
@@ -1444,7 +1490,12 @@ async fn be_found(app: &App, ep: &Endpoint, theirs: PublicKey, me: PublicKey) ->
     // The other side can give up meanwhile.
     let may = tokio::select! {
         v = said => v.unwrap_or_default(),
-        _ = caller.c.closed() => bail!("gone"),
+        _ = caller.c.closed() => {
+            if let Some(p) = links(app).pairing.lock().unwrap().as_mut() {
+                p.asks = None;
+            }
+            bail!("gone")
+        }
     };
     if lets(&may).is_null() {
         caller.tell(&json!({"declined":true})).await?;
@@ -1647,33 +1698,24 @@ mod tests {
 
         let rows = book()?.rows().to_vec();
         assert_eq!(meant(&rows, "office pc")?["id"], "one");
-        assert_eq!(meant(&rows, "PC 2")?["id"], "two");
-        assert!(
-            meant(&rows, "office")
-                .unwrap_err()
-                .to_string()
-                .contains("Office PC 2")
-        );
+        assert_eq!(meant(&rows, "two")?["name"], "Office PC 2");
+        // Never a guess: after a new name the old one would mean another computer.
+        assert!(meant(&rows, "PC 2").is_err());
+        let no = meant(&rows, "office").unwrap_err().to_string();
+        assert!(no.contains("Office PC 2"));
         assert!(meant(&rows, "").is_err() && meant(&[], "x").is_err());
         Ok(())
     }
     #[test]
-    fn an_agent_without_a_name_of_a_computer_gets_the_only_one_or_a_question() -> Result<()> {
+    fn no_computer_is_taken_by_itself() -> Result<()> {
         let windows = json!({"kind":"engine","request":{"op":"windows"}});
-        assert!(the_one(&windows)?.is_none());
+        assert!(say_which(&windows)?.is_none());
         changed(|b| b.put("one", &json!({"name":"Office PC"}), Some(full()), None))?;
-        assert_eq!(the_one(&windows)?, Some(json!({"on":"Office PC"})));
-        changed(|b| b.put("two", &json!({"name":"Laptop"}), Some(full()), None))?;
-        assert!(
-            the_one(&windows)
-                .unwrap_err()
-                .to_string()
-                .ends_with("(WHICH_COMPUTER)")
-        );
-        assert_eq!(
-            the_one(&json!({"kind":"session"}))?.unwrap()["connected"],
-            false
-        );
+        // Also not the only one: maybe a help session has just ended.
+        let no = say_which(&windows).unwrap_err().to_string();
+        assert!(no.contains("Office PC") && no.ends_with("(WHICH_COMPUTER)"));
+        let session = say_which(&json!({"kind":"session"}))?.unwrap();
+        assert_eq!((&session["connected"], &session["computers"][0]), (&json!(false), &json!("Office PC")));
         Ok(())
     }
     #[test]

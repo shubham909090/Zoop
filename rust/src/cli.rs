@@ -670,9 +670,15 @@ fn skill(target: &str) -> Result<()> {
     println!("{}", path.display());
     Ok(())
 }
-/// The computers that let this one use them: name, and whether it runs Windows. The app keeps the
-/// list, and it does not have to run for this.
-fn linked() -> Vec<(String, bool)> {
+/// A computer that lets this one use it. Its name can change, its id does not.
+#[derive(Clone)]
+struct Far {
+    id: String,
+    name: String,
+    windows: bool,
+}
+/// All of them. The app keeps the list, and it does not have to run for this.
+fn linked() -> Vec<Far> {
     let read = || -> Result<V> {
         let file = profile_home()?.join("computers.json");
         Ok(serde_json::from_slice(&fs::read(file)?)?)
@@ -680,8 +686,16 @@ fn linked() -> Vec<(String, bool)> {
     let book = read().unwrap_or_default();
     let rows = book["computers"].as_array().into_iter().flatten();
     rows.filter(|r| r["uses"].is_object())
-        .map(|r| (string(&r["name"]).to_owned(), r["platform"] == "win32"))
+        .map(|r| Far {
+            id: string(&r["id"]).to_owned(),
+            name: string(&r["name"]).to_owned(),
+            windows: r["platform"] == "win32",
+        })
         .collect()
+}
+fn names_of(all: &[Far]) -> String {
+    let names: Vec<_> = all.iter().map(|f| f.name.as_str()).collect();
+    names.join(", ")
 }
 /// `zoop mcp local` for one connection. Calls run one at a time: each answer shows the
 /// window the next call acts on.
@@ -691,11 +705,12 @@ struct Local {
     desk: tokio::sync::Mutex<simple::Simple>,
     place: std::sync::Mutex<Place>,
 }
-/// Where the steps go now, and which computers were used on the way. None is this one.
+/// Where the steps go now, and which computers were used on the way, by id. None is this one.
 #[derive(Default)]
 struct Place {
     now: Option<String>,
     been: Vec<Option<String>>,
+    failed: Option<std::time::Instant>,
 }
 impl Place {
     fn visit(&mut self, place: &Option<String>) {
@@ -709,7 +724,19 @@ impl Local {
     fn now(&self) -> Option<String> {
         self.place.lock().unwrap().now.clone()
     }
+    /// What was sent together with a step that failed was meant for after that step, maybe even
+    /// for another computer. So it is not done.
     async fn step(&self, sent: std::time::Instant, name: &str, args: &V) -> Told {
+        if let Some(refused) = simple::together(&mut self.place.lock().unwrap().failed, sent, name) {
+            return refused;
+        }
+        let done = self.act(sent, name, args).await;
+        if done.2 {
+            self.place.lock().unwrap().failed = Some(std::time::Instant::now());
+        }
+        done
+    }
+    async fn act(&self, sent: std::time::Instant, name: &str, args: &V) -> Told {
         let word = |keys: &[&str]| -> Option<String> {
             let v = keys.iter().find_map(|k| args[*k].as_str())?.trim();
             (!v.is_empty()).then(|| v.to_owned())
@@ -755,10 +782,14 @@ impl Local {
         let Some(on) = place else {
             return self.desk.lock().await.call_sent(sent, name, args).await;
         };
+        let Some(Far { name: at, .. }) = linked().into_iter().find(|f| f.id == *on) else {
+            let text = "The computer you were on is not linked any more. Nothing was done. Tell the user, or call use_computer to go on with another one.";
+            return (text.to_owned(), None, true);
+        };
         let tool = json!({"tool":{"name":name,"arguments":args},"agent":self.agent,"waited":sent.elapsed().as_millis() as u64});
         match local_call(json!({"on":on,"request":tool})).await {
             Ok(v) => (
-                format!("[{on}] {}", string(&v["text"])),
+                format!("[{at}] {}", string(&v["text"])),
                 v["picture"].as_str().map(str::to_owned),
                 v["failed"] == true,
             ),
@@ -767,11 +798,11 @@ impl Local {
     }
     /// From here on the steps go to this computer.
     async fn go(&self, name: String) -> Result<String> {
-        let Some((name, windows)) = which(&name)? else {
+        let Some(Far { id, name, windows }) = which(&name)? else {
             self.place.lock().unwrap().now = None;
             return Ok("You are on this computer again.".to_owned());
         };
-        let at = local_call(json!({"on":name,"request":{"kind":"session"}})).await?;
+        let at = local_call(json!({"on":id,"request":{"kind":"session"}})).await?;
         ensure!(
             at["connected"] == true,
             "{}",
@@ -783,7 +814,7 @@ impl Local {
             at["stage"] != "locked",
             "{name} is locked, so its apps cannot be used. Tell the user to unlock it. Copying files may still work."
         );
-        self.place.lock().unwrap().now = Some(name.clone());
+        self.place.lock().unwrap().now = Some(id);
         let (system, key) = if windows {
             ("Windows", "ctrl")
         } else {
@@ -802,7 +833,7 @@ impl Local {
         ensure!(!path.is_empty(), "Give the full path of the file.");
         let now = self.now();
         let place = |said: Option<String>| match said {
-            Some(name) => Ok(which(&name)?.map(|(name, _)| name)),
+            Some(name) => Ok(which(&name)?.map(|f| f.id)),
             None => Ok::<_, anyhow::Error>(now.clone()),
         };
         let (from, to) = (place(places.0)?, place(places.1)?);
@@ -836,7 +867,11 @@ impl Local {
             }
             _ => bail!("Say which computer it goes to, or comes from: to or from."),
         };
-        let name = |p: &Option<String>| p.clone().unwrap_or_else(|| "this computer".to_owned());
+        let all = linked();
+        let name = |p: &Option<String>| match p {
+            Some(id) => all.iter().find(|f| f.id == *id).map(|f| f.name.clone()).unwrap_or_default(),
+            None => "this computer".to_owned(),
+        };
         Ok(format!(
             "Copied from {} to {}: {}",
             name(&from),
@@ -846,7 +881,7 @@ impl Local {
     }
 }
 /// The computer a name means. None is this one.
-fn which(name: &str) -> Result<Option<(String, bool)>> {
+fn which(name: &str) -> Result<Option<Far>> {
     let want = name.trim().to_lowercase();
     let here = [
         "this computer",
@@ -863,26 +898,19 @@ fn which(name: &str) -> Result<Option<(String, bool)>> {
         return Ok(None);
     }
     let all = linked();
-    let same = |(n, _): &&(String, bool)| n.to_lowercase() == want;
-    let part = |(n, _): &&(String, bool)| n.to_lowercase().contains(&want);
-    let some: Vec<_> = all.iter().filter(part).collect();
-    let one = all
-        .iter()
-        .find(same)
-        .or(if some.len() == 1 { Some(some[0]) } else { None });
-    let names: Vec<_> = all.iter().map(|(n, _)| n.as_str()).collect();
+    // The whole name only: a part of it can fit another computer tomorrow.
+    let one = all.iter().find(|f| f.name.to_lowercase() == want);
     one.cloned().map(Some).with_context(|| {
         format!(
-            "There is no computer called \"{name}\". There is: this computer, {}.",
-            names.join(", ")
+            "There is no computer called \"{name}\". There is: this computer, {}. Nothing was done.",
+            names_of(&all)
         )
     })
 }
 /// The two tools for other computers. They are only there when there is one.
-fn far_tools(all: &[(String, bool)]) -> Vec<V> {
-    let names: Vec<&str> = all.iter().map(|(n, _)| n.as_str()).collect();
+fn far_tools(all: &[Far]) -> Vec<V> {
     let text = |d: &str| json!({"type":"string","description":d});
-    let which = format!("this computer, {}", names.join(", "));
+    let which = format!("this computer, {}", names_of(all));
     vec![
         json!({"name":"use_computer","description":format!("Work on another computer of the user. All steps after this happen there. There is: {which}."),
             "inputSchema":{"type":"object","properties":{"name":text("Its name, or: this computer")},"required":["name"]}}),
@@ -929,13 +957,13 @@ async fn local_rpc(l: &Local, m: V, sent: std::time::Instant) -> V {
     json!({"jsonrpc":"2.0","id":id,"result":result})
 }
 fn far_words(text: String) -> String {
-    let names: Vec<_> = linked().into_iter().map(|(n, _)| n).collect();
-    if names.is_empty() {
+    let all = linked();
+    if all.is_empty() {
         return text;
     }
     format!(
         "{text}\nThe user has more computers: {}. To work on one, call use_computer first.",
-        names.join(", ")
+        names_of(&all)
     )
 }
 fn protocol_version(params: &V) -> &str {
@@ -974,9 +1002,9 @@ async fn rpc(p: &V, m: V) -> V {
             for t in tools.as_array_mut().unwrap() {
                 t.as_object_mut().unwrap().remove("template");
             }
-            let all: Vec<_> = linked().into_iter().map(|(n, _)| n).collect();
+            let all = linked();
             if !all.is_empty() {
-                let computer = json!({"type":"string","description":format!("The linked computer to use, no invite needed: {}. Leave out for a help session, or when only one is linked.", all.join(", "))});
+                let computer = json!({"type":"string","description":format!("The linked computer to use, no invite needed: {}. Leave out only for a help session with another person.", names_of(&all))});
                 for t in tools.as_array_mut().unwrap() {
                     if !matches!(string(&t["name"]), "local_history" | "remote_admin") {
                         t["inputSchema"]["properties"]["computer"] = computer.clone();
@@ -1723,5 +1751,22 @@ mod tests {
             .map(String::from)
             .to_vec();
         assert!(parse_command(&bad).is_err());
+    }
+}
+#[tokio::test]
+async fn what_was_sent_with_a_failed_move_is_not_done_where_it_was() {
+    let hands = |_: V| -> simple::Reply { panic!("this must not reach any computer") };
+    let l = Local {
+        vision: false,
+        agent: "a".into(),
+        desk: tokio::sync::Mutex::new(simple::Simple::new(Box::new(hands), "a".into())),
+        place: Default::default(),
+    };
+    let sent = std::time::Instant::now();
+    let no = l.step(sent, "use_computer", &json!({"name":"Nowhere at all"})).await;
+    assert!(no.2 && no.0.contains("Nowhere at all"), "{}", no.0);
+    for name in ["open_app", "type_text", "use_computer", "clean_up"] {
+        let then = l.step(sent, name, &json!({"name":"this computer"})).await;
+        assert!(then.2 && then.0.starts_with("Not done"), "{name}: {}", then.0);
     }
 }
