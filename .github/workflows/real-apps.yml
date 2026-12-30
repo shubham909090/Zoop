@@ -70,7 +70,12 @@ jobs:
           Start-Sleep 8
           Get-Process | Where-Object MainWindowTitle | Format-Table Id, ProcessName, MainWindowTitle -AutoSize
           Get-ChildItem "$env:APPDATA\Zoop Lab"
-          Get-Process zoop | Stop-Process -Force
+          # The same again while Zoop runs: an older one is replaced without asking anything.
+          $again = Start-Process setup/Zoop-Setup-x64.exe -ArgumentList /S -Wait -PassThru
+          if ($again.ExitCode -ne 0 -and (Select-String -Quiet -Path rust/installer.nsi -Pattern 'inuse:')) { throw "Setup over a running Zoop: $($again.ExitCode)" }
+          "Setup over a running Zoop: $($again.ExitCode), still running: $(@(Get-Process zoop -ErrorAction SilentlyContinue).Count)"
+          if ((Get-Item "$app\zoop.exe").Length -lt 1MB -or !(Test-Path "$app\cli\zoop.exe")) { throw 'Files are missing after the second setup' }
+          Get-Process zoop -ErrorAction SilentlyContinue | Stop-Process -Force
           Start-Sleep 1
           $p = "$env:APPDATA\Zoop Lab\preferences.json"
           if (Test-Path $p) { Get-Content $p }
