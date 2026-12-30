@@ -397,7 +397,25 @@ int main(int c, char **v) { @autoreleasepool {
     usleep(2000);
   } }
 } return 0; }`;
-if (!win) {
+const WATCH_WINDOWS = `Add-Type @'
+using System; using System.Text; using System.Threading; using System.Diagnostics; using System.Runtime.InteropServices;
+public static class Watch {
+  [DllImport("user32")] static extern IntPtr GetForegroundWindow();
+  [DllImport("user32", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32")] static extern void keybd_event(byte k, byte s, uint f, UIntPtr e);
+  public static void Run(int ms) {
+    keybd_event(0x87, 0, 0, UIntPtr.Zero); keybd_event(0x87, 0, 2, UIntPtr.Zero);
+    var t = Stopwatch.StartNew(); var was = IntPtr.Zero;
+    while (t.ElapsedMilliseconds < ms) {
+      var h = GetForegroundWindow();
+      if (h != was && h != IntPtr.Zero) { var b = new StringBuilder(200); GetClassName(h, b, 200); Console.WriteLine(t.ElapsedMilliseconds + " " + h + " " + b); Console.Out.Flush(); was = h; }
+      Thread.Sleep(2);
+    }
+  }
+}
+'@
+[Watch]::Run(9000)`;
+{
   const watch = join(box, 'watch');
   const chrome = 'Google Chrome';
   session.env = back;
@@ -405,10 +423,11 @@ if (!win) {
   await local.rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'qa', version: '1' } });
   /** How long something else than the window of the person was to be seen while a page opened. */
   const away = async (url) => {
-    const p = spawn(watch, ['9']);
+    const p = win ? spawn('powershell', ['-NoProfile', '-Command', WATCH_WINDOWS]) : spawn(watch, ['9']);
     let out = '';
     p.stdout.on('data', (d) => (out += d));
     const over = new Promise((ok) => p.on('close', ok));
+    await until(() => out, 30, 'the watch does not start');
     await pause(2500);
     need(!(await local.call('open_website', { url, browser: chrome })).failed, 'the page did not open');
     await over;
@@ -417,12 +436,15 @@ if (!win) {
     const last = lines.at(-1)[1] === lines[0][1];
     return { last, ms: lines.reduce((sum, [t, who], i) => sum + (who === lines[0][1] ? 0 : (lines[i + 1]?.[0] ?? 9000) - t), 0) };
   };
-  for (const [who, before] of [['another app', () => execFileSync('open', ['-a', 'TextEdit'])], ['the same browser', () => execFileSync('open', ['-a', chrome, 'https://example.com/?of-the-person'])]])
+  // An app started just now has the front, on both.
+  const show = (what, ...args) => (win ? execFileSync('cmd', ['/c', 'start', '', what, ...args]) : execFileSync('open', ['-a', what, ...args]));
+  const [notes, browser] = win ? ['notepad', 'chrome'] : ['TextEdit', chrome];
+  for (const [who, before] of [['another app', () => show(notes)], ['the same browser', () => show(browser, 'https://example.com/?of-the-person')]])
     await job(`a page opens, and the person goes on in ${who}`, async () => {
-      if (!existsSync(watch)) {
+      if (!existsSync(`${watch}.m`)) {
         writeFileSync(`${watch}.m`, WATCH);
-        execFileSync('clang', ['-w', '-fobjc-arc', '-framework', 'Cocoa', '-framework', 'Carbon', `${watch}.m`, '-o', watch]);
-        execFileSync('open', ['-a', chrome, 'https://example.com/?first']);
+        if (!win) execFileSync('clang', ['-w', '-fobjc-arc', '-framework', 'Cocoa', '-framework', 'Carbon', `${watch}.m`, '-o', watch]);
+        show(browser, 'https://example.com/?first');
         await pause(10_000);
       }
       const times = [];
