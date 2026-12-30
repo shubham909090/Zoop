@@ -306,7 +306,11 @@ export async function standalone(args: string[], version: string,space?:string) 
     return standalone(args.slice(2),version,args[1]);
   }
   const [target, action] = args;
-  if (target === 'join' && args.length === 1) return joinPeer(space);
+  if (target === 'join' && args.length === 1) {
+    await joinPeer(space);
+    // Sockets of the session that just ended would keep this open for good.
+    process.exit(0);
+  }
   if (target === 'here' && action === 'start' && args.length<=3) return local(args[2]);
   if (target === 'archive') return archive(args.slice(1),space);
   if (target === 'watch' && args.length === 1) {

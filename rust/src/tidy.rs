@@ -2400,16 +2400,27 @@ impl Engine {
         }
         Some(w.clone())
     }
-    /// Its address once it is loaded. Slow sites get some seconds.
-    pub async fn page_ready(&self, w: &V) -> Result<(String, bool)> {
+    /// Its address once it is loaded. Slow sites get some seconds. A browser that nobody read for a
+    /// while describes all its pages first, and tells nothing of this one until it is done.
+    pub async fn page_ready(&self, w: &V, own: bool) -> Result<(String, bool)> {
         let (pid, wid) = (pid_of(w), number(string(&w["windowId"])));
+        #[cfg(windows)]
+        let _ = own;
         let start = Instant::now();
         let mut last = String::new();
         for i in 0.. {
             self.check()?;
             // Chrome tells nothing of a page behind other windows until it is asked for it.
             if last.is_empty() && i % 8 == 0 {
-                blocking(move || system::ax_wake(pid, wid)).await?;
+                blocking(move || {
+                    // It did not answer yet when its window came up.
+                    #[cfg(target_os = "macos")]
+                    if own {
+                        native::peek(pid, wid);
+                    }
+                    system::ax_wake(pid, wid);
+                })
+                .await?;
             }
             let (at, loaded) = blocking(move || native::page(pid, wid))
                 .await?
@@ -2419,7 +2430,12 @@ impl Engine {
             if page && loaded && at == last {
                 return Ok((at, true));
             }
-            if start.elapsed() > Duration::from_secs(10) {
+            let most = if at.is_empty() && native::window_there(wid) {
+                20
+            } else {
+                10
+            };
+            if start.elapsed() > Duration::from_secs(most) {
                 return Ok((if page { at } else { String::new() }, false));
             }
             last = at;

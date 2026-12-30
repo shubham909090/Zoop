@@ -2130,8 +2130,8 @@ impl Engine {
         })))
     }
     /// The window a page was opened in, once the page is there.
-    async fn page_shown(&self, address: &str, w: &V) -> Result<V> {
-        let (url, loaded) = self.page_ready(w).await?;
+    async fn page_shown(&self, address: &str, w: &V, own: bool) -> Result<V> {
+        let (url, loaded) = self.page_ready(w, own).await?;
         Ok(
             json!({"ok":true,"app":address,"windows":[w],"window":w,"url":url,"loaded":loaded,
             "next":if loaded {"The page is open in this browser window. Read it."} else {"The page opened in this browser window and is still loading."}}),
@@ -2192,15 +2192,22 @@ impl Engine {
             match self.own_window(r, &target, pids[0]).await? {
                 Some((w, true)) => {
                     self.keep_in_sight(&w).await?;
-                    return self.page_shown(address, &w).await;
+                    return self.page_shown(address, &w, true).await;
                 }
                 Some((_, false)) => before = browsers().await?,
                 None => {}
             }
         }
         let of = pids.clone();
+        let chromium = system::chromium(&target);
         tokio::task::spawn_blocking(move || {
-            of.into_iter().for_each(crate::tidy::native::tabs_remember)
+            for pid in of {
+                crate::tidy::native::tabs_remember(pid);
+                // It describes its pages some seconds after it is asked: the page loads meanwhile.
+                if chromium {
+                    system::ax_ask(pid);
+                }
+            }
         })
         .await?;
         self.check()?;
@@ -2283,7 +2290,7 @@ impl Engine {
                     self.lend(&all, &w);
                     self.give_back().await;
                 }
-                return self.page_shown(address, &w).await;
+                return self.page_shown(address, &w, own).await;
             }
             // Safari opens no second tab for the page that it shows already.
             if !starts
@@ -2292,7 +2299,7 @@ impl Engine {
                 && started.elapsed() > Duration::from_millis(1000)
                 && let Some(w) = self.page_there(r, &wins).await?
             {
-                return self.page_shown(address, &w).await;
+                return self.page_shown(address, &w, false).await;
             }
             wins.retain(|w| {
                 before
@@ -2318,7 +2325,7 @@ impl Engine {
             && !system::chromium(&target)
             && let Some(w) = self.page_there(r, &browsers().await?).await?
         {
-            return self.page_shown(address, &w).await;
+            return self.page_shown(address, &w, false).await;
         }
         Ok(json!({"ok":true,"app":address,"windows":wins,
             "next":if wins.is_empty() {"Opened. No browser window changed its title yet: list windows and read the browser."} else {"The page opened in this browser window. Read it; it may still be loading."}}))
@@ -2445,9 +2452,10 @@ impl Engine {
             let again = match &done {
                 Ok(d) if news(string(&d["url"])) => true,
                 Ok(d) if d["window"].is_object() && d["loaded"] != true => {
-                    let there = |w: &V| w["windowId"] == d["window"]["windowId"];
-                    !self.read_list().await?.iter().any(there)
-                        && crate::tidy::person().is_none_or(|p| p > since.elapsed())
+                    // A browser that is busy is in no list for a while, with its window still there.
+                    !crate::tidy::native::window_there(crate::tidy::number(string(
+                        &d["window"]["windowId"],
+                    ))) && crate::tidy::person().is_none_or(|p| p > since.elapsed())
                 }
                 _ => false,
             };
