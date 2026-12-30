@@ -206,8 +206,9 @@ impl Hold {
         }
         // They work in that very app: then only its new window gives way.
         let (same, newest) = (native::took_front(&app, 0), native::newest_window());
-        // Another window of that app counts only when it came up over theirs just now.
-        let first = !same && native::top().0 == wid;
+        // Another window of that app counts only when it came up over theirs just now. A question
+        // of their app that lies on their window is a window of its own.
+        let first = !same && native::top().1 == pid;
         let over = move || {
             let (top, of, called) = native::top();
             let theirs = !same && of == pid;

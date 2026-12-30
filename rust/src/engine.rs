@@ -2826,6 +2826,7 @@ impl Engine {
                     self.launched(r, name, &before, &wins, since);
                     if behind && let Some(w) = wins.first() {
                         self.lend(&theirs, w);
+                        self.give_back().await;
                     }
                     #[cfg(target_os = "macos")]
                     if let Some(hold) = hold.take() {
@@ -2835,7 +2836,7 @@ impl Engine {
                         "next":if wins.is_empty() {"Opened, but no window yet: it may be loading or run without one. List windows again before acting."} else {"Use one of these window IDs."}}));
                 }
                 // Some apps make their first window only when they come to the front.
-                if !asked && started.elapsed() > Duration::from_millis(1500) {
+                if !asked && started.elapsed() > Duration::from_millis(2500) {
                     asked = true;
                     if self.pause().await.is_ok() {
                         theirs = self.read_list().await?;
