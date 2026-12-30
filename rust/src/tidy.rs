@@ -2718,6 +2718,7 @@ pub mod native {
         fn zoop_took_front(app: *const c_char, to: u32) -> i32;
         fn zoop_new_on_top(newest: u32, not: u32) -> i32;
         fn zoop_give_front(pid: u32, wid: u32) -> i32;
+        fn zoop_system_asks() -> i32;
         fn zoop_went(seconds: f64) -> i32;
         fn zoop_copies() -> std::ffi::c_long;
         fn zoop_only(pid: u32, wid: u32, x: f64, y: f64) -> i32;
@@ -2935,6 +2936,10 @@ pub mod native {
     /// A window made after this one lies over all others, and is not of the app `not`.
     pub fn new_on_top(newest: usize, not: u32) -> bool {
         unsafe { zoop_new_on_top(newest as u32, not) == 1 }
+    }
+    /// A question of macOS itself is on the screen. No app comes to the front until it is answered.
+    pub fn system_asks() -> bool {
+        unsafe { zoop_system_asks() == 1 }
     }
     pub fn give_front(pid: u32, wid: usize) -> bool {
         unsafe { zoop_give_front(pid, wid as u32) == 1 }

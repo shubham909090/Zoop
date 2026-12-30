@@ -1695,6 +1695,15 @@ int zoop_new_on_top(unsigned int newest, unsigned int not) {
         return 0;
     }
 }
+// A question of macOS itself is on the screen, like the monthly one about recording it. As long as it
+// is, no app can come to the front.
+int zoop_system_asks(void) {
+    @autoreleasepool {
+        NSArray *rows = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly|kCGWindowListExcludeDesktopElements,kCGNullWindowID));
+        for (NSDictionary *item in rows) if ([item[(id)kCGWindowOwnerName] isEqual:@"UserNotificationCenter"]) return 1;
+        return 0;
+    }
+}
 // This window has the front and the keyboard again, at once.
 int zoop_give_front(unsigned int pid, unsigned int wid) {
     static OSStatus (*set)(ProcessSerialNumber *, uint32_t, uint32_t), (*post)(ProcessSerialNumber *, uint8_t *);

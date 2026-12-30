@@ -1467,6 +1467,16 @@ impl Engine {
             Some(own) if steps.is_some_and(|s| !s.is_empty() && s.iter().all(asked)) => own.quiet(),
             own => drop(own),
         }
+        #[cfg(target_os = "macos")]
+        if done
+            .as_ref()
+            .is_err_and(|e| e.to_string().contains("did not become frontmost"))
+            && tokio::task::spawn_blocking(crate::tidy::native::system_asks).await?
+        {
+            bail!(
+                "macOS is asking its user something, in front of everything else on that Mac, so nothing was sent. Only the person there can answer it. Tell your user, then try again. (OWNER_INPUT_REQUIRED)"
+            );
+        }
         done
     }
     /// Where a template for a new document is, once it can be seen. The list of them makes new ones
