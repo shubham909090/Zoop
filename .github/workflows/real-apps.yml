@@ -23,6 +23,9 @@ on:
         type: choice
         options: [macos-15, macos-26]
         default: macos-15
+      only:
+        description: Only the jobs with these words in their name (two computers are always checked)
+        default: ''
       cost:
         description: Also measure what Zoop costs at rest (12 minutes more)
         type: boolean
@@ -67,7 +70,12 @@ jobs:
           Start-Sleep 8
           Get-Process | Where-Object MainWindowTitle | Format-Table Id, ProcessName, MainWindowTitle -AutoSize
           Get-ChildItem "$env:APPDATA\Zoop Lab"
-          Get-Process zoop | Stop-Process -Force
+          # The same again while Zoop runs: an older one is replaced without asking anything.
+          $again = Start-Process setup/Zoop-Setup-x64.exe -ArgumentList /S -Wait -PassThru
+          if ($again.ExitCode -ne 0 -and (Select-String -Quiet -Path rust/installer.nsi -Pattern 'inuse:')) { throw "Setup over a running Zoop: $($again.ExitCode)" }
+          "Setup over a running Zoop: $($again.ExitCode), still running: $(@(Get-Process zoop -ErrorAction SilentlyContinue).Count)"
+          if ((Get-Item "$app\zoop.exe").Length -lt 1MB -or !(Test-Path "$app\cli\zoop.exe")) { throw 'Files are missing after the second setup' }
+          Get-Process zoop -ErrorAction SilentlyContinue | Stop-Process -Force
           Start-Sleep 1
           $p = "$env:APPDATA\Zoop Lab\preferences.json"
           if (Test-Path $p) { Get-Content $p }
@@ -93,10 +101,11 @@ jobs:
         shell: pwsh
         env:
           RAW: raw
+          ONLY: ${{ inputs.only }}
         run: |
           # This computer now and then opens a window of its own that asks to update WSL.
-          $watch = 'while (1) { Get-Process wsl -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 1 }'
-          Start-Process pwsh -WindowStyle Hidden -ArgumentList '-NoProfile', '-Command', $watch
+          $watch = 'while (1) { Get-Process wsl, WindowsTerminal -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq "wsl" -or $_.MainWindowTitle -like "*wsl.exe*" } | Stop-Process -Force; Start-Sleep -Milliseconds 300 }'
+          Start-Process pwsh -WindowStyle Hidden -ArgumentList '-NoProfile', '-EncodedCommand', ([Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($watch)))
           node rust/qa-real-apps.mjs "$env:LOCALAPPDATA\Programs\Zoop\cli\zoop.exe" --disposable
       - name: Two computers
         if: always()
@@ -182,6 +191,7 @@ jobs:
       - name: Real apps
         env:
           RAW: raw
+          ONLY: ${{ inputs.only }}
         run: node rust/qa-real-apps.mjs /Applications/Zoop.app/Contents/MacOS/zoop-cli --disposable
       - name: Two computers
         if: always()
