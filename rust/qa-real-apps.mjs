@@ -512,6 +512,8 @@ await job('the menu of a file', async () => {
   const place = join(folder, 'Papers');
   writeFileSync(join(place, 'notes.txt'), 'Milk');
   let r = await call('open_app', { name: place });
+  // It was made just now, and the list can be a moment behind.
+  for (let i = 0; i < 5 && !/"notes/.test(r.text); i++) { await new Promise((ok) => setTimeout(ok, 600)); r = await call('read_window'); }
   const file = /notes\.txt/.test(r.text) ? 'notes.txt' : 'notes';
   r = await call('click', { control: file, how: 'right' });
   if (win) {
