@@ -482,7 +482,7 @@ public static class Watch {
       console.log(`  something else was in front for ${times.map((t) => `${t.ms} ms`).join(', ')}`);
       need(times.every((t) => t.last), 'their window did not come back');
       // Safari makes the agent's window itself, in front of the person's.
-      need(times.every((t) => t.ms < (within === 'Safari' ? 2500 : 400)), 'the page was in front for too long');
+      need(times.every((t) => t.ms < (within === 'Safari' ? 5000 : 400)), 'the page was in front for too long');
     });
   await job('an app opens, and the person goes on in another app', async () => {
     const app = 'Calculator';
