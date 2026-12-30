@@ -44,13 +44,21 @@ int zoop_locked(void) {
     if (!s || ![s[(__bridge NSString *)kCGSessionOnConsoleKey] boolValue]) return 1;
     return [s[@"CGSSessionScreenIsLocked"] boolValue] ? 1 : 0;
 }
+// Since macOS 27.3 a person can let an app control only some others, and AXIsProcessTrusted says yes
+// to that too. The words for "all apps" are looked up, so that this builds and runs on older ones.
+static bool zoop_trusted(bool ask) {
+    CFStringRef const *target = dlsym(RTLD_DEFAULT, "kAXTrustedCheckOptionTargetBundleIdentifier");
+    CFStringRef const *all = dlsym(RTLD_DEFAULT, "kAXTrustedCheckTargetAllApplications");
+    NSMutableDictionary *options = [@{(__bridge NSString *)kAXTrustedCheckOptionPrompt: @(ask)} mutableCopy];
+    if (target && *target && all && *all) options[(__bridge NSString *)*target] = (__bridge NSString *)*all;
+    return AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)options);
+}
+/// 0: no app, 1: only the ones the person chose, 2: all.
+int zoop_access(void) { return zoop_trusted(false) ? 2 : AXIsProcessTrusted() ? 1 : 0; }
 void zoop_request_access(void) {
     static dispatch_once_t prompt;
     dispatch_once(&prompt, ^{
-        if (!AXIsProcessTrusted()) {
-            NSDictionary *options = @{(__bridge NSString *)kAXTrustedCheckOptionPrompt: @YES};
-            AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)options);
-        }
+        if (zoop_access() < 2) zoop_trusted(true);
     });
 }
 void *zoop_presence(void (*event)(int)) {

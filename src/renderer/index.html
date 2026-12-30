@@ -82,11 +82,11 @@
           <svg class="ax-off" viewBox="0 0 16 16"><circle cx="8" cy="8" r="8" /><path d="M8 4.4v4.4M8 11.4v.2" /></svg>
           <span class="ax-wait"></span>
         </span>
-        <span id="ax-title" role="status" aria-describedby="ax-text">Checking Accessibility…</span>
+        <span id="ax-title" role="status" aria-describedby="ax-text">Checking app control…</span>
         <button class="link" id="ax-button" hidden>Open Settings</button>
         <span class="sep" id="ax-sep" aria-hidden="true" hidden></span>
         <button class="link quiet" id="ax-relaunch" aria-describedby="ax-text" hidden>Relaunch</button>
-        <span class="sr-only" id="ax-text"></span>
+        <small id="ax-text"></small>
       </div>
       <div class="perm-rows" id="perm-rows" hidden>
       <div class="ax" id="screen-perm-row" data-tone="checking">
@@ -404,7 +404,7 @@
             <input type="checkbox" class="switch" id="g-view" checked />
           </label>
           <div class="mac-access" id="g-access" hidden>
-            <span>macOS needs Accessibility to read apps.</span>
+            <span>macOS has to let Zoop use apps. <small id="g-ax-steps"></small></span>
             <button type="button" class="link" id="g-ax">Open Settings</button>
           </div>
           <label class="grant risk">
@@ -507,7 +507,7 @@
             <input type="checkbox" class="switch" id="a-view" />
           </label>
           <div class="mac-access" id="a-access" hidden>
-            <span>macOS needs Accessibility to read apps.</span>
+            <span>macOS has to let Zoop use apps. <small id="a-ax-steps"></small></span>
             <button type="button" class="link" id="a-ax">Open Settings</button>
           </div>
           <label class="grant risk">

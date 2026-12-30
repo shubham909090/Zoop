@@ -216,18 +216,23 @@ async function macAccess(binary: string, extra: Record<string, string>) {
   };
   if (granted()) return;
   const app = hostApp();
-  const major = Number(execFileSync('/usr/bin/sw_vers', ['-productVersion'], { encoding: 'utf8' }).split('.')[0]);
-  const page = major >= 27 ? 'Device Control and Data Access' : 'Accessibility';
+  const [major, minor = 0] = execFileSync('/usr/bin/sw_vers', ['-productVersion'], { encoding: 'utf8' }).trim().split('.').map(Number);
+  // Since 27.3 a new app is not in the list by itself, and "Accessibility" is a page for screen readers.
+  const added = major > 27 || (major === 27 && minor >= 3);
+  const page = added ? 'System & App Protection Override' : major === 27 ? 'Device Control and Data Access' : 'Accessibility';
+  const steps = added
+    ? `Click +, choose ${app}, then Override System Protections (not Choose Apps), OK beside each item, Allow, and enter your password.`
+    : `Turn on ${app} there.`;
   try { execFileSync(binary, ['permissions', '--request'], { env, stdio: 'ignore', timeout: 5000 }); } catch { /* the page below still works */ }
   execFileSync('/usr/bin/open', ['x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility']);
   console.error(`macOS needs Accessibility for ${app} (zoop here works through it).
-I opened System Settings → Privacy & Security → ${page}. Turn on ${app} there. Waiting up to 2 minutes...
+I opened System Settings → Privacy & Security → ${page}. ${steps} Waiting up to 2 minutes...
 Note: this lets every command run in ${app} control the screen. The Zoop app keeps this separate.`);
   for (const until = Date.now() + 120000; Date.now() < until; ) {
     await new Promise(r => setTimeout(r, 1000));
     if (granted()) return console.error(`${app} is allowed. Continuing.`);
   }
-  throw Error(`${app} still lacks Accessibility. Turn it on in System Settings → Privacy & Security → ${page}, then run zoop here start again. If it is already on, quit and reopen ${app}. (PERMISSION_NEEDED)`);
+  throw Error(`${app} still lacks Accessibility. Open System Settings → Privacy & Security → ${page}. ${steps} Then run zoop here start again. If it is already on, quit and reopen ${app}. (PERMISSION_NEEDED)`);
 }
 
 async function archive(args: string[],space?:string) {

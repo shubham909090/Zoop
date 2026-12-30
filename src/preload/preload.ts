@@ -28,9 +28,9 @@ const api = {
   onLocalTrust: (cb: (on: boolean) => void) => on('app:localTrust', cb),
   accessibility: {
     /** Silent reading; never prompts. */
-    status: () => invoke('app:accessibility') as Promise<boolean>,
+    status: () => invoke('app:accessibility') as Promise<boolean | 'some'>,
     /** Click only: lists the app in Settings once and opens the Accessibility pane. */
-    open: () => invoke('app:accessibility:open') as Promise<boolean>,
+    open: () => invoke('app:accessibility:open') as Promise<boolean | 'some'>,
     screen:()=>invoke('app:screenPermission') as Promise<string>,
     screenSettings:()=>invoke('app:screenSettings'),
     mic:()=>invoke('app:micPermission') as Promise<string>,

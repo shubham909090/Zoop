@@ -1180,7 +1180,8 @@ async fn step(app: &App, ch: &str, a: &V) -> Result<V> {
         } else {
             engine.turn(r).await
         }
-    };
+    }
+    .map_err(only_some);
     let mut c = state.lock().unwrap();
     ensure!(epoch == c.epoch, "Session changed. Do not replay.");
     if let Some(id) = activity {
@@ -1566,15 +1567,15 @@ async fn dispatch(window: tauri::WebviewWindow, ch: &str, a: &V) -> Result<V> {
             let prefs = preferences();
             c.ready = true;
             return Ok(
-                json!({"prefs":{"sounds":prefs["sounds"]!=false,"remember":prefs["remember"]!=false,"localTrust":prefs["localTrust"]==true},"platform":if cfg!(windows){"win32"}else{"darwin"},"version":VERSION,"network":c.network.as_ref().ok().cloned().unwrap_or(json!({})),"networkError":c.network.as_ref().err(),"agentCommand":command()?,
+                json!({"prefs":{"sounds":prefs["sounds"]!=false,"remember":prefs["remember"]!=false,"localTrust":prefs["localTrust"]==true},"platform":if cfg!(windows){"win32"}else{"darwin"},"version":VERSION,"network":c.network.as_ref().ok().cloned().unwrap_or(json!({})),"networkError":c.network.as_ref().err(),"agentCommand":command()?,"accessSteps":settings_steps("Accessibility",macos()),
                     // An agent of this computer was at work before this window loaded.
                     "local":if role==Role::Local&&c.s.own{json!({"grants":c.s.grants,"quiet":c.s.quiet})}else{V::Null}}),
             );
         }
-        "app:accessibility" => return Ok(json!(accessible())),
+        "app:accessibility" => return Ok(reading()),
         "app:accessibility:open" => {
             #[cfg(target_os = "macos")]
-            if !accessible() {
+            if access() < 2 {
                 unsafe extern "C" {
                     fn zoop_request_access();
                 }
@@ -1588,7 +1589,7 @@ async fn dispatch(window: tauri::WebviewWindow, ch: &str, a: &V) -> Result<V> {
                     "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
                 )
                 .spawn()?;
-            return Ok(json!(accessible()));
+            return Ok(reading());
         }
         "app:relaunch" => {
             ensure!(role == Role::Idle, "Finish the current session first");
@@ -2170,27 +2171,57 @@ fn missing_permissions(screen: bool, ask: bool) -> Vec<&'static str> {
     let _ = (screen, ask);
     missing
 }
-/// The page name the owner actually sees in System Settings on this macOS.
-fn settings_page(permission: &str) -> String {
-    static MAJOR: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
-    let major = *MAJOR.get_or_init(|| {
-        std::process::Command::new("/usr/bin/sw_vers")
+/// Which macOS this is, such as (27, 3).
+fn macos() -> (u32, u32) {
+    static VERSION: std::sync::OnceLock<(u32, u32)> = std::sync::OnceLock::new();
+    *VERSION.get_or_init(|| {
+        if cfg!(windows) {
+            return (0, 0);
+        }
+        let out = std::process::Command::new("/usr/bin/sw_vers")
             .arg("-productVersion")
-            .output()
-            .ok()
-            .and_then(|o| String::from_utf8(o.stdout).ok())
-            .and_then(|v| v.trim().split('.').next()?.parse().ok())
-            .unwrap_or(0)
-    });
+            .output();
+        let text = out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
+        let text = text.unwrap_or_default();
+        let mut parts = text.trim().split('.').map(|p| p.parse().unwrap_or(0));
+        (parts.next().unwrap_or(0), parts.next().unwrap_or(0))
+    })
+}
+/// The page name the owner actually sees in System Settings on this macOS.
+fn settings_page(permission: &str, macos: (u32, u32)) -> String {
     let page = match permission {
-        "Accessibility" if major >= 27 => "Device Control and Data Access",
-        "Screen Recording" if major >= 15 => "Screen & System Audio Recording",
+        // The page called Accessibility is another one there, and it takes only screen readers.
+        "Accessibility" if macos >= (27, 3) => "System & App Protection Override",
+        "Accessibility" if macos.0 == 27 => "Device Control and Data Access",
+        "Screen Recording" if macos.0 >= 15 => "Screen & System Audio Recording",
         p => p,
     };
     format!("Privacy & Security → {page}")
 }
+/// What the owner has to do on that page. Since macOS 27.3 a new app is not in the list by itself.
+fn settings_steps(permission: &str, macos: (u32, u32)) -> &'static str {
+    if permission == "Accessibility" && macos >= (27, 3) {
+        "click +, choose Zoop, then Override System Protections (not Choose Apps), OK beside each \
+         item, Allow, and enter the password of the Mac"
+    } else {
+        "turn on Zoop in the list"
+    }
+}
+/// The owner let Zoop control some apps only, and the step was for another one.
+fn only_some(e: anyhow::Error) -> anyhow::Error {
+    if access() != 1 || !format!("{e:#}").contains("PERM_DENIED") {
+        return e;
+    }
+    anyhow!(
+        "On this Mac {APP_NAME} may control only the apps that its owner chose, and this is another one. \
+         Ask the owner to open System Settings → {}, select {APP_NAME}, click −, and add it again: {}. (PERM_DENIED)",
+        settings_page("Accessibility", macos()),
+        settings_steps("Accessibility", macos())
+    )
+}
 fn permission_error(missing: &[&str], local: bool, opened: bool) -> anyhow::Error {
     let list = missing.join(" and ");
+    let steps = settings_steps(missing[0], macos());
     if local {
         let restart = if missing.contains(&"Screen Recording") {
             format!(
@@ -2199,35 +2230,46 @@ fn permission_error(missing: &[&str], local: bool, opened: bool) -> anyhow::Erro
         } else {
             String::new()
         };
-        let page = settings_page(missing[0]);
+        let page = settings_page(missing[0], macos());
         let place = if opened {
             format!("I opened System Settings → {page}")
         } else {
             format!("It is in System Settings → {page}")
         };
         anyhow!(
-            "{APP_NAME} needs {list} on this Mac. {place}. Stop and ask the owner to turn on {APP_NAME} \
-             there (needed once).{restart} Then run `zoop local permissions --wait` and continue. Never work \
+            "{APP_NAME} needs {list} on this Mac. {place}. Stop and ask the owner to do this there, \
+             once: {steps}.{restart} Then run `zoop local permissions --wait` and continue. Never work \
              around this with AppleScript, screenshots or other tools. (PERMISSION_NEEDED)"
         )
     } else {
         anyhow!(
             "The other computer's Zoop needs {list}. Its System Settings page is open on their screen: \
-             ask the person to turn on Zoop there (needed once), then check remote_session again. (PERMISSION_NEEDED)"
+             ask the person to do this there, once: {steps}. Then check remote_session again. (PERMISSION_NEEDED)"
         )
     }
 }
+/// Which apps macOS lets Zoop control: 0 none, 1 only those the owner chose, 2 all.
 #[cfg(target_os = "macos")]
-fn accessible() -> bool {
+fn access() -> i32 {
     #[link(name = "ApplicationServices", kind = "framework")]
     unsafe extern "C" {
-        fn AXIsProcessTrusted() -> bool;
+        fn zoop_access() -> i32;
     }
-    unsafe { AXIsProcessTrusted() }
+    unsafe { zoop_access() }
 }
 #[cfg(windows)]
+fn access() -> i32 {
+    2
+}
 fn accessible() -> bool {
-    true
+    access() > 0
+}
+/// The same for the window.
+fn reading() -> V {
+    match access() {
+        1 => json!("some"),
+        n => json!(n > 1),
+    }
 }
 fn origin(label: &str, url: &tauri::Url) -> bool {
     (if cfg!(windows) {
@@ -2672,4 +2714,19 @@ mod tests {
         assert_eq!(h.handle("history:list", &json!([]))?, json!([]));
         Ok(())
     }
+}
+#[test]
+fn the_page_in_system_settings_by_macos() {
+    let page = |v| settings_page("Accessibility", v);
+    assert!(page((26, 5)).ends_with("→ Accessibility"));
+    assert!(page((27, 2)).ends_with("→ Device Control and Data Access"));
+    for v in [(27, 3), (27, 10), (28, 0)] {
+        assert!(page(v).ends_with("→ System & App Protection Override"));
+        assert!(settings_steps("Accessibility", v).contains("Override System Protections"));
+        assert!(!settings_steps("Screen Recording", v).contains("Override"));
+    }
+    assert!(settings_steps("Accessibility", (27, 2)).starts_with("turn on"));
+    // Agents elsewhere are told what is missing by these words.
+    let text = permission_error(&["Accessibility"], true, false).to_string();
+    assert!(text.contains("Accessibility") && text.ends_with("(PERMISSION_NEEDED)"));
 }

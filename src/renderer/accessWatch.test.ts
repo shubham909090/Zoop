@@ -109,8 +109,9 @@ test('a failed reading never shows as on', async () => {
 });
 
 test('row copy: success only when on, recovery only after asking', () => {
-  assert.deepEqual(axRow('checking', true), { tone: 'checking', text: 'Checking Accessibility…', open: false, relaunch: false });
-  assert.deepEqual(axRow('off', false), { tone: 'off', text: 'Accessibility is off', open: true, relaunch: false });
-  assert.deepEqual(axRow('off', true), { tone: 'off', text: 'Accessibility is off', open: true, relaunch: true });
-  assert.deepEqual(axRow('on', true), { tone: 'on', text: 'Accessibility is on', open: false, relaunch: false });
+  assert.deepEqual(axRow('checking', true), { tone: 'checking', text: 'Checking app control…', open: false, relaunch: false });
+  assert.deepEqual(axRow('off', false), { tone: 'off', text: 'App control is off', open: true, relaunch: false });
+  assert.deepEqual(axRow('off', true), { tone: 'off', text: 'App control is off', open: true, relaunch: true });
+  assert.deepEqual(axRow('some', true), { tone: 'off', text: 'Only some apps are allowed', open: true, relaunch: false });
+  assert.deepEqual(axRow('on', true), { tone: 'on', text: 'App control is on', open: false, relaunch: false });
 });

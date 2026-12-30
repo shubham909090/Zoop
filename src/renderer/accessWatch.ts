@@ -2,10 +2,11 @@
 // Polls only while running (home shown, page visible). Every answer carries the generation it was asked
 // in; stopping or asking again makes older answers stale, so a late reply can never overwrite a newer one.
 
-export type AxReading = 'checking' | 'on' | 'off';
+/** 'some': since macOS 27.3 the owner can let an app control only a few others. */
+export type AxReading = 'checking' | 'on' | 'some' | 'off';
 
 export interface AccessWatchOptions {
-  read: () => Promise<boolean>;
+  read: () => Promise<boolean | 'some'>;
   onChange: (reading: AxReading) => void;
   intervalMs?: number;
   setTimer?: (fn: () => void, ms: number) => unknown;
@@ -56,7 +57,8 @@ export class AccessWatch {
     this.cancelTimer();
     let next: AxReading;
     try {
-      next = (await this.options.read()) === true ? 'on' : 'off';
+      const now = await this.options.read();
+      next = now === 'some' ? 'some' : now === true ? 'on' : 'off';
     } catch {
       // Unknown is never shown as on.
       next = 'checking';
@@ -92,7 +94,8 @@ export interface AxRow {
 
 /** What the single status row shows. Success only from a trusted "on" reading. */
 export function axRow(reading: AxReading, requested: boolean): AxRow {
-  if (reading === 'on') return { tone: 'on', text: 'Accessibility is on', open: false, relaunch: false };
-  if (reading === 'off') return { tone: 'off', text: 'Accessibility is off', open: true, relaunch: requested };
-  return { tone: 'checking', text: 'Checking Accessibility…', open: false, relaunch: false };
+  if (reading === 'on') return { tone: 'on', text: 'App control is on', open: false, relaunch: false };
+  if (reading === 'some') return { tone: 'off', text: 'Only some apps are allowed', open: true, relaunch: false };
+  if (reading === 'off') return { tone: 'off', text: 'App control is off', open: true, relaunch: requested };
+  return { tone: 'checking', text: 'Checking app control…', open: false, relaunch: false };
 }

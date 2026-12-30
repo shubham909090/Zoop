@@ -38,6 +38,8 @@ interface AppConfig {
   /** What agents of this computer may do, when one was at work before this window loaded. */
   local?: { grants: Grants; quiet: boolean } | null;
   agentCommand: { command: string; args: string[] };
+  /** What to do in System Settings of this macOS, so that Zoop may use apps. */
+  accessSteps?: string;
 }
 
 const api = window.harbor;
@@ -2014,11 +2016,11 @@ function renderAccessibility(): void {
   $('ax-button').hidden = !row.open;
   $('ax-sep').hidden = !row.relaunch;
   $('ax-relaunch').hidden = !row.relaunch;
-  $('ax-text').textContent = row.relaunch
-    ? 'Select the running copy of Zoop in Accessibility. Relaunch after the session if macOS asks.'
-    : row.open
-      ? 'Needed before a helper can see or use apps.'
-      : '';
+  const steps = config.accessSteps ?? 'turn on Zoop in the list';
+  $('ax-text').textContent = !row.open ? ''
+    : reading === 'some' ? `To allow all apps, select Zoop there, click −, and add it again: ${steps}.`
+      : `There, ${steps}.`;
+  for (const id of ['g-ax-steps', 'a-ax-steps']) $(id).textContent = `In Settings, ${steps}.`;
   box.title = row.relaunch ? 'Already on in Settings? Relaunch Zoop.' : '';
 }
 
