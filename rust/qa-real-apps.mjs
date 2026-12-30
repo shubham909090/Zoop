@@ -464,7 +464,7 @@ await job('calculator', async () => {
   await call('click', { control: 'Clear' }); // What the job before left in it.
   for (const key of ['7', 'plus', '5', 'equals']) {
     // Something of the person comes up in the middle of a step.
-    if (win && key === '5') spawn('cmd', ['/c', 'start "Stranger" cmd /k title Stranger'], { shell: false, windowsVerbatimArguments: true, stdio: 'ignore' });
+    if (win && key === '5') spawn('cmd', ['/c', 'start "Stranger" conhost.exe cmd /k title Stranger'], { shell: false, windowsVerbatimArguments: true, stdio: 'ignore' });
     const names = { 7: ['Seven', '7'], 5: ['Five', '5'], plus: ['Plus', 'Add', '+'], equals: ['Equals', '='] }[key];
     for (const c of names) { r = await call('click', { control: c }); if (!r.failed) break; }
     need(!r.failed, `no ${key}`);
