@@ -10,6 +10,6 @@ Zoop lets a model use the apps on this Mac (Apple silicon) or Windows x64 PC thr
    ```
 
    On Windows the command is the full path to `Programs\\Zoop\\cli\\zoop.exe` in the user's local app data folder, for example `C:\\Users\\Ana\\AppData\\Local\\Programs\\Zoop\\cli\\zoop.exe`. Add `"--vision"` to the args if the model can see pictures.
-3. **Check it:** call `list_windows`. The first time, Zoop asks the user on screen; they choose **Always allow** once. On a Mac they may also need to turn on Accessibility for Zoop; Zoop opens the right settings page.
+3. **Check it:** call `list_windows`. The first time, Zoop asks the user on screen; they choose **Always allow** once. On a Mac, macOS also has to let Zoop use apps, once: Zoop opens the right settings page and the error says what to choose there. Pass that on to the user word for word.
 
 There are no API keys and no environment variables to set.

@@ -43,7 +43,7 @@ The 26-character invite lets the computers find each other and prove they have t
 
 ## Mac permissions
 
-On the Mac receiving help, use **Open Settings** beside **See your windows** if Accessibility is missing. An active session can keep running while access changes. The Mac can require a relaunch. Screen Recording and Files & Folders are separate system decisions. Only grant what the task needs.
+On the Mac receiving help, use **Open Settings** beside **See your windows** if macOS doesn’t let Zoop use apps yet ([steps](#mac-accessibility)). An active session can keep running while access changes. The Mac can require a relaunch. Screen Recording and Files & Folders are separate system decisions. Only grant what the task needs.
 
 For work in one project, turn on **Run commands** and use **Choose folder** at approval. During a session, take control before choosing so the picker stays private. New commands and new shells get the path in `ZOOP_PROJECT`. This is a shortcut, not a sandbox. Clearing it affects future commands. Disabling commands or ending the session clears the selection. It isn't saved with a device. An existing shell keeps its original environment until closed.
 
@@ -137,13 +137,22 @@ Select **Show saved devices** to unlock the list. This keeps Zoop from asking Ke
 
 ## Mac Accessibility
 
-If you’re helping someone on Windows from your Mac, you can skip this step. A Mac needs Accessibility when sharing its windows with a helper. Terminal requests use a separate permission.
+If you only help someone on Windows from your Mac, you can skip this step. Otherwise macOS has to let Zoop use apps, once. Terminal requests use a separate permission.
 
 1. Put Zoop in **Applications** and open that copy. Open **Settings** using the gear in the top right.
-2. Next to **Accessibility is off**, click **Open Settings** and allow Zoop in [Privacy & Security → Accessibility](https://support.apple.com/guide/mac-help/allow-accessibility-apps-to-access-your-mac-mh43185/mac).
-3. Look for **Accessibility is on**. Zoop checks again while Settings is open. If the switch is on but the app still says off, click **Relaunch**.
+2. Next to **App control is off**, click **Open Settings**. Zoop opens the right page and says what to do there. The page has another name in each macOS:
 
-An older preview can have the same name with a different signature. If relaunching doesn’t help, remove the old Zoop entry in Accessibility, use **+** to select the copy in **Applications**, then enable it and reopen the app. Leave other apps’ permissions alone.
+   | macOS | Page in Privacy & Security | What to do |
+   | --- | --- | --- |
+   | 27.3 and newer | **System & App Protection Override** | Click **+** and choose Zoop, then **Override System Protections**. Choose **OK** beside each item, then **Allow**, and enter the password of the Mac. |
+   | 27.0 to 27.2 | **Device Control and Data Access** | Turn on Zoop in the list. |
+   | 26 and older | **Accessibility** | Turn on Zoop in the list. |
+
+3. Look for **App control is on**. Zoop checks again while Settings is open. If it is allowed there but the app still says off, click **Relaunch**.
+
+On macOS 27.3, **Choose Apps** instead of Override System Protections limits Zoop to the apps you pick. Zoop then says **Only some apps are allowed**, and work in any other app stops. To allow all apps, select Zoop, click **−** and add it again. The page called Accessibility there is for screen readers and doesn’t take Zoop. While an app uses this permission, macOS shows a dark badge in the menu bar. If you allowed Zoop before you updated to 27.3, it keeps its access and you don’t have to do anything.
+
+An older preview can have the same name with a different signature. If relaunching doesn’t help, remove the old Zoop entry on that page, use **+** to select the copy in **Applications**, allow it and reopen the app. Leave other apps’ permissions alone.
 
 ## If something gets stuck
 
@@ -286,7 +295,7 @@ Choose **Settings → Check for updates**. In earlier versions, the button is be
 
 If the Mac asks for **Pairkite Safe Storage** after an upgrade, check that you opened the copy in Applications. Respond to the system dialog locally to unlock your saved devices. Never paste a Keychain password into an agent. In 0.4.1, a blocked session check reports an unknown connection state after five seconds. Resolve the prompt before checking again.
 
-The preview update key authenticates package bytes. The installers still lack Apple Developer ID, notarization and Microsoft publisher signatures. OS prompts can appear. Keep Zoop in Applications on Mac. macOS may ask you to enable Accessibility for a new preview build.
+The preview update key authenticates package bytes. The installers still lack Apple Developer ID, notarization and Microsoft publisher signatures. OS prompts can appear. Keep Zoop in Applications on Mac. macOS may ask you to allow a new preview build again.
 
 Development builds and CLI or MCP processes make no update checks. A custom or invalid network configuration disables checks. A pending invite or active session pauses new checks.
 
