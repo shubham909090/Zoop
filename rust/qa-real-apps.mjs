@@ -533,6 +533,8 @@ await job('the menu of a file', async () => {
   // One that nobody used goes away with the next step.
   await call('click', { control: file.replace('notes', 'old notes'), how: 'right' });
   r = await call('open_app', { name: place });
+  need(!r.failed, 'the menu is in the way');
+  r = await call('read_window'); // Opening it again lists only what is new.
   need(!r.failed && /old notes/.test(r.text), 'the menu is in the way');
 });
 
