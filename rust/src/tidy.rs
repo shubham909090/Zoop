@@ -158,21 +158,21 @@ impl Hold {
         let still = on.clone();
         std::thread::spawn(move || {
             let since = Instant::now();
-            let mut gave: Option<Instant> = None;
-            let mut times = 0;
+            let (mut times, mut looks) = (0, 0u32);
             while still.load(Ordering::Acquire) && since.elapsed() < Duration::from_secs(30) {
-                // Its window can come up a moment after the app did.
-                let after = gave.is_some_and(|at| at.elapsed() < Duration::from_millis(400));
-                if !same && native::took_front(&app, pid)
-                    || (same || after) && native::new_on_top(newest, other)
-                {
+                // Its window can come up over theirs a moment after the app did, or without it.
+                looks += 1;
+                let took = !same && native::took_front(&app, pid);
+                if took || looks % 3 == 0 && native::new_on_top(newest, other) {
                     if native::went(since) || times > 20 || !native::give_front(pid, wid) {
                         return;
                     }
-                    (gave, times) = (Some(Instant::now()), times + 1);
+                    if !took {
+                        native::raise(pid, wid);
+                    }
+                    times += 1;
                 }
-                let rest = if same || after { 10 } else { 4 };
-                std::thread::sleep(Duration::from_millis(rest));
+                std::thread::sleep(Duration::from_millis(4));
             }
         });
         Some(Self(on))

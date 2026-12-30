@@ -104,6 +104,17 @@ fn shorthand() -> Result<()> {
     Ok(())
 }
 fn with_worker(mut req: V, name: Option<&str>) -> Result<V> {
+    // A text of several lines goes into the box as lines. A box of one line takes none of it.
+    if let Some(press) = req.get_mut("request").and_then(V::as_object_mut)
+        && press.get("op").is_some_and(|op| op == "press")
+        && let Some(text) = press.get("text").and_then(V::as_str)
+        && text.contains('\n')
+    {
+        let text = text.replace("\r\n", "\n");
+        press.remove("text");
+        press.insert("block".into(), json!(text));
+        press.insert("as".into(), json!("lines"));
+    }
     if req["on"].is_string() {
         req["request"] = with_worker(req["request"].take(), name)?;
     } else if req["kind"] == "engine" && req["request"].get("agent").is_none() {
@@ -114,6 +125,18 @@ fn with_worker(mut req: V, name: Option<&str>) -> Result<V> {
         }
     }
     Ok(req)
+}
+#[test]
+fn several_lines_are_typed_as_lines() -> Result<()> {
+    let of = |words: &[&str]| parse(&words.iter().map(|w| w.to_string()).collect::<Vec<_>>());
+    let r = of(&["type", "w-1", "Dear Ana,\r\n\nthanks"])?;
+    assert_eq!(r["request"]["block"], "Dear Ana,\n\nthanks");
+    assert!(r["request"]["as"] == "lines" && r["request"].get("text").is_none());
+    assert_eq!(
+        of(&["type", "w-1", "one line"])?["request"]["text"],
+        "one line"
+    );
+    Ok(())
 }
 fn parse(args: &[String]) -> Result<V> {
     if args.first().is_some_and(|x| x == "--agent") {
