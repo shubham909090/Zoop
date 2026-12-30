@@ -137,6 +137,53 @@ pub fn at_work() -> bool {
     person().is_some_and(|t| t < AT_WORK) || native::full_screen()
 }
 
+/// While an agent opens something, its app may put itself in front. The person has their window
+/// back before they notice, and what they type goes on arriving there.
+#[cfg(target_os = "macos")]
+pub struct Hold(std::sync::Arc<std::sync::atomic::AtomicBool>);
+#[cfg(target_os = "macos")]
+impl Hold {
+    pub fn new(wins: &[V], app: &str) -> Option<Self> {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let theirs = wins.iter().find(|w| w["focused"] == true)?;
+        let (pid, wid) = (pid_of(theirs), number(string(&theirs["windowId"])));
+        let app = std::ffi::CString::new(app).ok()?;
+        if cfg!(test) || pid == 0 || wid == 0 {
+            return None;
+        }
+        // They work in that very app: then only its new window gives way.
+        let (same, newest) = (native::took_front(&app, 0), native::newest_window());
+        let other = if same { 0 } else { pid };
+        let on = std::sync::Arc::new(AtomicBool::new(true));
+        let still = on.clone();
+        std::thread::spawn(move || {
+            let since = Instant::now();
+            let mut gave: Option<Instant> = None;
+            let mut times = 0;
+            while still.load(Ordering::Acquire) && since.elapsed() < Duration::from_secs(30) {
+                // Its window can come up a moment after the app did.
+                let after = gave.is_some_and(|at| at.elapsed() < Duration::from_millis(400));
+                if !same && native::took_front(&app, pid)
+                    || (same || after) && native::new_on_top(newest, other)
+                {
+                    if native::went(since) || times > 20 || !native::give_front(pid, wid) {
+                        return;
+                    }
+                    (gave, times) = (Some(Instant::now()), times + 1);
+                }
+                let rest = if same || after { 10 } else { 4 };
+                std::thread::sleep(Duration::from_millis(rest));
+            }
+        });
+        Some(Self(on))
+    }
+}
+#[cfg(target_os = "macos")]
+impl Drop for Hold {
+    fn drop(&mut self) {
+        self.0.store(false, std::sync::atomic::Ordering::Release);
+    }
+}
 /// The window that the person had in front last, before a step took its place.
 #[cfg(target_os = "macos")]
 static FRONT: Mutex<String> = Mutex::new(String::new());
@@ -2668,6 +2715,10 @@ pub mod native {
         fn zoop_let_go(x: f64, y: f64);
         fn zoop_peek(pid: u32, wid: u32) -> i32;
         fn zoop_raise(pid: u32, wid: u32) -> i32;
+        fn zoop_took_front(app: *const c_char, to: u32) -> i32;
+        fn zoop_new_on_top(newest: u32, not: u32) -> i32;
+        fn zoop_give_front(pid: u32, wid: u32) -> i32;
+        fn zoop_went(seconds: f64) -> i32;
         fn zoop_copies() -> std::ffi::c_long;
         fn zoop_only(pid: u32, wid: u32, x: f64, y: f64) -> i32;
         fn zoop_bring_text(pid: u32, wid: u32, words: *const c_char) -> i32;
@@ -2876,6 +2927,21 @@ pub mod native {
     /// Puts the window of the app in front over those of other apps.
     pub fn raise(pid: u32, wid: usize) -> bool {
         unsafe { zoop_raise(pid, wid as u32) == 1 }
+    }
+    /// This app is in front now, instead of the app `to`.
+    pub fn took_front(app: &std::ffi::CStr, to: u32) -> bool {
+        unsafe { zoop_took_front(app.as_ptr(), to) == 1 }
+    }
+    /// A window made after this one lies over all others, and is not of the app `not`.
+    pub fn new_on_top(newest: usize, not: u32) -> bool {
+        unsafe { zoop_new_on_top(newest as u32, not) == 1 }
+    }
+    pub fn give_front(pid: u32, wid: usize) -> bool {
+        unsafe { zoop_give_front(pid, wid as u32) == 1 }
+    }
+    /// The person went to another window themselves since then.
+    pub fn went(since: Instant) -> bool {
+        unsafe { zoop_went(since.elapsed().as_secs_f64()) == 1 }
     }
     /// Another number means that something was copied since.
     pub fn copies() -> i64 {

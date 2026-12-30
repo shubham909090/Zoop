@@ -71,7 +71,7 @@ ${script}`], { encoding: 'utf8', timeout: 60_000, env: { ...process.env, ZOOP_QA
 }
 /** One session of the small-model tools, or of the tools for other computers. */
 function session(...args) {
-  const p = spawn(cli, args, { env, stdio: ['pipe', 'pipe', 'inherit'] });
+  const p = spawn(cli, args, { env: session.env ?? env, stdio: ['pipe', 'pipe', 'inherit'] });
   let buf = '', n = 0;
   const waiting = new Map();
   p.stdout.on('data', (d) => { buf += d; for (let i; (i = buf.indexOf('\n')) >= 0;) { const m = JSON.parse(buf.slice(0, i)); buf = buf.slice(i + 1); waiting.get(m.id)?.(m); } });
@@ -379,6 +379,63 @@ $b.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke(
     await until(() => { need(!seen('Allow'), 'it asked again'); return seen('End session'); }, 90, 'not connected');
     await end();
   });
+}
+/** Writes a line each time another app or window is in front, as the window server tells it. */
+const WATCH = String.raw`#import <Cocoa/Cocoa.h>
+#import <dlfcn.h>
+int main(int c, char **v) { @autoreleasepool {
+  OSStatus (*get)(ProcessSerialNumber *) = (OSStatus (*)(ProcessSerialNumber *))dlsym(RTLD_DEFAULT, "_SLPSGetFrontProcess");
+  for (int d = 1; d >= 0; d--) { CGEventRef e = CGEventCreateKeyboardEvent(0, 79, d); CGEventPost(kCGHIDEventTap, e); CFRelease(e); }
+  NSString *was = @""; double t0 = CFAbsoluteTimeGetCurrent();
+  while (CFAbsoluteTimeGetCurrent() - t0 < atof(v[1])) { @autoreleasepool {
+    ProcessSerialNumber s; pid_t p = 0; get(&s); GetProcessPID(&s, &p);
+    NSString *top = @"";
+    for (NSDictionary *w in (NSArray *)CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, 0)))
+      if ([w[@"kCGWindowLayer"] intValue] == 0 && [w[@"kCGWindowBounds"][@"Height"] doubleValue] > 100) { top = [NSString stringWithFormat:@"%@ %@", w[@"kCGWindowOwnerName"], w[@"kCGWindowNumber"]]; break; }
+    NSString *now = [NSString stringWithFormat:@"%@ | %@", [NSRunningApplication runningApplicationWithProcessIdentifier:p].localizedName, top];
+    if (![now isEqual:was]) { printf("%.0f %s\n", (CFAbsoluteTimeGetCurrent() - t0) * 1000, now.UTF8String); fflush(stdout); was = now; }
+    usleep(2000);
+  } }
+} return 0; }`;
+if (!win) {
+  const watch = join(box, 'watch');
+  const chrome = 'Google Chrome';
+  session.env = back;
+  const local = session('mcp', 'local');
+  await local.rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'qa', version: '1' } });
+  /** How long something else than the window of the person was to be seen while a page opened. */
+  const away = async (url) => {
+    const p = spawn(watch, ['9']);
+    let out = '';
+    p.stdout.on('data', (d) => (out += d));
+    const over = new Promise((ok) => p.on('close', ok));
+    await pause(2500);
+    need(!(await local.call('open_website', { url, browser: chrome })).failed, 'the page did not open');
+    await over;
+    const lines = out.trim().split('\n').map((l) => [+l.split(' ')[0], l.slice(l.indexOf(' ') + 1)]);
+    console.log(`    ${out.trim().replaceAll('\n', '\n    ')}`);
+    const last = lines.at(-1)[1] === lines[0][1];
+    return { last, ms: lines.reduce((sum, [t, who], i) => sum + (who === lines[0][1] ? 0 : (lines[i + 1]?.[0] ?? 9000) - t), 0) };
+  };
+  for (const [who, before] of [['another app', () => execFileSync('open', ['-a', 'TextEdit'])], ['the same browser', () => execFileSync('open', ['-a', chrome, 'https://example.com/?of-the-person'])]])
+    await job(`a page opens, and the person goes on in ${who}`, async () => {
+      if (!existsSync(watch)) {
+        writeFileSync(`${watch}.m`, WATCH);
+        execFileSync('clang', ['-w', '-fobjc-arc', '-framework', 'Cocoa', '-framework', 'Carbon', `${watch}.m`, '-o', watch]);
+        execFileSync('open', ['-a', chrome, 'https://example.com/?first']);
+        await pause(10_000);
+      }
+      const times = [];
+      for (let i = 0; i < 3; i++) {
+        before();
+        await pause(2500);
+        times.push(await away(`https://example.com/?${who.length}-${i}`));
+      }
+      console.log(`  something else was in front for ${times.map((t) => `${t.ms} ms`).join(', ')}`);
+      need(times.every((t) => t.last), 'their window did not come back');
+      need(times.every((t) => t.ms < 400), 'the page was in front for too long');
+    });
+  local.end();
 }
 const bad = results.filter(Boolean).length;
 console.log(`\n=== ${process.platform}: ${results.length - bad} of ${results.length} ok`);

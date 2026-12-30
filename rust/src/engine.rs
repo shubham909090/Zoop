@@ -2271,6 +2271,10 @@ impl Engine {
             })
             .await??;
         }
+        #[cfg(target_os = "macos")]
+        let _hold = theirs
+            .then(|| crate::tidy::Hold::new(&all, &target))
+            .flatten();
         #[cfg(unix)]
         {
             let mut c = Command::new("/usr/bin/open");
@@ -2724,6 +2728,10 @@ impl Engine {
                 self.opened(c)
             };
             let since = crate::tidy::Since::now();
+            #[cfg(target_os = "macos")]
+            let mut hold = behind
+                .then(|| crate::tidy::Hold::new(&before, name))
+                .flatten();
             let v = open(r["show"] == true).await?;
             ensure!(
                 v["exitCode"] == 0,
@@ -2753,6 +2761,8 @@ impl Engine {
                     asked = true;
                     if self.pause().await.is_ok() {
                         theirs = self.read_list().await?;
+                        #[cfg(target_os = "macos")]
+                        drop(hold.take());
                         open(true).await?;
                     }
                 }

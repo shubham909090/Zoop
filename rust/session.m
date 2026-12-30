@@ -1664,6 +1664,63 @@ int zoop_raise(unsigned int pid, unsigned int wid) {
         return w && AXUIElementPerformAction((__bridge AXUIElementRef)w,kAXRaiseAction)==kAXErrorSuccess;
     }
 }
+// Some apps put themselves in front when something is opened in them, whatever the person is doing.
+// Whether `app` is in front now instead of the app `to`.
+int zoop_took_front(const char *app, unsigned int to) {
+    @autoreleasepool {
+        static OSStatus (*front)(ProcessSerialNumber *); static dispatch_once_t once;
+        dispatch_once(&once, ^{ front = (OSStatus (*)(ProcessSerialNumber *))dlsym(RTLD_DEFAULT,"_SLPSGetFrontProcess"); });
+        ProcessSerialNumber s = {0};
+        pid_t pid = 0;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+        if (front && front(&s)==noErr) GetProcessPID(&s,&pid);
+#pragma clang diagnostic pop
+        if (!pid || pid==(pid_t)to) return 0;
+        NSString *name = [NSString stringWithUTF8String:app ?: ""];
+        NSRunningApplication *r = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+        return r && ([r.bundleURL.lastPathComponent.stringByDeletingPathExtension isEqual:name] || [r.localizedName isEqual:name]);
+    }
+}
+// Whether a window that was made after this one lies over all others now, and is not of the app `not`.
+int zoop_new_on_top(unsigned int newest, unsigned int not) {
+    @autoreleasepool {
+        NSArray *rows = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly|kCGWindowListExcludeDesktopElements,kCGNullWindowID));
+        for (NSDictionary *item in rows) {
+            CGRect at = CGRectZero;
+            CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)item[(id)kCGWindowBounds],&at);
+            if ([item[(id)kCGWindowLayer] intValue]==0 && at.size.height > 100)
+                return [item[(id)kCGWindowNumber] unsignedIntValue] > newest && [item[(id)kCGWindowOwnerPID] unsignedIntValue]!=not;
+        }
+        return 0;
+    }
+}
+// This window has the front and the keyboard again, at once.
+int zoop_give_front(unsigned int pid, unsigned int wid) {
+    static OSStatus (*set)(ProcessSerialNumber *, uint32_t, uint32_t), (*post)(ProcessSerialNumber *, uint8_t *);
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        set = (OSStatus (*)(ProcessSerialNumber *, uint32_t, uint32_t))dlsym(RTLD_DEFAULT,"_SLPSSetFrontProcessWithOptions");
+        post = (OSStatus (*)(ProcessSerialNumber *, uint8_t *))dlsym(RTLD_DEFAULT,"SLPSPostEventRecordTo");
+    });
+    ProcessSerialNumber s = {0};
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    if (!set || !post || GetProcessForPID((pid_t)pid,&s)!=noErr) return 0;
+#pragma clang diagnostic pop
+    if (set(&s,wid,0x200)!=noErr) return 0;
+    uint8_t event[0xf8] = {0};
+    event[4] = 0xf8; event[0x3a] = 0x10;
+    memcpy(event+0x3c,&wid,sizeof wid);
+    memset(event+0x20,0xff,0x10);
+    for (uint8_t kind = 1; kind <= 2; kind++) { event[8] = kind; post(&s,event); }
+    return 1;
+}
+// Did the person go somewhere else themselves in the last seconds: a click, or cmd+tab?
+int zoop_went(double seconds) {
+    return CGEventSourceSecondsSinceLastEventType(kCGEventSourceStateHIDSystemState,kCGEventLeftMouseDown) < seconds
+        || (CGEventSourceFlagsState(kCGEventSourceStateHIDSystemState) & kCGEventFlagMaskCommand);
+}
 // Of all files that are chosen in this window, only the one at this place stays chosen. Finder does
 // nothing at a click on one of them. 1: it is the only one now.
 int zoop_only(unsigned int pid, unsigned int wid, double x, double y) {
