@@ -186,6 +186,9 @@ await job('its screen is shown live to the user here, without a question', async
   console.log(`  a picture after ${Date.now() - t} ms`);
   await pause(4000);
   picture('live');
+  // Here the live window is on the same screen and has the keyboard now.
+  zoop('on', there, 'window', 'focus', id);
+  await pause(1000);
   need(!zoop('on', there, 'type', id, ' while it is watched').refused, 'typing is refused while it is shown');
   await pause(1500);
   picture('live-typed');
@@ -310,7 +313,8 @@ if ($f) { $f.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern
     need(!said.refused, 'no live window');
     const name = JSON.parse(said).watching;
     await until(() => press('Share screen'), 30, 'nobody was asked to share the screen');
-    await until(() => live(name), 30, 'no picture in the live window');
+    const words = (other) => hand(`(All | % { $_.Current.Name } | ? { $_ -match 'screen|shar|moment|control|picture' } | select -Unique) -join ' | '`, { other });
+    await until(() => live(name) || console.log(`    here: ${words(false)}\n    there: ${words(true)}`), 25, 'no picture in the live window');
     await pause(3000);
     picture('live-help');
     need(!zoop('photo').refused, 'no picture');
