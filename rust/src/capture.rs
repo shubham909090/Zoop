@@ -8,9 +8,16 @@ pub struct Photo {
     id: String,
     at: u64,
     win: V,
-    windows: Vec<V>,
+    /// All windows, each with its place. A window that moved has something else under the point.
+    windows: Vec<(V, V)>,
     layout: V,
     img: RgbImage,
+}
+impl Photo {
+    fn there(&self, win: &V, place: &V) -> bool {
+        let same = |a: &V| ["windowId", "pid", "app"].iter().all(|k| a[k] == win[k]);
+        self.windows.iter().any(|(a, at)| same(a) && at == place)
+    }
 }
 
 #[derive(Default)]
@@ -27,6 +34,8 @@ pub struct Capture {
     /// What the helper has of this screen, and whether the person was asked to show it.
     live: live::Shared,
     asked: Option<std::time::Instant>,
+    /// They said yes: never the same question again, only another try to start it.
+    agreed: bool,
     pub refused: bool,
     watch_at: Option<std::time::Instant>,
     watch_busy: Option<(u64, u64)>,
@@ -385,13 +394,22 @@ pub async fn look(app: &App, v: &V) -> Result<V> {
                 .asked
                 .is_some_and(|t| t > std::time::Instant::now())
             {
-                bail!("(ASKING)")
+                bail!(if c.capture.agreed {
+                    "(WAIT)"
+                } else {
+                    "(ASKING)"
+                })
+            }
+            let end = |secs| Some(std::time::Instant::now() + Duration::from_secs(secs));
+            if c.capture.agreed {
+                c.capture.asked = end(8);
+                emit(app, "visual:auto", V::Null);
+                bail!("(WAIT)")
             }
             ensure!(!c.capture.refused || v["again"] == true, "(DECLINED)");
             let name = c.s.name.clone();
             let question = c.ask(app, "review", json!({"share":name}));
             let question = question.map_err(|_| anyhow!("(ASKING)"))?;
-            let end = |secs| Some(std::time::Instant::now() + Duration::from_secs(secs));
             c.capture.asked = end(95);
             let (app, epoch) = (app.clone(), c.epoch);
             tokio::spawn(async move {
@@ -401,7 +419,7 @@ pub async fn look(app: &App, v: &V) -> Result<V> {
                 if c.epoch == epoch {
                     // The window needs a moment to start it.
                     c.capture.asked = if yes { end(8) } else { None };
-                    c.capture.refused = !yes;
+                    (c.capture.agreed, c.capture.refused) = (yes, !yes);
                     if yes {
                         emit(&app, "visual:auto", V::Null);
                     }
@@ -506,6 +524,7 @@ pub async fn host(app: &App, r: &V, epoch: u64, engine: &engine::Engine) -> Resu
     } else {
         vec![]
     };
+    let place = |w: &V| engine.place(&w["windowId"]);
     let mut destination = None;
     let win = if still {
         foreground(&windows, r.get("windowId"))?
@@ -537,12 +556,7 @@ pub async fn host(app: &App, r: &V, epoch: u64, engine: &engine::Engine) -> Resu
                     .iter()
                     .find(|w| &w["windowId"] == target)
                     .context("Destination missing")?;
-                ensure!(
-                    photo.windows.iter().any(|a| &a["windowId"] == target
-                        && a["pid"] == w["pid"]
-                        && a["app"] == w["app"]),
-                    "Destination changed"
-                );
+                ensure!(photo.there(w, &place(w)), "Destination changed");
                 destination = Some((
                     string(target)[2..].parse::<u64>()?,
                     w["pid"].as_u64().context("Destination owner")?,
@@ -551,6 +565,7 @@ pub async fn host(app: &App, r: &V, epoch: u64, engine: &engine::Engine) -> Resu
             ensure!(
                 !win.is_null()
                     && win == photo.win
+                    && photo.there(&win, &place(&win))
                     && now().saturating_sub(photo.at) < 30000
                     && r["frame"] == photo.id,
                 "Foreground changed"
@@ -571,7 +586,11 @@ pub async fn host(app: &App, r: &V, epoch: u64, engine: &engine::Engine) -> Resu
                 epoch,
                 generation,
                 win,
-                windows,
+                windows: windows
+                    .into_iter()
+                    .map(|w| (place(&w), w))
+                    .map(|(at, w)| (w, at))
+                    .collect(),
                 interact,
                 before,
                 destination,
@@ -620,7 +639,7 @@ struct Still<'a> {
     epoch: u64,
     generation: u64,
     win: V,
-    windows: Vec<V>,
+    windows: Vec<(V, V)>,
     interact: bool,
     /// The picture that a click goes by.
     before: Option<Photo>,

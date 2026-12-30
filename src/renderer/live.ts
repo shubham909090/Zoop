@@ -16,8 +16,8 @@ const listen = listenControl($<HTMLButtonElement>('listen'));
 const MOST = 1_500_000;
 
 let name = 'the other computer';
-/** Every start gets a new number. Answers to an older one are dropped. */
-let run = 0;
+/** Every start gets a new number, also after this window was closed. Answers to an older one are dropped. */
+let run = Date.now();
 let last = 0;
 let early = new Map<number, Frame>();
 let painted: Promise<void> = Promise.resolve();
@@ -90,6 +90,7 @@ async function paint(f: Frame, mine: number): Promise<void> {
   for (const p of [whole, draft, ...pieces]) p?.close();
   if ('pointer' in f) pointer = f.pointer ?? null;
   if (canvas.width) {
+    clearTimeout(leaving);
     delete document.body.dataset.old;
     canvas.setAttribute('aria-label', `The screen of ${name}, live`);
   }
@@ -102,6 +103,8 @@ async function paint(f: Frame, mine: number): Promise<void> {
   place();
 }
 function put(f: Frame, mine: number): void {
+  // The old picture is gone already, and this is only what changed in it.
+  if (!f.first && !canvas.width) return void start();
   if (f.first) {
     last = f.n;
     early.clear();
@@ -113,6 +116,8 @@ function put(f: Frame, mine: number): void {
     early.delete(++last);
     next.push(one);
   }
+  // One is missing for good: from the start.
+  if (early.size > 5) return void start();
   for (const one of next) painted = painted.then(() => paint(one, mine));
 }
 
@@ -120,7 +125,7 @@ function put(f: Frame, mine: number): void {
 
 async function pull(mine: number, first: boolean, again = false): Promise<boolean> {
   const sent = performance.now();
-  const ask: Ask = { fit, budget: Math.round(Math.min(MOST, Math.max(48_000, rate / 4))), screen };
+  const ask: Ask = { fit, budget: Math.round(Math.min(MOST, Math.max(48_000, rate / 4))), screen, run: mine };
   if (first) ask.first = true;
   if (again) ask.again = true;
   if (listen.active) ask.listen = true;
@@ -165,6 +170,8 @@ function trouble(error: unknown): void {
   const [text, wait]: [string, number?] = {
     ASKING: [`${name} is being asked to share the screen…`, 1200] as [string, number],
     DECLINED: [`${name} did not share the screen.`] as [string],
+    PAUSED: [`${name} has control now. The picture comes back when you get it again.`, 2000] as [string, number],
+    COMPUTER_BUSY: [`${name} is in a help session, or its user has taken control.`, 4000] as [string, number],
     SCREEN_OFF: ['Ask them to turn on Share screens in Zoop.', 2500] as [string, number],
     WAIT: ['One moment…', 1500] as [string, number],
     COMPUTER_LOCKED: [`${name} is locked. The picture comes when somebody unlocks it.`, 4000] as [string, number],
@@ -174,6 +181,8 @@ function trouble(error: unknown): void {
     NO_SESSION: ['The help session has ended.'] as [string],
   }[why] ?? [said || 'Something went wrong.'];
   tell(text);
+  // What may not be seen any more goes at once.
+  if (!['WAIT', 'CONNECTION_LOST', 'COMPUTER_OFFLINE', 'SCREEN_UNAVAILABLE'].includes(why)) wipe();
   $('again').hidden = wait !== undefined || why === 'NO_SESSION';
   $('again').textContent = why === 'DECLINED' ? 'Ask again' : 'Try again';
   if (wait !== undefined)
@@ -181,9 +190,17 @@ function trouble(error: unknown): void {
       if (mine === run) void start();
     });
 }
+/** Puts words over the picture. When it does not come back soon, the old one goes. */
 function tell(text: string): void {
   if ($('text').textContent !== text) $('text').textContent = text;
+  if (!('old' in document.body.dataset)) leaving = setTimeout(wipe, 6000);
   document.body.dataset.old = '';
+}
+let leaving: ReturnType<typeof setTimeout> | undefined;
+function wipe(): void {
+  clearTimeout(leaving);
+  canvas.width = canvas.height = 0;
+  canvas.setAttribute('aria-label', 'No picture yet');
 }
 
 // ---------------------------------------------------------------- the few buttons

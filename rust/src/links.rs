@@ -8,6 +8,7 @@ use crate::*;
 use iroh::endpoint::{Connection, Incoming, RecvStream, SendStream, presets};
 use iroh::{Endpoint, EndpointAddr, PublicKey, SecretKey, Signature};
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 use tokio::sync::Mutex as AsyncMutex;
 use tokio::time::timeout;
@@ -421,8 +422,55 @@ fn hang_up(app: &App, id: &str) {
         c.close(0u32.into(), b"");
     }
 }
+/// This line is dead. Another step may have opened a new one meanwhile, and that one stays.
+fn drop_line(app: &App, id: &str, dead: &Connection) {
+    let links = links(app);
+    let mut lines = links.lines.lock().unwrap();
+    if lines
+        .get(id)
+        .is_some_and(|(c, _)| c.stable_id() == dead.stable_id())
+    {
+        lines.remove(id);
+    }
+    dead.close(0u32.into(), b"");
+}
+/// Waits as long as anything at all arrives from the other side. A slow line that is full of a
+/// copy is busy, not dead.
+async fn while_heard<T>(
+    c: &Connection,
+    quiet: Duration,
+    most: Duration,
+    work: impl Future<Output = Result<T>>,
+) -> Result<T> {
+    let began = Instant::now();
+    let (mut heard, mut since) = (c.stats().udp_rx.datagrams, began);
+    tokio::pin!(work);
+    loop {
+        tokio::select! {
+            done = &mut work => return done,
+            _ = tokio::time::sleep(SECOND / 4) => {}
+        }
+        let now = c.stats().udp_rx.datagrams;
+        if now != heard {
+            (heard, since) = (now, Instant::now());
+        }
+        ensure!(
+            since.elapsed() < quiet && began.elapsed() < most,
+            "Nothing comes any more"
+        );
+    }
+}
+/// Steps go before pictures, and pictures before files.
+fn urgency(v: &V) -> i32 {
+    match (string(&v["do"]), string(&v["request"]["op"])) {
+        ("watch", _) => -1,
+        (_, "files") => -2,
+        _ => 0,
+    }
+}
 async fn say(c: &Connection, v: &V) -> Result<RecvStream> {
     let (mut tx, mut rx) = c.open_bi().await?;
+    tx.set_priority(urgency(v))?;
     tx.write_all(&serde_json::to_vec(v)?).await?;
     tx.finish()?;
     // It says at once that it has all of it. Until then nothing is done there.
@@ -437,12 +485,13 @@ async fn ask(app: &App, id: &str, name: &str, mut v: V, wait: Duration) -> Resul
     let mut got = None;
     for turn in 0..2 {
         let c = line(app, id, name).await?;
-        match timeout(SECOND * if turn == 0 { 5 } else { 12 }, say(&c, &v)).await {
-            Ok(Ok(rx)) => {
+        let quiet = SECOND * if turn == 0 { 5 } else { 12 };
+        match while_heard(&c, quiet, SECOND * 180, say(&c, &v)).await {
+            Ok(rx) => {
                 got = Some(rx);
                 break;
             }
-            _ => hang_up(app, id),
+            Err(_) => drop_line(app, id, &c),
         }
     }
     let mut rx = got.with_context(|| {
@@ -506,8 +555,9 @@ async fn serve(
     most: usize,
     answer: impl AsyncFnOnce(V) -> Result<V>,
 ) -> Result<()> {
-    let v: V = serde_json::from_slice(&timeout(SECOND * 60, rx.read_to_end(most)).await??)?;
+    let v: V = serde_json::from_slice(&timeout(SECOND * 180, rx.read_to_end(most)).await??)?;
     tx.write_all(&[1]).await?;
+    tx.set_priority(urgency(&v))?;
     let out = match answer(v).await {
         Ok(v) => json!({"ok":v}),
         Err(e) => json!({"error":format!("{e:#}")}),
@@ -738,6 +788,14 @@ async fn watched(app: &App, guest: Guest, v: &V) -> Result<V> {
         ensure!(
             !system::locked(),
             "{} is locked. (COMPUTER_LOCKED)",
+            my_name()
+        );
+        // The person there decides in that session what is seen, and may have taken control.
+        let state = app.state::<State>();
+        let s = &state.lock().unwrap().s;
+        ensure!(
+            s.role != Role::Host && !(s.role == Role::Local && s.owner),
+            "{} is in a help session, or its user has taken control. (COMPUTER_BUSY)",
             my_name()
         );
         Ok(())
@@ -990,10 +1048,7 @@ fn sign(app: &App) {
         return;
     };
     // A help session has a bar of its own.
-    if !matches!(
-        app.state::<State>().lock().unwrap().s.role,
-        Role::Local | Role::Idle
-    ) {
+    if app.state::<State>().lock().unwrap().s.role == Role::Host {
         return;
     }
     let name = book()
@@ -1001,10 +1056,11 @@ fn sign(app: &App) {
         .and_then(|b| b.row(&id).map(|r| string(&r["name"]).to_owned()))
         .unwrap_or_default();
     let says = format!("{name}\n{doing}");
-    if shown.as_deref() == Some(&says) {
+    // The end of a session hides the bar, and this sign with it.
+    let first = shown.is_none() || !b.is_visible().unwrap_or(true);
+    if !first && shown.as_deref() == Some(&says) {
         return;
     }
-    let first = shown.is_none();
     *shown = Some(says);
     let place = || -> Result<()> {
         b.set_size(tauri::LogicalSize::new(360., 36.))?;
@@ -1228,10 +1284,34 @@ pub async fn look(app: &App, id: &str, mut v: V) -> Result<V> {
 async fn copy(app: &App, id: &str, name: &str, agent: &V, r: &V) -> Result<V> {
     let until = Instant::now() + SECOND * 3540;
     let (app, id, name, agent) = (app.clone(), id.to_owned(), name.to_owned(), agent.clone());
+    let begun = Arc::new(AtomicBool::new(false));
     let piece = move |r: V| {
-        let (app, id, name) = (app.clone(), id.clone(), name.clone());
+        let (app, id, name, begun) = (app.clone(), id.clone(), name.clone(), begun.clone());
         let v = json!({"do":"agent","agent":agent,"request":r});
-        async move { ask(&app, &id, &name, v, SECOND * 120).await }
+        async move {
+            let mut lost = None;
+            loop {
+                let e = match ask(&app, &id, &name, v.clone(), SECOND * 600).await {
+                    Ok(v) => {
+                        begun.store(true, Ordering::Relaxed);
+                        return Ok(v);
+                    }
+                    Err(e) => e,
+                };
+                // The line broke in the middle: the copy goes on where it stopped. Every piece says
+                // where it belongs, so the same one twice does no harm.
+                let text = e.to_string();
+                let gone = ["(CONNECTION_LOST)", "(COMPUTER_OFFLINE)"];
+                let lost = *lost.get_or_insert_with(Instant::now);
+                if !begun.load(Ordering::Relaxed)
+                    || !gone.iter().any(|code| text.ends_with(code))
+                    || lost.elapsed() > SECOND * 75
+                {
+                    return Err(e);
+                }
+                tokio::time::sleep(SECOND).await;
+            }
+        }
     };
     files::copy(r, piece, Arc::new(move || Instant::now() < until)).await
 }
@@ -1746,11 +1826,14 @@ mod tests {
     use super::*;
 
     async fn place(key: SecretKey, alpn: &[u8]) -> Result<Endpoint> {
+        place_at("127.0.0.1:0", key, alpn).await
+    }
+    async fn place_at(at: &str, key: SecretKey, alpn: &[u8]) -> Result<Endpoint> {
         Ok(Endpoint::builder(presets::Minimal)
             .clear_ip_transports()
             .clear_relay_transports()
             .clear_address_lookup()
-            .bind_addr("127.0.0.1:0")?
+            .bind_addr(at)?
             .secret_key(key)
             .alpns(vec![alpn.to_vec()])
             .bind()
@@ -1966,5 +2049,101 @@ mod tests {
             Ok(())
         };
         timeout(SECOND * 20, work).await?
+    }
+
+    /// A line that lets through this many bytes a second, and keeps the rest waiting in a long
+    /// queue, as the way over a relay does.
+    async fn slow_way(to: std::net::SocketAddr, rate: usize) -> Result<std::net::SocketAddr> {
+        use tokio::net::UdpSocket;
+        let near = Arc::new(UdpSocket::bind("127.0.0.1:0").await?);
+        let far = Arc::new(UdpSocket::bind("[::1]:0").await?);
+        far.connect(to).await?;
+        let at = near.local_addr()?;
+        let caller = Arc::new(Mutex::new(None));
+        for there in [true, false] {
+            let (tx, mut rx) = tokio::sync::mpsc::channel::<Vec<u8>>(1200);
+            let (near, far, caller) = (near.clone(), far.clone(), caller.clone());
+            let (near2, far2, caller2) = (near.clone(), far.clone(), caller.clone());
+            tokio::spawn(async move {
+                let mut buf = vec![0; 2048];
+                loop {
+                    let n = if there {
+                        let Ok((n, from)) = near.recv_from(&mut buf).await else {
+                            continue;
+                        };
+                        *caller.lock().unwrap() = Some(from);
+                        n
+                    } else {
+                        let Ok(n) = far.recv(&mut buf).await else {
+                            continue;
+                        };
+                        n
+                    };
+                    // A full queue loses what comes.
+                    let _ = tx.try_send(buf[..n].to_vec());
+                }
+            });
+            tokio::spawn(async move {
+                while let Some(b) = rx.recv().await {
+                    tokio::time::sleep(Duration::from_secs_f64(b.len() as f64 / rate as f64)).await;
+                    let from = *caller2.lock().unwrap();
+                    let _ = match from {
+                        Some(from) if !there => near2.send_to(&b, from).await,
+                        _ => far2.send(&b).await,
+                    };
+                }
+            });
+        }
+        Ok(at)
+    }
+    /// The case from the first film: several pieces of a file at once on a slow line. Each took
+    /// longer than five seconds to begin, so the line was taken for dead and thrown away.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_slow_line_full_of_a_file_is_not_dead() -> Result<()> {
+        // One has only the new kind of address and the other only the old one, so they cannot find a
+        // way around the slow line.
+        let a = place_at("[::1]:0", anybody(), LINK).await?;
+        let b = place(anybody(), LINK).await?;
+        let real = *a.addr().ip_addrs().next().context("No address")?;
+        let to = EndpointAddr::new(a.id()).with_ip_addr(slow_way(real, 40_000).await?);
+        tokio::spawn(async move {
+            while let Some(call) = a.accept().await {
+                let Ok(c) = call.await else { continue };
+                tokio::spawn(async move {
+                    while let Ok((tx, rx)) = c.accept_bi().await {
+                        tokio::spawn(serve(tx, rx, ASKS, async |v| {
+                            Ok(json!({"data":"x".repeat(v["many"].as_u64().unwrap() as usize)}))
+                        }));
+                    }
+                });
+            }
+        });
+        let c = b.connect(to, LINK).await?;
+        let began = Instant::now();
+        let ask = async |v: V| -> Result<Duration> {
+            let many = v["many"].as_u64().unwrap() as usize;
+            let mut rx = while_heard(&c, SECOND * 5, SECOND * 60, say(&c, &v)).await?;
+            let got: V = serde_json::from_slice(&rx.read_to_end(ANSWERS).await?)?;
+            ensure!(string(&got["ok"]["data"]).len() == many);
+            Ok(began.elapsed())
+        };
+        let file = |out: usize| json!({"do":"agent","request":{"op":"files","pad":"y".repeat(out)},"many":262_000 - out});
+        let step = async {
+            tokio::time::sleep(SECOND * 2).await;
+            let at = began.elapsed();
+            let done = ask(json!({"do":"agent","request":{"op":"click"},"many":900})).await?;
+            Ok(done - at)
+        };
+        let (one, two, step) = tokio::try_join!(ask(file(0)), ask(file(250_000)), step)?;
+        let slowest = one.max(two);
+        println!("a file after {slowest:?}, a step meanwhile {step:?}");
+        // Else there is another way around the slow one, and this shows nothing.
+        ensure!(slowest > SECOND * 6, "too fast: {slowest:?}");
+        ensure!(step < slowest / 2, "a step waited for the file: {step:?}");
+        // Silence still means dead.
+        let quiet = while_heard(&c, SECOND, SECOND * 9, std::future::pending::<Result<()>>());
+        let t = Instant::now();
+        ensure!(quiet.await.is_err() && t.elapsed() < SECOND * 8);
+        Ok(())
     }
 }

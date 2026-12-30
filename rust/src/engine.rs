@@ -269,6 +269,13 @@ fn foreground_needed(e: &V, action: &str) -> bool {
     if action == "click" && untaken(e) {
         return true;
     }
+    // The dropdowns of Windows' own apps open only in front.
+    if matches!(action, "expand" | "select")
+        && e["code"] == "POLICY_DENIED"
+        && string(&e["message"]).contains("takes the foreground")
+    {
+        return true;
+    }
     if action == "scroll" {
         return e["code"] == "ACTION_NOT_SUPPORTED" && d["kind"] == "scroll_advertised_but_inert";
     }
@@ -413,6 +420,8 @@ pub struct Engine {
     arrivals: Mutex<Arrivals>,
     /// The small windows of browsers: since when they are there, and the page of a message.
     messages: Arc<Mutex<Messages>>,
+    /// Where the windows were when they were last listed.
+    places: Arc<Mutex<HashMap<String, V>>>,
     /// The last step in a window of a browser that was made the one used last, by process. After it
     /// the one of before is that again.
     #[cfg(any(windows, target_os = "macos"))]
@@ -741,6 +750,7 @@ impl Engine {
             returning: AtomicBool::new(false),
             arrivals: Mutex::default(),
             messages: Default::default(),
+            places: Default::default(),
             #[cfg(any(windows, target_os = "macos"))]
             leads: Default::default(),
             #[cfg(windows)]
@@ -1674,6 +1684,7 @@ impl Engine {
             &named
         };
         let (mut wins, mut messages) = (vec![], vec![]);
+        let mut places = HashMap::new();
         #[cfg(target_os = "macos")]
         let in_sight = |pid: u64| {
             let mut of_it = list.iter().filter(|w| w["pid"] == pid);
@@ -1739,6 +1750,7 @@ impl Engine {
             if small(w, string(app)) {
                 messages.push((wins.len(), u32::try_from(pid)?, window_number(id)));
             }
+            places.insert(id.to_owned(), w["bounds"].clone());
             wins.push(json!({
                 "pid": pid, "windowId": id, "title": clip(&w["title"]), "app": clip(app),
                 "focused": flag(["is_focused", "focused"]),
@@ -1746,6 +1758,7 @@ impl Engine {
                 "accessible": readable
             }));
         }
+        *self.places.lock().unwrap() = places;
         let mut known = std::mem::take(&mut *self.messages.lock().unwrap());
         known.retain(|wid, _| messages.iter().any(|(.., w)| *w == Some(*wid)));
         for (at, pid, wid) in messages {
@@ -1801,6 +1814,11 @@ impl Engine {
         (guard, exclusive)
     }
 
+    /// Where this window was a moment ago, when the windows were listed.
+    pub fn place(&self, id: &V) -> V {
+        let places = self.places.lock().unwrap();
+        places.get(string(id)).cloned().unwrap_or_default()
+    }
     pub async fn live_windows(&self) -> Result<Vec<V>> {
         self.check()?;
         if self.list_home.get().is_none() {
@@ -2490,9 +2508,15 @@ impl Engine {
             return done;
         }
         let path = cfg!(windows) && crate::validation::windows_path(app);
+        let page = crate::validation::settings_page(app);
         ensure!(
-            path || Regex::new(r"^[\pL\pN][\pL\pN ._+&()'-]{0,95}$")?.is_match(app)
-                && !app.contains("..")
+            cfg!(windows) || !page,
+            "This is a page of Windows Settings, and this computer is a Mac. Open System Settings."
+        );
+        ensure!(
+            path || page
+                || Regex::new(r"^[\pL\pN][\pL\pN ._+&()'-]{0,95}$")?.is_match(app)
+                    && !app.contains("..")
         );
         if let Some(slot) = app
             .to_ascii_lowercase()
@@ -2581,6 +2605,9 @@ impl Engine {
                     windows::show_path(&wanted)?;
                     return Ok("File Explorer".to_owned());
                 }
+                if page {
+                    return windows::settings(&wanted);
+                }
                 windows::launch(&wanted)
             })
             .await??;
@@ -2619,6 +2646,8 @@ impl Engine {
                             &w["windowId"],
                         )))
                         && (w["focused"] == true && (r["own"] != true || app.is_empty())
+                            // It has only one window, and that shows the page now.
+                            || page
                             || before.iter().all(|b| b["windowId"] != w["windowId"]))
                 });
                 if !wins.is_empty() || started.elapsed() > Duration::from_secs(8) {
@@ -4274,7 +4303,12 @@ impl Engine {
                     } else {
                         Box::pin(pointer(args.clone())).await
                     };
-                    if web || refused(&done)["details"]["container_expanded"] == true {
+                    let why = refused(&done);
+                    if web
+                        || why["details"]["container_expanded"] == true
+                        || act == "select"
+                            && string(&why["message"]).contains("takes the foreground")
+                    {
                         let expand = || vec!["expand", reference, ref_timeout];
                         let mut open = Box::pin(pointer(expand())).await;
                         // A list that was closed just now does not open at once.

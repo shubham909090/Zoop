@@ -34,6 +34,8 @@ pub struct Live {
     pieces: Vec<Piece>,
     /// The answers are counted, so the viewer puts them together in order.
     n: u64,
+    /// The viewer began anew with this number. What it asked for before that is not for it any more.
+    run: V,
     /// The marks of the whole screen as it was read.
     raw: u64,
     pointer: Option<(i32, i32)>,
@@ -393,7 +395,11 @@ pub async fn look(live: Shared, v: &V, ok: impl Fn() -> Result<()>) -> Result<V>
     let first = v["first"] == true || live.n == 0;
     if first {
         *live = Default::default();
+        live.run = v["run"].clone();
     }
+    ensure!(live.run == v["run"], "An older request. (WAIT)");
+    // Sound cannot wait for something to move.
+    let long = if v["listen"] == true { LONG / 4 } else { LONG };
     let mut out = V::Null;
     loop {
         ok()?;
@@ -418,7 +424,7 @@ pub async fn look(live: Shared, v: &V, ok: impl Fn() -> Result<()>) -> Result<V>
             break;
         }
         live.gap = (live.gap.max(QUICK).mul_f32(1.5)).min(SLOW).max(took);
-        if came.elapsed() > LONG {
+        if came.elapsed() > long {
             break;
         }
     }
@@ -493,7 +499,7 @@ pub async fn window(w: &tauri::WebviewWindow, ch: &str, a: &V) -> Result<V> {
         }
         "pull" => {
             let mut v = json!({});
-            for k in ["fit", "budget", "first", "screen", "listen", "again"] {
+            for k in ["run", "fit", "budget", "first", "screen", "listen", "again"] {
                 if let Some(x) = a[0].get(k) {
                     v[k] = x.clone();
                 }
@@ -510,13 +516,17 @@ pub async fn window(w: &tauri::WebviewWindow, ch: &str, a: &V) -> Result<V> {
                 );
                 ensure!(
                     !c.s.owner,
-                    "The person there has control now. The picture comes back when they give it to you. (WAIT)"
+                    "The person there has control now. The picture comes back when they give it to you. (PAUSED)"
                 );
                 ensure!(!c.s.paused, "The connection was lost. (CONNECTION_LOST)");
                 c.s.authorize(Role::Helper, "visual")?;
                 c.ask(app, "helper:look", json!({"ask":v}))?
             };
-            wait(app, asked, 20).await
+            // Without a reason in brackets it was cut off: control changed hands, for one.
+            wait(app, asked, 20).await.map_err(|e| {
+                let known = e.to_string().ends_with(')');
+                if known { e } else { anyhow!("(WAIT)") }
+            })
         }
         // The window gets the shape of the screen in it, as large as there is room.
         "shape" => {

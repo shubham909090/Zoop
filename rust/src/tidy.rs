@@ -689,7 +689,7 @@ pub struct OpeningNow(Instant);
 impl OpeningNow {
     pub fn new(r: &V, before: HashSet<String>) -> Self {
         let app = string(&r["app"]);
-        let page = validation::web_address(app);
+        let page = validation::web_address(app) || validation::settings_page(app);
         let since = Instant::now();
         OPENING.lock().unwrap().push(Opening {
             who: string(&r["for"]).to_owned(),

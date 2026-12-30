@@ -24,6 +24,9 @@ test('parseEngineRequest keeps only known fields and rejects bad input', () => {
   assert.deepEqual(parseEngineRequest(folder), folder);
   for (const app of ['\\\\server\\share', 'C:\\a" /x', 'C:\\a.exe:stream', 'C:/a', '/etc', 'C:\\a|b'])
     assert.throws(() => parseEngineRequest({ op: 'launch', app }), app);
+  assert.deepEqual(parseEngineRequest({ op: 'launch', app: 'ms-settings:colors', own: true }), { op: 'launch', app: 'ms-settings:colors' });
+  for (const app of ['ms-settings:colors?x=1', 'ms-settings:a b', 'ms-store:colors', 'ms-settings://x'])
+    assert.throws(() => parseEngineRequest({ op: 'launch', app }), app);
   assert.deepEqual(parseEngineRequest({ op: 'tidy', action: 'close', for: 'web', skip: ['w-2', 'screen', 7], shared: ['w-3', 'screen'] }), { op: 'tidy', action: 'close', skip: ['w-2'], shared: ['w-3'], for: 'web' });
   assert.deepEqual(parseEngineRequest({ op: 'tidy', action: 'note', windowId: 'w-1', show: true }), { op: 'tidy', action: 'note', windowId: 'w-1', show: true });
   assert.deepEqual(parseEngineRequest({ op: 'click', ref: '@e1', extra: 'x' }), { op: 'click', ref: '@e1' });

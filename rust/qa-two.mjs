@@ -195,6 +195,19 @@ await job('its screen is shown live to the user here, without a question', async
   need(JSON.parse(zoop('on', there, 'watch', '--stop')).closed === true, 'the window was not there any more');
   if (win) await until(() => !live(there), 10, 'the window is still there');
 });
+if (win) await job('a page of Windows Settings opens by its address, and its dropdown takes one step', async () => {
+  const opened = zoop('on', there, 'launch', 'ms-settings:colors');
+  const at = !opened.refused && opened.match(/w-\d+/)?.[0];
+  need(at, 'the page did not open');
+  const mode = () => zoop('on', there, 'snapshot', at, '--query', 'mode').match(/(@\S+) combobox [^"]*"([^"]*mode[^"]*)"[^\n]{0,40}/i);
+  const [line, ref] = await until(mode, 20, 'no dropdown for the mode');
+  const wanted = /Dark/.test(line) ? 'Light' : 'Dark';
+  picture('settings');
+  const chosen = zoop('on', there, 'control', 'select', ref, wanted);
+  picture('settings-chosen');
+  need(!chosen.refused, 'it was not chosen');
+  await until(() => mode()?.[0].includes(wanted), 10, 'the dropdown shows something else');
+});
 const data = randomBytes(3_000_000), sum = (b) => createHash('sha256').update(b).digest('hex');
 await job('a file goes there and comes back the same', async () => {
   const file = join(box, 'data.bin'), far = join(box, 'far'), back = join(box, 'back');

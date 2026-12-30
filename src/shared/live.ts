@@ -10,6 +10,8 @@ export interface Ask {
   /** About how many bytes the answer may have. */
   budget: number;
   first?: true;
+  /** Every start of the window has its own. */
+  run?: number;
   screen?: number | 'all';
   listen?: true;
   /** The person was asked before and said no. Ask once more. */

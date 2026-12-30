@@ -134,17 +134,18 @@ export function initVisual(api:HarborApi) {
   let layout:import('../shared/screens').ScreenLayout|undefined;
   // The Rust runtime obtains pixels only through the native session authority.
   const native=(api.visual as typeof api.visual & {nativeFrame?:()=>Promise<string>}).nativeFrame;
-  let latest:HTMLImageElement|undefined;
+  let latest:ImageBitmap|undefined;
   let fetching:Promise<void>|undefined;
   async function updateNative(){
     if(!native)return;
     if(fetching)return fetching;
     const token=epoch;
-    const image=new Image();
     fetching=(async()=>{
-      image.src='data:image/jpeg;base64,'+await native();
-      await image.decode();
-      if(token===epoch)latest=image;
+      const data=Uint8Array.from(atob(await native()),c=>c.charCodeAt(0));
+      // Unlike an image's decode(), this also ends while the window is hidden or covered.
+      const image=await createImageBitmap(new Blob([data],{type:'image/jpeg'}));
+      if(token===epoch){latest?.close();latest=image;}
+      else image.close();
     })();
     try{await fetching}finally{fetching=undefined}
   }
@@ -161,7 +162,7 @@ export function initVisual(api:HarborApi) {
     el('pick-status').textContent=text;
   }
   function reset(){
-    epoch++;latest=undefined;
+    epoch++;latest?.close();latest=undefined;
     if(!el('owner-note').hidden)toggle.disabled=allow.disabled=true;
     held=false;
     resuming=undefined;
@@ -196,7 +197,7 @@ export function initVisual(api:HarborApi) {
   api.visual.onHold(pause=>{
     if(!layout)return;
     if(switching || starting){stop();return;}
-    const token=++epoch;latest=undefined;
+    const token=++epoch;latest?.close();latest=undefined;
     last=undefined;
     held=true;
     if(pause){

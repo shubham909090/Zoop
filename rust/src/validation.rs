@@ -19,6 +19,16 @@ pub fn web_address(s: &str) -> bool {
     });
     s.len() <= 2000 && WEB.is_match(s)
 }
+/// A page of Windows Settings, like ms-settings:colors. Only its name, nothing that goes with it.
+/// Same rule as src/shared/navigation.ts.
+#[allow(dead_code)]
+pub fn settings_page(s: &str) -> bool {
+    let name = s
+        .get(..12)
+        .filter(|p| p.eq_ignore_ascii_case("ms-settings:"));
+    let plain = |b: u8| b.is_ascii_alphanumeric() || b == b'-';
+    name.is_some() && s.len() <= 72 && s[12..].bytes().all(plain)
+}
 /// The full path of a folder or file on a Windows computer. Same rule as src/shared/navigation.ts.
 pub fn windows_path(s: &str) -> bool {
     let b = s.as_bytes();
@@ -82,6 +92,25 @@ fn only_plain_windows_paths() {
         "/etc",
     ] {
         assert!(!windows_path(bad), "{bad}");
+    }
+}
+#[test]
+fn only_plain_settings_pages() {
+    for ok in [
+        "ms-settings:",
+        "ms-settings:colors",
+        "MS-Settings:windowsupdate-history",
+    ] {
+        assert!(settings_page(ok), "{ok}");
+    }
+    for bad in [
+        "ms-settings",
+        "ms-settings:a?b=c",
+        "ms-settings:a b",
+        "ms-store:colors",
+        "ms-settingé:x",
+    ] {
+        assert!(!settings_page(bad), "{bad}");
     }
 }
 #[test]

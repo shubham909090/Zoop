@@ -103,6 +103,17 @@ pub fn launch(name: &str) -> Result<String> {
     open(&format!(r"shell:AppsFolder\{id}"), "")?;
     Ok(found)
 }
+/// Shows a page of Windows Settings. Says how Settings is called in the language of this computer.
+pub fn settings(page: &str) -> Result<String> {
+    anyhow::ensure!(
+        crate::validation::settings_page(page),
+        "Not a page of Settings"
+    );
+    open(page, "")?;
+    let of_it = |id: &str| id.to_lowercase().contains("immersivecontrolpanel");
+    let app = apps()?.into_iter().find(|(_, id)| of_it(id));
+    Ok(app.map_or_else(|| "Settings".into(), |(name, _)| name))
+}
 /// Opens a file that is no program with the app that this computer has for it. Says which app shows
 /// it only when that is its folder.
 pub fn open_document(path: &str) -> Result<String> {

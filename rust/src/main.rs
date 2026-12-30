@@ -940,7 +940,12 @@ async fn agent_for(app: App, raw: V, guest: Option<links::Guest>) -> Result<V> {
     // A large copy over a slow link may need up to an hour.
     let copying = req["request"]["op"] == "files"
         && matches!(string(&req["request"]["action"]), "fetch" | "send");
-    wait(&app, p, if copying { 3600 } else { 900 }).await
+    let done = wait(&app, p, if copying { 3600 } else { 900 }).await;
+    // It can have waited behind other steps while the person here took the permission back.
+    if let Some(guest) = &guest {
+        links::still(&app, guest, &["see"])?;
+    }
+    done
 }
 /// A linked computer needs no question here: its user was let in for good, or said yes just now.
 async fn guest_start(app: &App, guest: &links::Guest) -> Result<()> {
@@ -1492,6 +1497,7 @@ async fn dispatch(window: tauri::WebviewWindow, ch: &str, a: &V) -> Result<V> {
             c.s.authorize(role, "visual")?;
             ensure!(!c.capture.layout.is_null());
             c.capture.ready = true;
+            c.s.screen_stopped = false;
             c.sync_screen(app)?
         }
         "visual:sources" => {
@@ -1870,6 +1876,8 @@ async fn dispatch(window: tauri::WebviewWindow, ch: &str, a: &V) -> Result<V> {
             let v = json!({"peerId":key.peer,"name":c.s.saved["name"]});
             c.s.invite = Some(key);
             c.s.role = Role::Joining;
+            // The live window of the session before shows somebody else's name.
+            live::close(app, None);
             return Ok(v);
         }
         "helper:proof" if role == Role::Joining => {

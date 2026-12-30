@@ -24,21 +24,25 @@ function ask(question: string, detail: string, choices: string[], code = false) 
   dialog.className = 'native-review';
   dialog.append(title, body, actions);
   return new Promise<number>((resolve) => {
-    const timer = setTimeout(() => dialog.close(), 90000);
+    // The answer counts at once: a covered window gets the event that the dialog closed only later.
+    const done = (answer: number) => {
+      clearTimeout(timer);
+      dialog.onclose = null;
+      dialog.close();
+      dialog.remove();
+      resolve(answer);
+    };
+    const timer = setTimeout(() => done(0), 90000);
     choices.forEach((text, index) => {
       const button = document.createElement('button');
       button.textContent = text;
       if (index === choices.length - 1) button.className = 'primary';
       button.onclick = (e) => {
-        if (e.isTrusted) dialog.close(String(index));
+        if (e.isTrusted) done(index);
       };
       actions.append(button);
     });
-    dialog.onclose = () => {
-      clearTimeout(timer);
-      dialog.remove();
-      resolve(Number(dialog.returnValue) || 0);
-    };
+    dialog.onclose = () => done(0);
     document.body.append(dialog);
     dialog.showModal();
   });

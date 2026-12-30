@@ -125,6 +125,9 @@ pub fn inbox() -> Result<PathBuf> {
 
 /// Where a copy lands: `to` (a folder or a file path), else Downloads/Zoop.
 pub fn target(to: Option<&str>, name: &str, replace: bool) -> Result<PathBuf> {
+    on("that", to, name, replace)
+}
+fn on(which: &str, to: Option<&str>, name: &str, replace: bool) -> Result<PathBuf> {
     valid_name(name)?;
     let path = match to {
         None => inbox()?.join(name),
@@ -147,7 +150,7 @@ pub fn target(to: Option<&str>, name: &str, replace: bool) -> Result<PathBuf> {
     let parent = path.parent().context("Invalid destination")?;
     ensure!(
         parent.is_dir(),
-        "Folder {} does not exist on that computer.",
+        "Folder {} does not exist on {which} computer.",
         parent.display()
     );
     match std::fs::symlink_metadata(&path) {
@@ -314,14 +317,19 @@ impl Part {
     }
 }
 
-/// Files the helper is sending here, by transfer id.
+/// Files the helper is sending here, by transfer id, and those that are complete.
 #[derive(Default)]
-pub struct Uploads(HashMap<String, Part>);
+pub struct Uploads(HashMap<String, Part>, HashMap<String, (V, Instant)>);
 
 pub fn write(ups: &mut Uploads, r: &V, live: &Live) -> Result<V> {
     ups.0.retain(|_, p| p.updated.elapsed().as_secs() < 95);
+    ups.1.retain(|_, (_, at)| at.elapsed().as_secs() < 95);
     let id = s(&r["id"]);
     ensure!(uuid::Uuid::parse_str(id).is_ok(), "Invalid transfer id.");
+    // The answer to the last piece was lost on the way, and the piece came again.
+    if let Some((saved, _)) = ups.1.get(id) {
+        return Ok(saved.clone());
+    }
     let offset = r["offset"].as_u64().context("Invalid offset")?;
     let bytes = STANDARD.decode(s(&r["data"]))?;
     if !ups.0.contains_key(id) {
@@ -359,10 +367,13 @@ pub fn write(ups: &mut Uploads, r: &V, live: &Live) -> Result<V> {
     let part = ups.0.remove(id).context("Copy expired")?;
     let size = part.size;
     let path = part.finish(live)?;
-    Ok(json!({"ok":true,"saved":true,"path":path,"size":size}))
+    let saved = json!({"ok":true,"saved":true,"path":path,"size":size});
+    ups.1.insert(id.into(), (saved.clone(), Instant::now()));
+    Ok(saved)
 }
 
-/// Up to four chunks in flight; hands each reply back with its offset.
+/// Up to four chunks in flight; hands each reply back with its offset. On a slow line only one, so
+/// that other steps get through.
 async fn chunks<F, Fut>(
     remote: &F,
     offsets: impl Iterator<Item = u64>,
@@ -376,18 +387,23 @@ where
 {
     let mut offsets = offsets.peekable();
     let mut set = tokio::task::JoinSet::new();
+    let mut most = 2;
     loop {
-        while set.len() < 4
+        while set.len() < most
             && let Some(off) = offsets.next()
         {
             ensure!(live(), STOPPED);
             let reply = remote(request(off)?);
-            set.spawn(async move { (off, reply.await) });
+            set.spawn(async move {
+                let sent = Instant::now();
+                (off, reply.await, sent.elapsed())
+            });
         }
         let Some(done) = set.join_next().await else {
             return Ok(());
         };
-        let (off, v) = done?;
+        let (off, v, took) = done?;
+        most = if took.as_secs() < 2 { 4 } else { 1 };
         each(off, v?)?;
     }
 }
@@ -406,7 +422,7 @@ where
     let to = r.get("to").map(|v| s(v).to_owned());
     let started = Instant::now();
     if r["action"] == "fetch" {
-        let dest = target(to.as_deref(), &base_name(&src)?, replace)?;
+        let dest = on("this", to.as_deref(), &base_name(&src)?, replace)?;
         let read = |off: u64| json!({"op":"files","action":"read","path":src,"offset":off});
         let first = remote(read(0)).await?;
         let size = first["size"].as_u64().context("Invalid reply")?;
@@ -530,6 +546,10 @@ mod tests {
             )?;
         }
         assert_eq!(last["saved"], true);
+        // Its answer was lost on the way: the same piece once more gets the same answer.
+        let piece = STANDARD.encode(&data[CHUNK as usize..][..CHUNK as usize]);
+        let lost = json!({"id":id,"path":to,"name":"r.bin","offset":CHUNK,"size":data.len(),"sha256":sha,"data":piece});
+        assert_eq!(w(&mut ups, &lost)?, last);
         assert_eq!(std::fs::read(dir.path().join("r.bin"))?, data);
         // Never overwrite without replace; a bad checksum saves nothing.
         let again = json!({"id":uuid::Uuid::new_v4().to_string(),"path":to,"name":"r.bin","offset":0,"size":1,"sha256":sha,"data":"AA=="});
