@@ -158,7 +158,8 @@ async function use(turn) {
       await pause(1200);
       const now = String(get(`text-${turn}.txt`)).replaceAll('\r\n', '\n').trimEnd();
       console.log('   ', dy, JSON.stringify(now));
-      if (now === 'Moved from here\nin two lines') { found = true; break; }
+      // Windows takes the space behind a word too.
+      if (now === `Moved${win ? ' ' : ''}from here\nin two lines`) { found = true; break; }
       await person('key', `${mod}+a`);
       await person('key', `${mod}+v`);
       await pause(500);
