@@ -16,7 +16,7 @@ tar -czf "$out/zoop-client-rust.tar.gz" -C "$work" zoop-client
 for target in darwin-arm64 win32-x64; do
     dir="$work/$target"
     mkdir -p "$dir"
-    cp LICENSE THIRD_PARTY_NOTICES.md skills/pairkite/SKILL.md rust/CLIENTS.md "$dir/"
+    cp LICENSE THIRD_PARTY_NOTICES.md skills/zoop/SKILL.md rust/CLIENTS.md "$dir/"
     cp rust/bin/RUST-NOTICES.txt "$dir/"
     if [[ "$target" = darwin-arm64 ]]; then
         ditto -x -k "$out/Zoop-arm64.zip" "$work/mac"

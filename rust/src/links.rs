@@ -1581,7 +1581,7 @@ fn keep_picture(jpeg: &str) -> Result<PathBuf> {
     let dir = recording::pictures();
     fs::create_dir_all(&dir)?;
     ensure!(dir.symlink_metadata()?.is_dir());
-    let path = dir.join(format!("Pairkite-{}.jpg", uuid::Uuid::new_v4()));
+    let path = dir.join(format!("Zoop-{}.jpg", uuid::Uuid::new_v4()));
     let mut f = tempfile::NamedTempFile::new_in(&dir)?;
     std::io::Write::write_all(&mut f, &STANDARD.decode(jpeg)?)?;
     f.persist(&path)?;

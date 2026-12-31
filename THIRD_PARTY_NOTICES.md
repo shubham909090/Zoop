@@ -21,7 +21,7 @@ express or implied. See the License for the specific language governing permissi
 
 ## node-pty 1.1.0
 
-Pairkite ships the [Microsoft node-pty](https://github.com/microsoft/node-pty) terminal library and its target-specific helpers. Its MIT license is included at `resources/pty/LICENSE`. The Windows package includes the Microsoft ConPTY runtime distributed with node-pty. Pairkite modifies the Windows output worker to close its one-client listener after the bridge connects.
+Zoop ships the [Microsoft node-pty](https://github.com/microsoft/node-pty) terminal library and its target-specific helpers. Its MIT license is included at `resources/pty/LICENSE`. The Windows package includes the Microsoft ConPTY runtime distributed with node-pty. Pairkite modifies the Windows output worker to close its one-client listener after the bridge connects.
 
 ## Electron
 

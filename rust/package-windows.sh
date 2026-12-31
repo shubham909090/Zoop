@@ -17,7 +17,7 @@ if [[ "${1:-}" = --distribution ]]; then
   mkdir "$dir"
   mkdir "$dir/cli"
   src=rust/target/x86_64-pc-windows-gnullvm/release
-  cp "$src/zoop.exe" "$src/WebView2Loader.dll" rust/bin/agent-desktop-win32-x64.exe rust/bin/PairkitePoint.exe rust/bin/RUST-NOTICES.txt skills/pairkite/SKILL.md LICENSE THIRD_PARTY_NOTICES.md "$dir/"
+  cp "$src/zoop.exe" "$src/WebView2Loader.dll" rust/bin/agent-desktop-win32-x64.exe rust/bin/PairkitePoint.exe rust/bin/RUST-NOTICES.txt skills/zoop/SKILL.md LICENSE THIRD_PARTY_NOTICES.md "$dir/"
   cp "$src/zoop-cli.exe" "$dir/cli/zoop.exe"
   exit
 fi
@@ -35,7 +35,7 @@ tree=release/zoop-lab/win32-x64
 rm -rf "$tree"
 mkdir -p "$tree/cli"
 src=rust/target/x86_64-pc-windows-gnullvm/release
-cp "$src/zoop.exe" "$src/WebView2Loader.dll" rust/bin/agent-desktop-win32-x64.exe rust/bin/PairkitePoint.exe rust/bin/RUST-NOTICES.txt skills/pairkite/SKILL.md LICENSE THIRD_PARTY_NOTICES.md "$tree/"
+cp "$src/zoop.exe" "$src/WebView2Loader.dll" rust/bin/agent-desktop-win32-x64.exe rust/bin/PairkitePoint.exe rust/bin/RUST-NOTICES.txt skills/zoop/SKILL.md LICENSE THIRD_PARTY_NOTICES.md "$tree/"
 cp "$src/zoop-cli.exe" "$tree/cli/zoop.exe"
 cd release/zoop-lab
 "$SEVENZIP" t Zoop-Setup-x64.exe

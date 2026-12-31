@@ -85,7 +85,7 @@ Network	scripts/relay/trial.mjs	af157f7eabca7183b825bd380448462ede8d2356
 Network	scripts/relay/trial.test.mjs	45bab16a17f02294702dc3183b64dabf8de6137a
 Release	scripts/start.mjs	9a56a0656de690eea3257da0dad94b0f236eb1f0
 Release	scripts/updates/sign.mjs	1fa94cbe4ba0c0fe0c2601f0167839f75fbe9263
-Agents	skills/pairkite/SKILL.md	a147a4383ec100ffbedf3640e4846d56b3ffc7c9
+Agents	skills/zoop/SKILL.md	a147a4383ec100ffbedf3640e4846d56b3ffc7c9
 Agents	src/agent/cli.ts	e8050616c15335c900af8f7452ed43b70bab1920
 Agents	src/agent/guide.ts	5c677cdbf34190db1d78f02bb9189d2794684aa6
 Agents	src/agent/mcpServer.test.ts	ba63968d4d816d87d6b33abd5c7ec8d7734aaf00

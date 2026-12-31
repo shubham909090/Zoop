@@ -273,7 +273,7 @@ export type HelloCheck = { ok: true; name: unknown; proof: unknown } | { ok: fal
 export function checkHello(message: Record<string, unknown>): HelloCheck {
   if (message.t !== 'hello') return { ok: false, reason: 'Expected a hello.' };
   if (message.v !== PROTOCOL_VERSION) {
-    return { ok: false, reason: 'The two computers run incompatible Pairkite versions. Update both, then try again.' };
+    return { ok: false, reason: 'The two computers run incompatible Zoop versions. Update both, then try again.' };
   }
   return { ok: true, name: message.name, proof: message.proof };
 }
@@ -291,7 +291,7 @@ export interface ParsedInvite {
 export function parseInvite(input: string): ParsedInvite {
   const compact = input.replace(/\s+/g, '').toLowerCase();
   const match = /^wh1-([0-9a-f]{32})-([0-9a-f]{64})$/.exec(compact);
-  if (!match) throw new ProtocolError('That does not look like a Pairkite invite code.');
+  if (!match) throw new ProtocolError('That does not look like a Zoop invite code.');
   return { peerId: `td${match[1]}`, secretHex: match[2] };
 }
 

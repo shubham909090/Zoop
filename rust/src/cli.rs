@@ -1,9 +1,9 @@
 use crate::*;
-use std::io::{BufRead, Read, Write};
+use std::io::{BufRead, Read};
 #[path = "simple.rs"]
 pub mod simple;
-const GUIDE: &str = include_str!("../../skills/pairkite/SKILL.md");
-const GUIDE_MORE: &str = include_str!("../../skills/pairkite/more.md");
+use crate::skill::GUIDE;
+const GUIDE_MORE: &str = include_str!("../../skills/zoop/more.md");
 fn protocol() -> V {
     serde_json::from_str(include_str!("../bin/protocol.json")).unwrap()
 }
@@ -833,36 +833,6 @@ fn a_window(id: &str) -> Result<&str> {
     );
     Ok(id)
 }
-fn skill(target: &str) -> Result<()> {
-    let home = dirs::home_dir().context("No home directory")?;
-    let root = match target {
-        "agents" => home.join(".agents"),
-        "codex" | "claude" => std::env::var_os(if target == "codex" {
-            "CODEX_HOME"
-        } else {
-            "CLAUDE_CONFIG_DIR"
-        })
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home.join(format!(".{target}"))),
-        _ => bail!("Use agents, codex or claude"),
-    };
-    ensure!(root.is_absolute());
-    let dir = root.join("skills/pairkite");
-    fs::create_dir_all(&dir)?;
-    let path = dir.join("SKILL.md");
-    let mut temp = tempfile::NamedTempFile::new_in(&dir)?;
-    temp.write_all(GUIDE.as_bytes())?;
-    if let Err(e) = temp.persist_noclobber(&path) {
-        ensure!(
-            e.error.kind() == std::io::ErrorKind::AlreadyExists
-                && path.symlink_metadata()?.is_file()
-                && fs::read_to_string(&path)? == GUIDE,
-            "Existing skill preserved"
-        )
-    }
-    println!("{}", path.display());
-    Ok(())
-}
 /// A computer that lets this one use it. Its name can change, its id does not.
 #[derive(Clone)]
 struct Far {
@@ -1332,13 +1302,13 @@ async fn rpc(p: &V, m: V) -> V {
         }
         "ping" => json!({}),
         "resources/list" => {
-            json!({"resources":[{"uri":"pairkite://guide","name":"pairkite-guide","mimeType":"text/markdown"}]})
+            json!({"resources":[{"uri":"zoop://guide","name":"zoop-guide","mimeType":"text/markdown"}]})
         }
         "resources/templates/list" => json!({"resourceTemplates":[]}),
         "resources/read"
             if matches!(
                 string(&params["uri"]),
-                "pairkite://guide" | "windowharbor://guide"
+                "zoop://guide" | "pairkite://guide" | "windowharbor://guide"
             ) =>
         {
             json!({"contents":[{"uri":params["uri"],"mimeType":"text/markdown","text":GUIDE_MORE}]})
@@ -1649,7 +1619,7 @@ pub async fn run(args: &[String]) -> Result<()> {
         "skill" => {
             ensure!(args.len() <= 3, "Unexpected argument");
             ensure!(args.get(1).is_some_and(|s| s == "install"));
-            skill(args.get(2).map_or("agents", String::as_str))?
+            crate::skill::install(args.get(2).map_or("agents", String::as_str))?
         }
         "mcp" | "--mcp" => {
             let vision = args.iter().skip(1).any(|a| a == "--vision");

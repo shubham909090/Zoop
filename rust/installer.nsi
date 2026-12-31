@@ -67,7 +67,7 @@ Section
   File "target\x86_64-pc-windows-gnullvm\release\WebView2Loader.dll"
   File "bin\agent-desktop-win32-x64.exe"
   File "bin\PairkitePoint.exe"
-  File "..\skills\pairkite\SKILL.md"
+  File "..\skills\zoop\SKILL.md"
   File "bin\RUST-NOTICES.txt"
   File "..\LICENSE"
   File "..\THIRD_PARTY_NOTICES.md"

@@ -152,7 +152,7 @@ pub async fn receive(app: &App, role: Role, r: &V) -> Result<V> {
             forget_pictures(&dir, Duration::from_secs(600));
         }
         let path = dir.join(format!(
-            "Pairkite-{}.{}",
+            "Zoop-{}.{}",
             uuid::Uuid::new_v4(),
             if photo {
                 "jpg"
@@ -192,7 +192,7 @@ pub fn pictures() -> PathBuf {
 }
 /// Deletes the ones that are older. Only files Zoop named itself.
 pub fn forget_pictures(dir: &Path, age: Duration) {
-    let own = |name: &str| name.starts_with("Pairkite-") && name.ends_with(".jpg");
+    let own = |name: &str| history::media_id(name).is_some() && name.ends_with(".jpg");
     for f in fs::read_dir(dir).into_iter().flatten().flatten() {
         let old = f.metadata().is_ok_and(|m| {
             m.is_file()
@@ -329,7 +329,7 @@ pub async fn command(app: &App, role: Role, action: &str) -> Result<V> {
                 c.recorder.active = Some(Movie {
                     id,
                     frame: String::new(),
-                    path: dir.join(format!("Pairkite-{}.webm", uuid::Uuid::new_v4())),
+                    path: dir.join(format!("Zoop-{}.webm", uuid::Uuid::new_v4())),
                     file: partial(&dir)?,
                     mux: None,
                     bytes: 0,

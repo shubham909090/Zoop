@@ -63,8 +63,8 @@ extraResources:
   - from: THIRD_PARTY_NOTICES.md
     to: THIRD_PARTY_NOTICES.md
   # The agent guide, also bundled into dist/main.js; here for agents that read files directly.
-  - from: skills/pairkite/SKILL.md
-    to: skills/pairkite/SKILL.md
+  - from: skills/zoop/SKILL.md
+    to: skills/zoop/SKILL.md
 
 mac:
   category: public.app-category.utilities

@@ -4,6 +4,8 @@ use serde_json::{Value as V, json};
 use std::{fs, path::PathBuf};
 #[path = "../cli.rs"]
 mod cli;
+#[path = "../skill.rs"]
+mod skill;
 #[path = "../validation.rs"]
 mod validation;
 #[path = "../words.rs"]

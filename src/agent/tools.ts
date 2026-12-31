@@ -309,7 +309,7 @@ export const SERVER_INSTRUCTIONS = [
   "A help session gives you attended access to another person's computer. They Allow it, watch a banner, " +
     'choose permissions and can end it at any time. The terminal is off unless they enable it; then they approve each command, unless they ' +
     'allowed commands for the current session (grants.terminalSession), which lasts only until that session ends. ' +
-    'Full guide: resource pairkite://guide (or `--cli guide`); it works offline.',
+    'Full guide: resource zoop://guide (or `--cli guide`); it works offline.',
   '1. Call remote_session first and after changes to control, permissions or connection; trust only its connected state and grants. If not connected: first time, the ' +
     'person needing help chooses Create invite (a short WH2-… code; older WH1-… codes are still accepted) and sends it privately; the user ' +
     'pastes it in Zoop under "Use another computer from here", presses Join, compares the six-digit code and waits for the other person to Allow. Whoever ' +

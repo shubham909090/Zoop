@@ -5,12 +5,12 @@
 
 import { randomBytes } from 'node:crypto';
 import { compactResult, rawJson } from './compact';
-import { GUIDE_MIME, GUIDE_URI, guideMore, LEGACY_GUIDE_URI } from './guide';
+import { GUIDE_MIME, GUIDE_URI, guideMore, OLD_GUIDE_URIS } from './guide';
 import { type LocalRequest, SERVER_INSTRUCTIONS, TOOLS } from './tools';
 
 const GUIDE_RESOURCE = {
   uri: GUIDE_URI,
-  name: 'pairkite-guide',
+  name: 'zoop-guide',
   title: 'Zoop agent guide',
   description:
     'How to join, check grants, pick a window, act safely and verify results. Read before using the tools.',
@@ -130,7 +130,7 @@ export function createMcpHandler(call: Call, version: string, mode: Mode = 'desk
         return reply({ resourceTemplates: [] });
       case 'resources/read': {
         const uri = params?.uri;
-        if (uri !== GUIDE_URI && uri !== LEGACY_GUIDE_URI)
+        if (uri !== GUIDE_URI && !OLD_GUIDE_URIS.includes(uri as string))
           return fail(-32002, `Resource not found: ${String(uri)}`);
         // Echo the URI asked for, so a client still using the pre-rename one matches its own request.
         return reply({ contents: [{ uri, mimeType: GUIDE_MIME, text: guideMore() }] });

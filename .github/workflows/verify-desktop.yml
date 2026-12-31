@@ -64,8 +64,8 @@ jobs:
       - name: Verify the standalone Node client and bundled offline guide
         run: |
           npm run build:cli
-          node release/cli/pairkite.cjs --version
-          node release/cli/pairkite.cjs guide
+          node release/cli/zoop.cjs --version
+          node release/cli/zoop.cjs guide
 
       - name: Typecheck
         run: npm run typecheck

@@ -613,7 +613,7 @@ function windowsBootstrap(): string {
   if (typeof WINDOWS_JOB_HASH === 'undefined' || !WINDOWS_JOB_HASH) return POWERSHELL_BOOTSTRAP;
   const file = join(__dirname.includes('app.asar') ? process.resourcesPath : __dirname, 'Pairkite.Job.dll');
   if (createHash('sha256').update(readFileSync(file)).digest('hex') !== WINDOWS_JOB_HASH)
-    refuse('SHELL_UNAVAILABLE', 'The Windows process helper failed verification. Reinstall Pairkite.');
+    refuse('SHELL_UNAVAILABLE', 'The Windows process helper failed verification. Reinstall Zoop.');
   const source = POWERSHELL_BOOTSTRAP;
   const begin = source.indexOf('  Add-Type');
   const end = source.indexOf('  [WindowHarborJob]::Contain()');

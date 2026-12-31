@@ -92,7 +92,7 @@ def measure(exe,client,rust):
         run(exe,"--cli","history",ok=False)
         if rust:
             run(exe,"--remote-debugging-port=9222",ok=False)
-            assert run(exe,"--cli","guide")==Path("skills/pairkite/SKILL.md").read_bytes()
+            assert run(exe,"--cli","guide")==Path("skills/zoop/SKILL.md").read_bytes()
             msgs=[{"id":i+1,"method":m} for i,m in enumerate(["initialize","tools/list","resources/list"])]
             msgs.append({"id":4,"method":"resources/read","params":{"uri":"windowharbor://guide"}})
             for i,(name,arguments) in enumerate([

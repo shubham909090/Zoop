@@ -29,15 +29,21 @@ fn cli_archive() -> Option<PathBuf> {
     }
     Some(path)
 }
+/// The id in the name of a picture or a recording that Zoop made. They began with "Pairkite-" until
+/// 0.11.1, and those are still there.
+pub fn media_id(name: &str) -> Option<&str> {
+    let (id, ext) = ["Zoop-", "Pairkite-"]
+        .iter()
+        .find_map(|p| name.strip_prefix(p))?
+        .split_once('.')?;
+    let known = matches!(ext, "jpg" | "mp4" | "webm");
+    (known && uuid::Uuid::parse_str(id).is_ok_and(|u| u.to_string() == id)).then_some(id)
+}
 fn media_files(path: &Path) -> Result<Vec<V>> {
     let mut media = vec![];
     for f in fs::read_dir(path)?.flatten() {
         let name = f.file_name().to_string_lossy().into_owned();
-        if let Some(id) = name.strip_prefix("Pairkite-").and_then(|v| {
-            v.strip_suffix(".jpg")
-                .or_else(|| v.strip_suffix(".mp4"))
-                .or_else(|| v.strip_suffix(".webm"))
-        }) && uuid::Uuid::parse_str(id).is_ok_and(|u| u.to_string() == id)
+        if media_id(&name).is_some()
             && let Ok(meta) = f.path().symlink_metadata()
             && meta.is_file()
         {
@@ -351,22 +357,11 @@ impl History {
             }
             "history:open" | "history:reveal" | "history:play" | "history:deleteRecording" => {
                 let name = string(&a[1]);
-                let ext = if name.ends_with(".jpg") {
-                    ".jpg"
-                } else if name.ends_with(".mp4") {
-                    ".mp4"
-                } else {
-                    ".webm"
-                };
-                let media = name
-                    .strip_prefix("Pairkite-")
-                    .and_then(|v| v.strip_suffix(ext))
-                    .context("Invalid media")?;
-                ensure!(uuid::Uuid::parse_str(media)?.to_string() == media);
+                media_id(name).context("Invalid media")?;
                 let path = dir(id)?.join(name);
                 ensure!(path.symlink_metadata()?.is_file());
                 if ch == "history:deleteRecording" {
-                    ensure!(matches!(ext, ".webm" | ".mp4"), "Invalid recording");
+                    ensure!(!name.ends_with(".jpg"), "Invalid recording");
                     fs::remove_file(path)?;
                     return Ok(V::Null);
                 }
@@ -376,7 +371,7 @@ impl History {
                     let mut file = fs::File::open(path)?;
                     let offset = a[2].as_u64().context("Missing offset")?;
                     ensure!(
-                        matches!(ext, ".webm" | ".mp4")
+                        !name.ends_with(".jpg")
                             && file.metadata()?.len() <= 512 * 1024 * 1024
                             && offset <= file.metadata()?.len()
                     );
@@ -459,7 +454,7 @@ fn recording_library() -> Result<()> {
     let id = h.current.as_ref().unwrap()["id"].clone();
     for ext in ["mp4", "webm", "jpg", "webm.part"] {
         fs::write(
-            folder.join(format!("Pairkite-{}.{ext}", uuid::Uuid::new_v4())),
+            folder.join(format!("Zoop-{}.{ext}", uuid::Uuid::new_v4())),
             b"demo",
         )?;
     }
@@ -495,10 +490,10 @@ fn delete_just_one_video() -> Result<()> {
     h.begin("Desk", None)?;
     let folder = h.media()?;
     let id = h.current.as_ref().unwrap()["id"].clone();
-    let base = format!("Pairkite-{}", uuid::Uuid::new_v4());
+    let base = format!("Zoop-{}", uuid::Uuid::new_v4());
     let movie = format!("{base}.mp4");
     let other = format!("Pairkite-{}.webm", uuid::Uuid::new_v4());
-    let photo = format!("Pairkite-{}.jpg", uuid::Uuid::new_v4());
+    let photo = format!("Zoop-{}.jpg", uuid::Uuid::new_v4());
     for file in [&movie, &other, &photo] {
         fs::write(folder.join(file), b"fixture")?;
     }

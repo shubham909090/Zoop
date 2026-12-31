@@ -866,14 +866,14 @@ async function rehearse() {
   if (!process.env.TD_QA_STOP) {
     const profile = { dir: path.join(root, 'offline') };
     const clean = (s) => s.replace(/\r\n/g, '\n').trim();
-    const expected = clean(readFileSync(path.join(REPO, 'skills', 'pairkite', 'SKILL.md'), 'utf8'));
+    const expected = clean(readFileSync(path.join(REPO, 'skills', 'zoop', 'SKILL.md'), 'utf8'));
     const [init, listed, guide] = await mcp(profile, [
-      mcpCalls[0], ['resources/list', {}], ['resources/read', { uri: 'pairkite://guide' }],
+      mcpCalls[0], ['resources/list', {}], ['resources/read', { uri: 'zoop://guide' }],
     ]);
     assert.ok(init.capabilities.resources);
     assert.match(init.instructions, /remote_session/);
-    assert.ok(listed.resources.some(r => r.uri === 'pairkite://guide'));
-    assert.equal(guide.contents[0].uri, 'pairkite://guide');
+    assert.ok(listed.resources.some(r => r.uri === 'zoop://guide'));
+    assert.equal(guide.contents[0].uri, 'zoop://guide');
     assert.equal(clean(guide.contents[0].text), expected);
     assert.equal(clean(await runChild([`--user-data-dir=${profile.dir}`, '--cli', 'guide'])), expected);
     pass('offline MCP and CLI teach the same bundled guide before opening a window');

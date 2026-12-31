@@ -11,7 +11,7 @@ import { chromium } from 'playwright-core';
 import { build } from 'esbuild';
 import pty from 'node-pty';
 
-const cli = resolve(process.argv[2] || 'release/cli/pairkite.cjs');
+const cli = resolve(process.argv[2] || 'release/cli/zoop.cjs');
 const root = mkdtempSync(join(tmpdir(), 'zoop-test-'));
 const env = { ...process.env, HOME: root, APPDATA: root, USERPROFILE: root };
 delete env.PAIRKITE_PROFILE;

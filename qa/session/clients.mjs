@@ -9,7 +9,7 @@ import { AgentIpcServer } from '../../src/main/agentIpc.ts';
 
 const paths = process.argv.slice(2).map(file => resolve(file));
 if (paths.length < 3) {
-  throw Error('Pass the Electron executable, native console client and one or more Node pairkite.cjs files.');
+  throw Error('Pass the Electron executable, native console client and one or more Node zoop.cjs files.');
 }
 const [electron, native, ...packages] = paths;
 const home = mkdtempSync(join(tmpdir(), 'zoop-check-'));

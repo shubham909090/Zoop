@@ -33,6 +33,7 @@ mod routines;
 mod rows;
 mod setup;
 mod shell;
+mod skill;
 mod startup;
 mod system;
 mod tidy;
@@ -2651,6 +2652,7 @@ fn start() -> Result<()> {
             updater::start(a.clone(), &dir);
             links::wake(&a);
             startup::begin(&a);
+            std::thread::spawn(skill::refresh);
             #[cfg(windows)]
             {
                 let display_app = a.clone();
@@ -2909,7 +2911,7 @@ mod tests {
         history::recover_transfers()?;
         recording::forget_pictures(&recording::pictures(), Duration::ZERO);
         assert!(!orphan.exists() && other.exists());
-        let base = format!("Pairkite-{}", uuid::Uuid::new_v4());
+        let base = format!("Zoop-{}", uuid::Uuid::new_v4());
         fs::write(h.media()?.join(format!("{base}.mp4")), b"fixture")?;
         h.log("setValue", true, json!({"base":base,"offsetMs":2345}))?;
         h.log("click", true, json!({"base":"absent","offsetMs":45}))?;

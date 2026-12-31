@@ -29,11 +29,11 @@ await build({
   bundle: true,
   minify: true,
   legalComments: 'none',
-  outfile: out + '/pairkite.cjs',
+  outfile: out + '/zoop.cjs',
   banner: { js: '#!/usr/bin/env node' },
-  define: {'process.env.WS_NO_BUFFER_UTIL':'true','process.env.WS_NO_UTF_8_VALIDATE':'true', PAIRKITE_GUIDE: JSON.stringify(readFileSync('skills/pairkite/SKILL.md', 'utf8')), ZOOP_GUIDE_MORE: JSON.stringify(readFileSync('skills/pairkite/more.md', 'utf8')) },
+  define: {'process.env.WS_NO_BUFFER_UTIL':'true','process.env.WS_NO_UTF_8_VALIDATE':'true', ZOOP_GUIDE: JSON.stringify(readFileSync('skills/zoop/SKILL.md', 'utf8')), ZOOP_GUIDE_MORE: JSON.stringify(readFileSync('skills/zoop/more.md', 'utf8')) },
 });
-chmodSync(out + '/pairkite.cjs', 0o755);
+chmodSync(out + '/zoop.cjs', 0o755);
 cpSync('LICENSE', out + '/LICENSE');
 cpSync('cli/README.md', out + '/README.md');
 writeFileSync(
@@ -47,8 +47,8 @@ writeFileSync(
       homepage: 'https://getzoop.vercel.app/',
       bugs: 'https://github.com/shubham909090/Zoop/issues',
       mcpName: 'io.github.shubham909090/zoop',
-      bin: { zoop: 'pairkite.cjs' },
-      main: 'pairkite.cjs',
+      bin: { zoop: 'zoop.cjs' },
+      main: 'zoop.cjs',
       engines: { node: '>=22' },
       license: 'MIT',
       // Only for running without the app (join, peer, here). npm does not install optional peers.
@@ -56,7 +56,7 @@ writeFileSync(
       peerDependenciesMeta: { '@roamhq/wrtc': { optional: true }, '@number0/iroh': { optional: true }, 'agent-desktop': { optional: true } },
       repository: { type: 'git', url: 'git+https://github.com/shubham909090/Zoop.git' },
       publishConfig: { access: 'public' },
-      files: ['pairkite.cjs', 'README.md', 'LICENSE'],
+      files: ['zoop.cjs', 'README.md', 'LICENSE'],
     },
     null,
     2,

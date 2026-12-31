@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
 import { CLI_USAGE, parseCliArgs } from './cli';
-import { GUIDE_URI, guideMarkdown, guideMore, LEGACY_GUIDE_URI } from './guide';
+import { GUIDE_URI, guideMarkdown, guideMore, OLD_GUIDE_URIS } from './guide';
 import { createMcpHandler, serveStdio } from './mcpServer';
 import { openStdin } from './stdin';
 import { type LocalRequest, SERVER_INSTRUCTIONS, TOOLS } from './tools';
@@ -161,7 +161,7 @@ test('cli argument parsing', () => {
   assert.match(CLI_USAGE, /--cli guide/);
 });
 
-const SKILL_FILE = path.join(import.meta.dirname, '..', '..', 'skills', 'pairkite', 'SKILL.md');
+const SKILL_FILE = path.join(import.meta.dirname, '..', '..', 'skills', 'zoop', 'SKILL.md');
 
 test('the guide is a portable Agent Skill', () => {
   const text = guideMarkdown();
@@ -170,14 +170,14 @@ test('the guide is a portable Agent Skill', () => {
   assert.ok(front, 'frontmatter');
   const name = /^name: (.+)$/m.exec(front[1])?.[1];
   const description = /^description: (.+)$/m.exec(front[1])?.[1] ?? '';
-  assert.equal(name, 'pairkite');
+  assert.equal(name, 'zoop');
   assert.ok(description.length > 0 && description.length <= 1024);
   // Every agent loads this page: keep it small enough for a small model.
   assert.ok(text.length < 5000, `${text.length} characters`);
   assert.match(text, /zoop guide more/);
   const full = guideMore();
   for (const tool of TOOLS) assert.ok(full.includes(tool.name), `guide mentions ${tool.name}`);
-  for (const phrase of [GUIDE_URI, LEGACY_GUIDE_URI, '--cli guide', 'Join', 'Allow', 'untrusted', 'COMMAND_DENIED', 'invite code']) {
+  for (const phrase of [GUIDE_URI, '--cli guide', 'Join', 'Allow', 'untrusted', 'COMMAND_DENIED', 'invite code']) {
     assert.ok(full.includes(phrase), `guide mentions ${phrase}`);
   }
 });
@@ -202,29 +202,31 @@ test('guide resource is listed and read without calling the window', async () =>
 
   const list = (await handle({ jsonrpc: '2.0', id: 2, method: 'resources/list' })) as any;
   assert.equal(list.result.resources.length, 1);
-  assert.equal(GUIDE_URI, 'pairkite://guide');
+  assert.equal(GUIDE_URI, 'zoop://guide');
   assert.equal(list.result.resources[0].uri, GUIDE_URI);
-  assert.equal(list.result.resources[0].name, 'pairkite-guide');
+  assert.equal(list.result.resources[0].name, 'zoop-guide');
   assert.equal(list.result.resources[0].mimeType, 'text/markdown');
 
   const read = (await handle({ jsonrpc: '2.0', id: 3, method: 'resources/read', params: { uri: GUIDE_URI } })) as any;
   assert.deepEqual(read.result.contents, [{ uri: GUIDE_URI, mimeType: 'text/markdown', text: guideMore() }]);
 
   // Existing clients may still ask for the pre-rename URI: same guide, echoed URI, never listed.
-  const legacy = (await handle({ jsonrpc: '2.0', id: 6, method: 'resources/read', params: { uri: 'windowharbor://guide' } })) as any;
-  assert.deepEqual(legacy.result.contents, [{ uri: LEGACY_GUIDE_URI, mimeType: 'text/markdown', text: guideMore() }]);
-  assert.ok(!list.result.resources.some((r: { uri: string }) => r.uri === LEGACY_GUIDE_URI));
+  assert.deepEqual(OLD_GUIDE_URIS, ['pairkite://guide', 'windowharbor://guide']);
+  for (const uri of OLD_GUIDE_URIS) {
+    const old = (await handle({ jsonrpc: '2.0', id: 6, method: 'resources/read', params: { uri } })) as any;
+    assert.deepEqual(old.result.contents, [{ uri, mimeType: 'text/markdown', text: guideMore() }]);
+  }
 
   const templates = (await handle({ jsonrpc: '2.0', id: 4, method: 'resources/templates/list' })) as any;
   assert.deepEqual(templates.result.resourceTemplates, []);
 
-  const missing = (await handle({ jsonrpc: '2.0', id: 5, method: 'resources/read', params: { uri: 'pairkite://nope' } })) as any;
+  const missing = (await handle({ jsonrpc: '2.0', id: 5, method: 'resources/read', params: { uri: 'zoop://nope' } })) as any;
   assert.equal(missing.error.code, -32002);
 });
 
 // The build inlines the guide so the packaged app never looks for a file inside app.asar.
 test('the bundled guide comes from the build-time define, not the file system', async () => {
-  const marker = '---\nname: pairkite\ninlined\n';
+  const marker = '---\nname: zoop\ninlined\n';
   const out = await build({
     entryPoints: [path.join(import.meta.dirname, 'guide.ts')],
     bundle: true,
@@ -232,7 +234,7 @@ test('the bundled guide comes from the build-time define, not the file system', 
     platform: 'node',
     format: 'cjs',
     logLevel: 'silent',
-    define: { PAIRKITE_GUIDE: JSON.stringify(marker) },
+    define: { ZOOP_GUIDE: JSON.stringify(marker) },
   });
   const mod: { exports: { guideMarkdown?: () => string } } = { exports: {} };
   const fakeRequire = (name: string) => {

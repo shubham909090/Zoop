@@ -112,7 +112,7 @@ function checkAppPayload(resources) {
 
 // No GUI, registration or remote host is needed to teach a new agent.
 function checkOfflineGuide(app, resources) {
-  const rel = path.join('skills', 'pairkite', 'SKILL.md');
+  const rel = path.join('skills', 'zoop', 'SKILL.md');
   const normalize = (s) => s.replace(/\r\n/g, '\n').trim();
   const guide = normalize(readFileSync(path.join(REPO, rel), 'utf8'));
   if (!guide || normalize(readFileSync(path.join(resources, rel), 'utf8')) !== guide)

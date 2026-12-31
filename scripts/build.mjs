@@ -12,11 +12,11 @@ rmSync('dist', { recursive: true, force: true });
 mkdirSync('dist/renderer', { recursive: true });
 mkdirSync('dist/command', { recursive: true });
 
-// The agent guide has one source, skills/pairkite/SKILL.md. It is inlined into the main
-// bundle (served by `--cli guide` and MCP pairkite://guide without any file lookup) and
+// The agent guide has one source, skills/zoop/SKILL.md. It is inlined into the main
+// bundle (served by `--cli guide` and MCP zoop://guide without any file lookup) and
 // shipped beside app.asar by electron-builder.yml for direct reading.
-const guide = readFileSync('skills/pairkite/SKILL.md', 'utf8');
-if (!/^---\r?\nname: pairkite\r?\n/.test(guide)) throw new Error('skills/pairkite/SKILL.md must start with its frontmatter');
+const guide = readFileSync('skills/zoop/SKILL.md', 'utf8');
+if (!/^---\r?\nname: zoop\r?\n/.test(guide)) throw new Error('skills/zoop/SKILL.md must start with its frontmatter');
 
 let jobHash = '';
 if (process.platform === 'win32' && production) {
@@ -74,7 +74,7 @@ const bundles=await Promise.all([
     platform: 'node',
     format: 'cjs',
     external: ['electron'],
-    define: {'process.env.WS_NO_BUFFER_UTIL':'true','process.env.WS_NO_UTF_8_VALIDATE':'true', WINDOWS_JOB_HASH: JSON.stringify(jobHash), PAIRKITE_GUIDE: JSON.stringify(guide), ZOOP_GUIDE_MORE: JSON.stringify(readFileSync('skills/pairkite/more.md', 'utf8')) },
+    define: {'process.env.WS_NO_BUFFER_UTIL':'true','process.env.WS_NO_UTF_8_VALIDATE':'true', WINDOWS_JOB_HASH: JSON.stringify(jobHash), ZOOP_GUIDE: JSON.stringify(guide), ZOOP_GUIDE_MORE: JSON.stringify(readFileSync('skills/zoop/more.md', 'utf8')) },
   }),
   build({ ...common, entryPoints: ['src/preload/preload.ts'], outfile: 'dist/preload.js', platform: 'node', format: 'cjs', external: ['electron'] }),
   build({ ...common, entryPoints: ['src/command/preload.ts'], outfile: 'dist/commandPreload.js', platform: 'node', format: 'cjs', external: ['electron'] }),
