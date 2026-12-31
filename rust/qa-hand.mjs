@@ -92,6 +92,8 @@ async function used(turn) {
   console.log('  ready', JSON.stringify(at));
   for (const t = Date.now(); !existsSync(done); await pause(1000)) {
     allow();
+    const now = await person.place(`text-${turn}`);
+    if (now) writeFileSync(join(box, `place-${turn}.json`), JSON.stringify(now));
     if (Date.now() - t > 600_000) throw Error('the other computer did not finish');
   }
   picture(`used-${turn}`);
@@ -144,7 +146,8 @@ async function use(turn) {
   });
   await job('a double click takes a word, and a drag moves the way it was', async () => {
     // The first word of the first line.
-    const top = win ? [at.at[0] + 40, at.at[1] + 100] : [at.at[0] + 30, at.at[1] + 40];
+    // The place is that of the whole window on a Mac, and of what is below the menu bar on Windows.
+    const top = win ? [at.at[0] + 30, at.at[1] + 38] : [at.at[0] + 25, at.at[1] + 9];
     let found;
     for (let dy = 0; dy <= 60 && !found; dy += 12) {
       await person('click', ...spot(top[0], top[1] + dy), 2);
@@ -161,13 +164,15 @@ async function use(turn) {
       await pause(500);
     }
     need(found, 'the word was not taken');
-    const [x, y] = [at.at[0] + at.at[2] / 2, at.at[1] + (win ? 18 : 12)];
+    const [x, y] = [at.at[0] + at.at[2] * 0.7, at.at[1] + (win ? 14 : -34)];
     picture(`use-${turn}-before-drag`);
     await person('down', ...spot(x, y));
     for (let i = 1; i <= 8; i++) { await person('move', ...spot(x + i * 10, y + i * 8)); await pause(40); }
     await person('up', ...spot(x + 80, y + 64));
-    await pause(1500);
+    await pause(2500);
     picture(`use-${turn}-after-drag`);
+    const then = JSON.parse(get(`place-${turn}.json`)), way = [then[0] - at.at[0], then[1] - at.at[1]];
+    need(Math.abs(way[0] - 80) < 8 && Math.abs(way[1] - 64) < 8, `the window went ${way.join(', ')}`);
   });
   await job('how quick it is', async () => {
     // The whole way: a key here, the letter there, and saved.

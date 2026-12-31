@@ -397,6 +397,18 @@ fn compile(shown: &[Step]) -> Vec<V> {
                 out.push((once.clone(), i));
                 once
             }
+            // The way from one box to the next. What is typed there says where it goes.
+            "press"
+                if ["tab", "shift+tab"].contains(&s.what.as_str())
+                    && before.is_some_and(|b| {
+                        b.did == "type" && b.kind == "text box" && b.app == s.app
+                    })
+                    && next.is_some_and(|n| {
+                        n.did == "type" && field(n) && !n.what.is_empty() && n.app == s.app
+                    }) =>
+            {
+                continue;
+            }
             "press" => {
                 if s.what == "return"
                     && let Some((last, _)) = out.last_mut()
@@ -1433,6 +1445,9 @@ mod tests {
     fn a_box_is_emptied_by_its_name() {
         let shown = [
             typed("Ana", "Client", "Notes", 1),
+            did("press", "", "tab", "Notes"),
+            typed("7", "Number", "Notes", 4),
+            did("press", "", "tab", "Notes"),
             did("click", "text box", "Amount", "Notes"),
             typed("", "Amount", "Notes", 2),
             typed("", "", "Notes", 3),
@@ -1443,6 +1458,8 @@ mod tests {
             [
                 "Open \"Notes\"",
                 "Type \"Ana\" in \"Client\"",
+                "Type \"7\" in \"Number\"",
+                "Press tab",
                 "Empty \"Amount\"",
                 "You do this yourself: emptying a text box without a name in Notes",
                 "Press cmd+j",
