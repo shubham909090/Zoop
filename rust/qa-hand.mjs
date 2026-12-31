@@ -197,6 +197,42 @@ async function use(turn) {
     await pause(1000);
     need(!/not there/.test(zoop('on', other, 'snapshot', '--app', win ? 'TextEdit' : 'Notepad')), 'it still typed there');
   });
+  await job('the next time it only shows, where the window was left', async () => {
+    const view = `The screen of ${other}, live`, watch = (...how) => need(!zoop('on', other, 'watch', ...how).refused, 'refused');
+    watch('--control');
+    await person.find('Stop', 60);
+    // Asked twice, it is still one wish.
+    watch('--control');
+    await pause(1500);
+    const [x, y, w] = await person.find(view);
+    const bar = [x + w * 0.75, y - 14].map(Math.round);
+    await person('down', ...bar);
+    for (let i = 1; i <= 6; i++) { await person('move', bar[0] - i * 5, bar[1] + i * 4); await pause(40); }
+    await person('up', bar[0] - 30, bar[1] + 24);
+    await pause(800);
+    const left = await person.find(view);
+    watch('--stop');
+    await pause(1000);
+    watch();
+    await person.find('Use mouse and keyboard', 60);
+    await pause(3000);
+    await person.find('Use mouse and keyboard');
+    const again = await person.find(view);
+    console.log('  was at', JSON.stringify([x, y, w]), 'left at', JSON.stringify(left), 'opened at', JSON.stringify(again));
+    need(Math.abs(left[0] - x) > 15, 'the window was not moved');
+    need([0, 1, 2].every((i) => Math.abs(again[i] - left[i]) < 12), 'it opened somewhere else');
+    watch('--stop');
+  });
+  if (!win) await job('a shape of Paint stays pressed after a click', async () => {
+    const of = (out) => /(@\w+:e\d+) switch \\?"Oval\\?"( checked)?/.exec(out);
+    zoop('on', other, 'launch', 'Paint');
+    const look = () => of(zoop('on', other, 'snapshot', '--app', 'mspaint', '--query', 'Oval'));
+    let oval;
+    try { oval = await until(look, 40, ''); } catch { return console.log('  no such Paint there'); }
+    need(!zoop('on', other, 'click', oval[1]).refused, 'refused');
+    need(look()?.[2], 'Oval is not chosen');
+    zoop('on', other, 'tidy');
+  });
   writeFileSync(join(box, 'over.txt'), 'over');
   zoop('on', other, 'files', 'send', join(box, 'over.txt'), `${far}done-${turn}.txt`);
 }
