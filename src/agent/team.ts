@@ -10,6 +10,11 @@ export function worker(value: unknown): string {
     throw Error('Use a short agent name with letters, digits, dots, underscores or hyphens.');
   return value;
 }
+/** A window stays with an agent for so long after its last step. */
+const REST = 20_000;
+/** A rule of the user runs because of what they did just now. It does not wait until an agent that
+ * does nothing in the window at the moment has rested. What one claimed stays its own. */
+const first = (agent:string,l:Lease) => /(?:^|[-.])routine$/.test(agent) && !l.active && l.idle<=REST;
 export class TeamBusy extends Error {}
 export class Team {
   private leases = new Map<string,Lease>();
@@ -41,7 +46,7 @@ export class Team {
   private conflict(agent:string,keys:string[]){
     this.expire();
     for(const [key,l] of this.leases){
-      if(l.agent===agent)continue;
+      if(l.agent===agent||first(agent,l))continue;
       if(keys.includes(key) || (key==='screen' && keys.some(k=>WINDOW.test(k))) ||
         (keys.includes('screen') && WINDOW.test(key))) return this.info(key,l);
     }
@@ -65,7 +70,7 @@ export class Team {
   checkFocus(agent:string){
     this.expire();
     const l=this.leases.get('screen');
-    if(l && l.agent!==agent)this.busy(this.info('screen',l));
+    if(l && l.agent!==agent && !first(agent,l))this.busy(this.info('screen',l));
   }
   private busy(owner:ReturnType<Team['info']>):never{
     throw new TeamBusy(JSON.stringify({ok:false,code:'RESOURCE_BUSY',delivered:false,owner,
@@ -76,7 +81,8 @@ export class Team {
     if(owner)this.busy(owner);
     if(this.leases.size+keys.filter(k=>!this.leases.has(k)).length>64)throw Error('Team full. Release unused claims.');
     return keys.map(k=>{
-      const l:Lease=this.leases.get(k)??{agent,idle:agent?20_000:0,active:0,until:0};
+      const had=this.leases.get(k);
+      const l:Lease=had?.agent===agent?had:{agent,idle:agent?REST:0,active:0,until:0};
       if(manual)l.idle=90_000;
       if(task)l.task=task;
       if(!manual)l.active++;

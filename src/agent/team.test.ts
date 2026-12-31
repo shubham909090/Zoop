@@ -119,3 +119,19 @@ test('a busy teammate only blocks its own read and a timeout never takes ownersh
   const state=await run('a','team',{team:'status'}) as any;
   assert.ok(!state.claims.some((c:any)=>c.resource==='w-1'));
 });
+test('a rule of the user does not wait for an agent that rests in the window',async()=>{
+  const {run}=setup();
+  await run('web','snapshot',{windowId:'w-1'});
+  await assert.rejects(run('mail','snapshot',{windowId:'w-1'}),/RESOURCE_BUSY/);
+  await run('routine','snapshot',{windowId:'w-1'});
+  // And now the window is with the rule.
+  await assert.rejects(run('web','snapshot',{windowId:'w-1'}),/RESOURCE_BUSY.*routine/);
+  await run('web','team',{team:'claim',resources:['w-2']});
+  await assert.rejects(run('Office-PC-routine','snapshot',{windowId:'w-2'}),/RESOURCE_BUSY/);
+  const team=new Team(), busy=team.scope('web'), rule=team.scope('routine');
+  busy.use(['w-3']);
+  assert.throws(()=>rule.use(['w-3']),/RESOURCE_BUSY/);
+  busy.done();
+  rule.use(['w-3']);
+  assert.equal(team.owner('w-3')?.agent,'routine');
+});
