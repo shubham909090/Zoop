@@ -51,15 +51,18 @@ $b = [System.Windows.Forms.SystemInformation]::VirtualScreen; $i = New-Object Sy
 
 // ---- a small web app of the person, for invoices
 const sent = [];
+/** When the person did what a rule waits for. */
+let since = 0;
 const server = createServer((q, r) => {
   const u = new URL(q.url, 'http://x');
   if (u.pathname === '/add') { sent.push(Object.fromEntries(u.searchParams)); console.log('    the page got', JSON.stringify(sent.at(-1))); return r.end('ok'); }
+  if (u.pathname === '/saw') { if (since) console.log(`    ${Date.now() - since} ms: ${u.searchParams.get('what')}`); return r.end('ok'); }
   r.setHeader('content-type', 'text/html');
   r.end(`<!doctype html><meta charset="utf-8"><title>Invoices</title><style>body{font:18px sans-serif;margin:40px}label{display:block;margin:14px 0}input,select,button{font:inherit;padding:8px}</style>
 <h1>New invoice</h1><form><label>Client <input name="client" aria-label="Client" autocomplete="off"></label><label>Amount <input name="amount" aria-label="Amount" autocomplete="off"></label>
 <label>Password <input name="secret" type="password" aria-label="Password" autocomplete="off"></label>
 <button type="button" id="add">Add invoice</button> <button type="button">Same again</button></form><ul></ul>
-<script>add.onclick=async()=>{const f=document.forms[0];await fetch('/add?'+new URLSearchParams({client:f.client.value,amount:f.amount.value}));document.querySelector('ul').innerHTML+='<li>'+f.client.value+' '+f.amount.value;f.reset()}</script>`);
+<script>for(const w of ['focusin','input','click'])addEventListener(w,e=>fetch('/saw?what='+w+' '+(e.target.ariaLabel??e.target.textContent??'').slice(0,20)),true);for(const w of ['blur','focus'])addEventListener(w,e=>e.target===window&&fetch('/saw?what=window '+w));add.onclick=async()=>{const f=document.forms[0];await fetch('/add?'+new URLSearchParams({client:f.client.value,amount:f.amount.value}));document.querySelector('ul').innerHTML+='<li>'+f.client.value+' '+f.amount.value;f.reset()}</script>`);
 }).listen(0, '127.0.0.1');
 await new Promise((ok) => server.once('listening', ok));
 const url = `http://127.0.0.1:${server.address().port}/`, browser = win ? 'Edge' : 'Safari';
@@ -152,10 +155,15 @@ await job('"when I do this, you do that": no agent runs, and it happens', async 
   const n = sent.length;
   await pause(1000);
   await person.press('Same again');
-  for (const t = Date.now(); sent.length === n && Date.now() - t < 25_000;) await pause(200);
+  since = Date.now();
+  while (sent.length === n && Date.now() - since < 40_000) await pause(100);
+  const took = Date.now() - since;
+  since = 0;
+  console.log(`  it was done ${took} ms after the click`);
   await pause(3000);
   picture('rule');
   need(sent.length === n + 1 && last(sent) === '{"client":"Rossi","amount":"99"}', `${sent.length - n} times, and the page got ${last(sent)}`);
+  need(took < 15_000, `it took ${took} ms`);
   rule = /"id": ?"?([\w-]+)|rule ([\w-]+)/i.exec(zoop('local', 'routine', 'list'))?.slice(1).find(Boolean);
   need(rule, 'the list does not show the rule');
 });
