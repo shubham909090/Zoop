@@ -6,9 +6,9 @@
 
 It works with Claude Code, Codex, Cursor, LM Studio and other MCP apps. Free and open source, for Mac and Windows.
 
-https://github.com/user-attachments/assets/aa5ad32f-3ed0-4a40-bc42-2ce3c6d595b3
+https://github.com/user-attachments/assets/d6eb1b34-ef87-4f80-8b5c-d40e8f8ab835
 
-*A real recording of Claude Code with Zoop on three test computers, shortened and sped up.*
+*A real recording of Claude Code with Zoop on test computers, sped up in places.*
 
 ## Ask once, on any computer
 
