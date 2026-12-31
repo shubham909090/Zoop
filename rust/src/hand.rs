@@ -211,9 +211,11 @@ pub async fn work(
             .await
             .context("A step was lost on the way. (WAIT)")?;
     }
-    let (mine, seen) = (hand.clone(), view.clone());
+    let (mine, seen, run) = (hand.clone(), view.clone(), v["run"].clone());
     let done = tokio::task::spawn_blocking(move || {
         let mut now = mine.now.lock().unwrap();
+        // Stop can have come in between, and then nothing goes down any more.
+        ensure!(now.run == run, "The window began anew. (WAIT)");
         now.next = n + 1;
         now.last = Some(Instant::now());
         let combo = steps

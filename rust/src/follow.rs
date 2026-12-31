@@ -229,6 +229,8 @@ pub struct Eye<S: Sight> {
     place: Place,
     /// The last thing the person did that can lead to another window.
     acted: Option<Instant>,
+    /// After which of these the address of the page was looked at.
+    paged: Option<Instant>,
     /// When to look where the cursor is, where the person is, and what the box holds.
     focus: Option<Instant>,
     look: Instant,
@@ -263,6 +265,7 @@ impl<S: Sight> Eye<S> {
             clicked: None,
             place,
             acted: None,
+            paged: None,
             focus: None,
             look: now + ms(500),
             read: None,
@@ -710,8 +713,14 @@ impl<S: Sight> Eye<S> {
         let same_app = place.pid == self.place.pid;
         let title = title_of(&place.title) == title_of(&self.place.title);
         if same_app && title {
-            if place.wid != self.place.wid {
-                self.place.wid = place.wid;
+            self.place.wid = place.wid;
+            // Two pages can have one title, such as two invoices.
+            if !self.blinkers && self.paged != self.acted {
+                self.paged = self.acted;
+                self.with_page(&mut place);
+                if !place.file.is_empty() {
+                    self.place.file = place.file;
+                }
             }
             return;
         }
@@ -797,6 +806,22 @@ fn change(was: Option<&Value>, now: &Value) -> Option<(String, Option<String>)> 
 }
 /// The number of a card is nobody's business.
 fn masked(text: &str) -> String {
+    static LINK: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r#"(?:https?://|\b[\w-]+(?:\.[\w-]+)+/)[^\s"'<>]+"#).unwrap()
+    });
+    // A link that opens something of the user is kept only as far as it does not.
+    let link = |c: &regex::Captures| {
+        let said = &c[0];
+        let whole = match said.starts_with("http") {
+            true => said.to_owned(),
+            false => format!("https://{said}"),
+        };
+        match tauri::Url::parse(&whole) {
+            Ok(url) if address(&whole) != url.as_str() => address(&whole),
+            _ => said.to_owned(),
+        }
+    };
+    let text = &LINK.replace_all(text, link);
     static LONG: std::sync::LazyLock<regex::Regex> =
         std::sync::LazyLock::new(|| regex::Regex::new(r"\b\d(?:[ -]?\d){12,18}\b").unwrap());
     let card = |c: &regex::Captures| {
@@ -1073,6 +1098,17 @@ impl Wish {
         let mut did = did.to_owned();
         // "presses Save" is a button, "presses enter" a key. "hits cmd+s" too.
         if matches!(did.as_str(), "press" | "click") {
+            // "presses cmd+j in Notes"
+            if app.is_empty()
+                && let Some((key, place)) = what.rsplit_once(" in ")
+                && let again = key.strip_suffix(" twice")
+                && let key = again.unwrap_or(key)
+                && key_in(&key.to_lowercase()).is_some()
+            {
+                twice |= again.is_some();
+                let place = place.trim_start_matches("the ").trim_end_matches(" app");
+                (what, app) = (key.to_owned(), place.to_owned());
+            }
             match key_in(&what.to_lowercase()) {
                 Some(key) if did == "press" || key.contains('+') => {
                     (did, what) = ("press".into(), key);
@@ -1524,6 +1560,10 @@ pub async fn ask(v: &V, who: &str, name: &str, live: impl Fn() -> Result<()>) ->
     let wait = v["wait"].as_u64().unwrap_or(20).min(50);
     // Nothing is looked at for one who may not.
     live()?;
+    if !on(who) {
+        // What was written before it came is told to those who were there.
+        tokio::task::spawn_blocking(settle).await?;
+    }
     let new = {
         let mut b = book();
         let (n, home) = (b.n, b.app.clone());
@@ -2299,6 +2339,49 @@ mod tests {
         assert_eq!(change(Some(&v("Tea")), &v("")), Some((String::new(), None)));
     }
     #[test]
+    fn a_written_link_keeps_its_secret() {
+        for (said, kept) in [
+            (
+                "https://example.test/reset?token=abc123",
+                "https://example.test/reset",
+            ),
+            (
+                "example.test/list?page=2&token=abc123",
+                "https://example.test/list?page=2",
+            ),
+        ] {
+            assert_eq!(masked(said), kept);
+        }
+        for plain in [
+            "https://example.test/list?page=2",
+            "example.test/a",
+            "see and/or 1.5/2 of it",
+        ] {
+            assert_eq!(masked(plain), plain);
+        }
+    }
+    #[test]
+    fn two_pages_with_one_title() {
+        let mut t = Test::new();
+        {
+            let mut w = t.w.0.borrow_mut();
+            w.place.app = "Safari".into();
+            w.place.title = "Invoice".into();
+            w.page = "https://example.test/1".into();
+        }
+        t.eye.blinkers = false;
+        t.pass(700);
+        let mut submit = at("button", "Submit");
+        submit.app = "Safari".into();
+        t.thing(10, submit);
+        t.w.0.borrow_mut().page = "https://example.test/2".into();
+        t.click(10.);
+        t.pass(700);
+        t.click(10.);
+        t.pass(100);
+        assert_eq!(t.eye.out.last().unwrap().file, "https://example.test/2");
+    }
+    #[test]
     fn wishes_in_plain_words() -> Result<()> {
         let step = |did, kind: &str, what: &str| Step {
             did,
@@ -2348,6 +2431,14 @@ mod tests {
             assert!(is(said, &twice)?, "{said}");
             assert!(!is(said, &step("press", "", "cmd+shift+j"))?, "{said}");
         }
+        for said in [
+            "double-presses cmd+shift+j in Google Chrome",
+            "I press cmd+shift+j twice in Chrome",
+        ] {
+            assert!(is(said, &twice)?, "{said}");
+        }
+        assert!(!is("double-press cmd+shift+j in Notes", &twice)?);
+        assert!(is("presses cmd+s in Chrome", &keys)? && !is("presses cmd+s in Notes", &keys)?);
         assert!(is(
             "double click Save",
             &step("double-click", "button", "Save")

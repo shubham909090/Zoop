@@ -127,7 +127,10 @@ test('a rule of the user does not wait for an agent that rests in the window',as
   // And now the window is with the rule.
   await assert.rejects(run('web','snapshot',{windowId:'w-1'}),/RESOURCE_BUSY.*routine/);
   await run('web','team',{team:'claim',resources:['w-2']});
-  await assert.rejects(run('Office-PC-routine','snapshot',{windowId:'w-2'}),/RESOURCE_BUSY/);
+  await assert.rejects(run('Office-PC.a1b.routine','snapshot',{windowId:'w-2'}),/RESOURCE_BUSY/);
+  await run('web','snapshot',{windowId:'w-4'});
+  await assert.rejects(run('my-routine','snapshot',{windowId:'w-4'}),/RESOURCE_BUSY/);
+  await run('Office-PC.a1b.routine','snapshot',{windowId:'w-4'});
   const team=new Team(), busy=team.scope('web'), rule=team.scope('routine');
   busy.use(['w-3']);
   assert.throws(()=>rule.use(['w-3']),/RESOURCE_BUSY/);

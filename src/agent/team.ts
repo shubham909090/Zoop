@@ -14,7 +14,7 @@ export function worker(value: unknown): string {
 const REST = 20_000;
 /** A rule of the user runs because of what they did just now. It does not wait until an agent that
  * does nothing in the window at the moment has rested. What one claimed stays its own. */
-const first = (agent:string,l:Lease) => /(?:^|[-.])routine$/.test(agent) && !l.active && l.idle<=REST;
+const first = (agent:string,l:Lease) => /^(?:[\w-]+\.[0-9a-f]{3}\.)?routine$/.test(agent) && !l.active && l.idle<=REST;
 export class TeamBusy extends Error {}
 export class Team {
   private leases = new Map<string,Lease>();

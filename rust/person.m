@@ -28,6 +28,8 @@ static NSArray *person_kids(AXUIElementRef e) {
 static BOOL person_own_name(AXUIElementRef e) {
     for (NSString *name in @[(id)kAXTitleAttribute, (id)kAXDescriptionAttribute, (id)kAXPlaceholderValueAttribute, @"AXDOMIdentifier"])
         if (person_words(e, (__bridge CFStringRef)name).length) return YES;
+    NSString *made = person_words(e, kAXIdentifierAttribute).lowercaseString;
+    for (NSString *word in @[@"otp", @"pass", @"pin", @"code", @"secret", @"token", @"cvv", @"cvc", @"card"]) if ([made containsString:word]) return YES;
     return person_is(person_attr(e, kAXTitleUIElementAttribute)) || [person_words(e, kAXSubroleAttribute) isEqual:@"AXSecureTextField"];
 }
 static void person_inside(AXUIElementRef e, int depth, int *left, NSMutableArray *found) {
