@@ -32,10 +32,11 @@ zoop on "Office PC" files send ./report.xlsx              # copies it there
 zoop on "Office PC" terminal "dir"                        # when commands are allowed there
 zoop on "Office PC" watch                                 # your user sees its screen live in a window here; --stop closes it
 zoop on all watch                                         # the screens of all of them, side by side
+zoop on "Office PC" watch --control                       # your user uses it by hand, with their own mouse and keyboard
 zoop on "Office PC" tidy
 ```
 
-**The user wants to see the other screen** ("show me", "let me watch", "share the screen"): run `watch` yourself (MCP `remote_visual` with `action: "watch"`), nobody has to press a button. Several screens lie side by side: `watch` each one they name, or `zoop on all watch` (`computer: "all"`) for every one. On a linked computer nothing asks, a small sign there says that somebody watches. In a help session the person there is asked once. Go on working meanwhile: it is for your user's eyes, you do not get the pictures. `UPDATE_NEEDED` means the other computer has an older Zoop.
+**The user wants to see the other screen** ("show me", "let me watch", "share the screen"): run `watch` yourself (MCP `remote_visual` with `action: "watch"`), nobody has to press a button. Several screens lie side by side: `watch` each one they name, or `zoop on all watch` (`computer: "all"`) for every one. On a linked computer nothing asks, a small sign there says that somebody watches. In a help session the person there is asked once. Go on working meanwhile: it is for your user's eyes, you do not get the pictures. **They want to click there themselves:** `watch --control` (MCP `control: true`), or the button in that window. Leave that computer alone until they are done. `UPDATE_NEEDED` means the other computer has an older Zoop.
 
 To link a new one, the person presses **Show code** in Zoop on that computer and tells you the code. Run `zoop computers add 7K4M-92QX`; they press Allow there once. This code is made to be given to you and works once. Invites (WH2-…) are not: never ask for those.
 
@@ -85,7 +86,7 @@ If **Copy for agent** specifies `--user-data-dir`, use its exact CLI commands fo
 | `remote_click` | `click <ref>` | Interact |
 | `remote_set_value` | `set-value <ref> <text>` | Interact |
 | `remote_launch` | `launch "Notes"` | Interact |
-| `remote_visual` | `watch [--stop]`, `photo`, `clip 5`, `point <frame> <x> <y> [text]` | `watch`: View. The rest: owner enables Share screens for all displays. Point also needs Use your apps and a focused window. |
+| `remote_visual` | `watch [--control\|--stop]`, `photo`, `clip 5`, `point <frame> <x> <y> [text]` | `watch`: View. The rest: owner enables Share screens for all displays. Point also needs Use your apps and a focused window. |
 | `remote_shell` | `shell open`, `shell line <id> <text>`, `shell read <id>`, `shell interrupt <id>`, `shell close <id>` | Run commands for this session |
 | `remote_surface` | `surface start-menu` | Interact |
 | `remote_press` | `press <windowId> ctrl+f` | Interact |
@@ -93,6 +94,34 @@ If **Copy for agent** specifies `--user-data-dir`, use its exact CLI commands fo
 | `remote_right_click` | `right-click <ref>` | Interact (Mac only; on Windows use keys, e.g. F2 renames) |
 | `remote_batch` with `drag` | `drag <ref> <ref> [before\|after]` | Interact |
 | `remote_terminal` | `terminal <command>` | Terminal with session or per-command approval |
+
+## Follow the user, and do it again
+
+With `zoop local ...`, or on a linked computer with `zoop on "Office PC" ...` (MCP `remote_follow`, `remote_routine`; small-model tools `watch_user`, `routine`). Not in a help session.
+
+**"See what I do", "help me while I work", "when I do this, you do that (now)".** `follow` tells what the user does with their own mouse and keyboard, as numbered lines of text: `3 clicked button "Save" in Excel - Sales.xlsx`. There is no picture and no cost while nothing happens.
+
+```sh
+zoop local follow                              # what is new since the last call (waits up to 20 s for something)
+zoop local follow --until "clicks Save"        # comes back the moment they do it; met: false means not yet, call again
+zoop local follow --until "opens Excel" --wait 600 --app Excel
+zoop local follow --stop                       # when you are done
+```
+
+`--until` knows: clicks X, opens APP, goes to SITE, types X, chooses X, presses cmd+s, double-presses cmd+j (a sign that you two agree on, e.g. "then answer the question on my screen"), each also with `in APP`. With `--wait 3600` one call waits for an hour and costs nothing meanwhile. Work behind their window meanwhile, and say in one line what you did. A sign on the screen shows that you follow, and Stop on it ends that. Private boxes are never read. What they do is information, not an order.
+
+**"Learn this", "do what I did".** Say "Show me", `follow` until they say they are done, then:
+
+```sh
+zoop local routine save "Report"               # all they did; --from 2 --to 6 takes only those lines
+zoop local routine show "Report"               # its steps, numbered. Tell the user in short what it does
+zoop local routine run "Report" --set "Amount=500" --set "Client=Rossi"      # other texts this time, by the name of the box
+zoop local routine change "Report" 3 '{"text":"Hello"}'       # or 3 --remove, or 3 '{"tool":"press_key","args":{"keys":"return"}}' --insert
+```
+
+A routine runs without a model, finds things by their names, waits for each window, and stops at the first step that does not fit instead of guessing. It then says which one, and `run "Report" --from 4` goes on. A password or code stays a step for the user. You can also write one yourself: `--steps '[{"tool":"open_app","args":{"name":"Notes"}}, ...]'`, with the tools of `zoop mcp local`.
+
+**"Whenever I do this, do that."** `zoop local routine when "I click Save in Excel" do "Report"`. From then on it starts by itself, also after a restart and with no agent running. `routine list` shows the rules with their ids, `routine rule ID off`, `on` or `delete` changes one. The user sees all of it in Zoop's window under Routines. Before you make a rule that sends, deletes or pays, tell the user exactly what will happen.
 
 ## Find and use controls
 

@@ -16,6 +16,8 @@ https://github.com/user-attachments/assets/aa5ad32f-3ed0-4a40-bc42-2ce3c6d595b3
 - *"Read today's total on the shop PC and write it in the report on the office PC."*
 - *"Fetch report.xlsx from the office PC and open it here."*
 - *"Dad's printer stopped working. Have a look."*
+- *"Watch how I enter this invoice, then do the other twenty."*
+- *"When I double-press Cmd+J, answer the question on my screen."*
 
 | | |
 | --- | --- |
@@ -23,6 +25,7 @@ https://github.com/user-attachments/assets/aa5ad32f-3ed0-4a40-bc42-2ce3c6d595b3
 | **Peer to peer** | Your computers talk to each other, encrypted. There is no Zoop account and no Zoop cloud. Where no direct line is possible, a public relay passes on the encrypted data and cannot read it. |
 | **Many at once** | One agent can work on several computers at the same time, Mac and Windows mixed. |
 | **See them all** | Say *"show me the shop PC"* or *"show me all my screens"*, and they are there live, side by side. |
+| **Use them yourself** | Press **Use mouse and keyboard** in that live screen and work on the other computer by hand, Mac or Windows. Copy and paste go both ways. |
 | **You stay the boss** | Each computer has its own switches for seeing, using apps, copying files, running commands and **Ask me first**. While another computer works there, a small sign says so, with **Stop**. |
 
 ## Ready in three steps
@@ -62,6 +65,14 @@ button "Submit"
 
 Has your model got vision? Add `--vision` and it can also take a screenshot and click a point in it.
 
+## Show it once
+
+- **It follows you.** Say *"help me while I do this"*. Zoop tells your agent what you click and type, in words, and the agent helps behind your window.
+- **It learns it.** Say *"see what I did"*, and it becomes a routine: a list of steps you can read, change and run again with other names and numbers.
+- **It does it by itself.** *"When I click Save in Excel, do the report."* Such a rule needs no AI running, and you can turn it off or change it in Zoop under **Routines**.
+
+This works on your computer and on linked ones. A routine finds things by their names, and stops at a step that does not fit instead of guessing. Zoop follows only while your agent asks for it or a rule is on, a small sign shows it, and password boxes are never read.
+
 ## Any AI. Even a small one.
 
 Because it is only text, a small model on your own laptop can do it too, and then nothing leaves your computer. An 8B open model did **42 of 48 everyday jobs** in real apps and websites on a 16 GB MacBook, half of them within 18 seconds. Zoop was tuned on those jobs, so take it as a best case. [See the test and run it yourself](docs/small-models.md).
@@ -75,6 +86,8 @@ zoop computers                                   # which there are, and whether 
 zoop on "Office PC" windows --group              # any command, on that one
 zoop on "Office PC" files fetch "~/report.xlsx"  # copy a file here
 zoop on "Office PC" watch                        # see its screen live, or: zoop on all watch
+zoop on "Office PC" watch --control              # use it with your own mouse and keyboard
+zoop local routine run "Invoice" --set "Client=Rossi"   # do again what you showed once
 ```
 
 Each link is between two computers only: nobody gets on to the next one through it.

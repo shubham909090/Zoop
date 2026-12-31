@@ -35,6 +35,7 @@ zoop on "Office PC" files fetch "~/Desktop/a.pdf"
 zoop on "Office PC" terminal "dir"                # when commands are allowed there
 zoop on "Office PC" tidy                          # close what was opened there
 zoop on "Office PC" watch                         # its screen, live in a window here; --stop closes it
+zoop on "Office PC" watch --control               # the same, with your own mouse and keyboard
 zoop on all watch                                 # every linked computer that is online, side by side
 zoop computers forget "Office PC"
 ```
@@ -49,6 +50,26 @@ Use its whole name; `zoop computers` shows it. Window ids and refs belong to the
 | `STOPPED_THERE` | The person there pressed **Stop**. |
 | `CONNECTION_LOST` | The step may be done or not. Look before going on. |
 | `NEEDS_HELP_SESSION` | Recording and administrator commands need an invite. |
+
+## Follow, routines and rules
+
+These work with `zoop local` and, on a linked computer, with `zoop on "Office PC"`. MCP: `remote_follow` and `remote_routine`. [What it is for](guide.md#show-it-once)
+
+```sh
+zoop local follow                                 # what the person did since the last call, as text
+zoop local follow --until "clicks Save" --wait 60 # comes back the moment they do it
+zoop local follow --stop
+zoop local routine save "Invoice"                 # what they did, as steps; --from 2 --to 6 for a part
+zoop local routine list                           # routines and rules
+zoop local routine show "Invoice"
+zoop local routine run "Invoice" --set "Client=Rossi" --set "Amount=500"
+zoop local routine change "Invoice" 3 '{"text":"Hello"}'   # or 3 --remove
+zoop local routine when "I click Save in Excel" do "Invoice"
+zoop local routine rule ID off                    # or: on, delete
+zoop local routine delete "Invoice"
+```
+
+`--until` and `when` know: clicks X, opens APP, goes to SITE, types X, chooses X, saves, presses cmd+s, double-presses cmd+j, each also with `in APP`.
 
 ## Help another computer
 

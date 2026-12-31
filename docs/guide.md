@@ -30,7 +30,19 @@ While another computer works on yours, a small sign says which one and what it d
 
 **See your computers.** Choose **See all screens** in Zoop, or tell your agent: *"show me the office PC"*. Each screen opens live in a window on your computer, next to the others. The other computer has to allow **See your windows**.
 
+**Use a computer yourself.** Choose **Use it yourself** on its page in Zoop, or **Use mouse and keyboard** in its live window. Your clicks, drags, scrolling and typing go there, also with accents, and so do copy and paste, both ways. Between a Mac and Windows, Cmd and Ctrl change places, so copy is the shortcut your hands know. **Windows key** or **Spotlight** is a button at the top. **Stop**, or Ctrl+Alt+Esc, gives you back your own keys. The other computer has to allow **See your windows** and **Use your apps**. In a help session the person there has to allow using apps and the terminal. Windows does not let Zoop use the boxes that ask for an administrator.
+
 **For agents:** put `zoop on "Office PC"` in front of any command that works as `zoop local`, for example `zoop on "Office PC" snapshot w-1`. The `remote_*` tools take `computer: "Office PC"`. The plain tools (`zoop mcp local`) get `use_computer`, `copy_file` and `show_screen` as soon as a computer is linked.
+
+## Show it once
+
+**Follow me.** Tell your agent *"watch what I do and help"*. Zoop then tells it what you click, type and open, in words: `clicked button "Save" in Excel - Sales.xlsx`. There is no video and no picture. While it follows, a small sign says so, and **Stop** on it ends that. Password boxes are never read.
+
+**See what I did.** Tell your agent *"learn this"*, do the job once, and it becomes a **routine**. In Zoop, **Routines** lists them with every step. You can run one there, change a text or take a step out. Texts can be different each time: *"do the invoice for Rossi, 500"*. A routine finds things by their names and waits for each window. If a step does not fit, it stops there and says which one. Passwords stay with you.
+
+**When I do this, you do that.** Tell your agent *"when I click Save in Excel, do the report"*. That rule works from then on, also after a restart and without an AI running. Turn it off, change it or delete it under **Routines**. While a rule is on, Zoop notices your clicks and keys only to see whether it fits. A shortcut works too, also for your agent: *"when I double-press Cmd+J, answer the question on my screen"*.
+
+All of this works on a linked computer too. The other computer has to allow **See your windows** and **Use your apps**.
 
 ## Pair once
 
