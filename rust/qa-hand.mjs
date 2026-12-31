@@ -5,7 +5,7 @@
 //   ZOOP_QA_SEED=... node rust/qa-hand.mjs APP CLI --disposable
 import { execFileSync, spawn } from 'node:child_process';
 import { createHmac, createPrivateKey, createPublicKey } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { open } from './qa-person.mjs';
@@ -84,14 +84,8 @@ async function used(turn) {
   const file = join(box, `text-${turn}.txt`), ready = join(box, `ready-${turn}.json`), done = join(box, `done-${turn}.txt`);
   writeFileSync(file, START);
   const area = [120, 120, 620, 420];
-  if (win) {
-    spawn('notepad', [file], { detached: true, stdio: 'ignore' }).unref();
-    await until(async () => (await person('place', ...area, `text-${turn}`)) === 'ok', 30, 'Notepad did not open');
-  } else {
-    execFileSync('open', ['-a', 'TextEdit', file]);
-    await pause(3000);
-    execFileSync('osascript', ['-e', `tell application "TextEdit" to set bounds of window 1 to {${area[0]}, ${area[1]}, ${area[0] + area[2]}, ${area[1] + area[3]}}`]);
-  }
+  win ? spawn('notepad', [file], { detached: true, stdio: 'ignore' }).unref() : execFileSync('open', ['-a', 'TextEdit', file]);
+  await until(async () => (await person('place', ...area, `text-${turn}`)) === 'ok', 60, `text-${turn} did not open`);
   await pause(2500);
   const at = (await person.place(`text-${turn}`)) ?? area;
   writeFileSync(ready, JSON.stringify({ screen: [wide, high], at }));
@@ -106,6 +100,7 @@ async function used(turn) {
 async function use(turn) {
   const at = {}, get = (name) => {
     const here = join(box, `got-${name}`);
+    rmSync(here, { force: true });
     return !zoop('on', other, 'files', 'fetch', far + name, here).refused && readFileSync(here, 'utf8');
   };
   await job(`${me} shows the screen of ${other}, with the mouse and keyboard in hand`, async () => {

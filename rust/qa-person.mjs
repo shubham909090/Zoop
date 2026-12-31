@@ -33,6 +33,20 @@ static NSString *find(NSString *name) {
   }
   return AXIsProcessTrusted() ? @"none" : @"none, and no Accessibility";
 }
+static NSString *place(CGPoint at, CGSize size, NSString *title) {
+  for (NSRunningApplication *a in NSWorkspace.sharedWorkspace.runningApplications) {
+    if (a.activationPolicy != NSApplicationActivationPolicyRegular) continue;
+    AXUIElementRef e = AXUIElementCreateApplication(a.processIdentifier); AXUIElementSetMessagingTimeout(e, 2);
+    NSArray *wins = attr(e, kAXWindowsAttribute); CFRelease(e);
+    for (id w in wins) if ([attr((__bridge AXUIElementRef)w, kAXTitleAttribute) rangeOfString:title].length) {
+      id p = CFBridgingRelease(AXValueCreate(kAXValueTypeCGPoint, &at)), z = CFBridgingRelease(AXValueCreate(kAXValueTypeCGSize, &size));
+      AXUIElementSetAttributeValue((__bridge AXUIElementRef)w, kAXPositionAttribute, (__bridge CFTypeRef)p);
+      AXUIElementSetAttributeValue((__bridge AXUIElementRef)w, kAXSizeAttribute, (__bridge CFTypeRef)z);
+      return @"ok";
+    }
+  }
+  return @"none";
+}
 static NSString *run(NSArray<NSString *> *a, NSString *rest) {
   NSString *c = a[0]; double x = a.count > 1 ? a[1].doubleValue : 0, y = a.count > 2 ? a[2].doubleValue : 0; int n = a.count > 3 ? a[3].intValue : 1;
   if ([c isEqual:@"move"]) mouse(down ? kCGEventLeftMouseDragged : kCGEventMouseMoved, x, y, 0, 0);
@@ -57,6 +71,7 @@ static NSString *run(NSArray<NSString *> *a, NSString *rest) {
     }
     return @"none";
   }
+  else if ([c isEqual:@"place"]) return place(CGPointMake(x, y), CGSizeMake(a[3].doubleValue, a[4].doubleValue), [[a subarrayWithRange:NSMakeRange(5, a.count - 5)] componentsJoinedByString:@" "]);
   else if ([c isEqual:@"find"]) return find(rest);
   else return @"what?";
   return @"ok";
