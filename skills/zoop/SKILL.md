@@ -45,7 +45,8 @@ A read prints lines like `@s1:e5 textfield "Address" = "trello.com" focused`: re
 - Wait for something slow: `zoop local wait-for w-1 "Done" 120`. Don't loop.
 - Long web page: always search it, `snapshot w-1 --query "word" --deep`.
 - Several known steps in one go: `zoop local batch click REF1 set-value REF2 "Rome" snapshot w-1`.
-- Another computer of this person: `zoop computers` lists them. Write `zoop on "Office PC"` instead of `zoop local`. More: `zoop guide more`.
+- Another computer of this person: `zoop computers` lists them. Write `zoop on "Office PC"` instead of `zoop local`. To show them its screen live: `zoop on "Office PC" watch`; with `--control` they can use it by hand.
+- They want to show you a job, or want help while they work: `zoop local follow --until "clicks Save"` tells you what they do, as text. To keep it: `zoop local routine save "Report"`, later `zoop local routine run "Report"`. More: `zoop guide more`.
 - A picture, only when a read misses something: `zoop local photo w-1`, then look at the returned file. It deletes itself after ten minutes.
 
 ## Rules
@@ -60,4 +61,4 @@ A read prints lines like `@s1:e5 textfield "Address" = "trello.com" focused`: re
 
 ## Everything else: `zoop guide more`
 
-Read it before you help on **another computer** (`remote_*` tools, or `zoop` without `local`), work with several agents at once, record, run flows, fill spreadsheets, use Save panels or test browsers. It works offline.
+Read it before you help on **another computer** (`remote_*` tools, or `zoop` without `local`), follow the person, change a routine, work with several agents at once, record, run flows, fill spreadsheets, use Save panels or test browsers. It works offline.
