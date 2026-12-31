@@ -20,7 +20,7 @@ const results = [];
 async function job(name, run) {
   const t = Date.now();
   let problem = '';
-  try { await run(); } catch (e) { problem = String(e.message ?? e).slice(0, 900); }
+  try { await run(); } catch (e) { problem = String(e.message ?? e).slice(0, 900); picture(`failed-${results.length}`); }
   results.push(problem);
   console.log(`${problem ? 'NOT OK ' : 'ok     '} ${name}  [${Date.now() - t} ms]${problem ? `\n        ${problem}` : ''}`);
 }
@@ -198,30 +198,36 @@ async function use(turn) {
     need(!/not there/.test(zoop('on', other, 'snapshot', '--app', win ? 'TextEdit' : 'Notepad')), 'it still typed there');
   });
   await job('the next time it only shows, where the window was left', async () => {
-    const view = `The screen of ${other}, live`, watch = (...how) => need(!zoop('on', other, 'watch', ...how).refused, 'refused');
-    watch('--control');
-    await person.find('Stop', 60);
-    // Asked twice, it is still one wish.
-    watch('--control');
-    await pause(1500);
-    const [x, y, w] = await person.find(view);
-    const bar = [x + w * 0.75, y - 14].map(Math.round);
-    await person('down', ...bar);
-    for (let i = 1; i <= 6; i++) { await person('move', bar[0] - i * 5, bar[1] + i * 4); await pause(40); }
-    await person('up', bar[0] - 30, bar[1] + 24);
-    await pause(800);
-    const left = await person.find(view);
-    watch('--stop');
-    await pause(1000);
-    watch();
-    await person.find('Use mouse and keyboard', 60);
-    await pause(3000);
-    await person.find('Use mouse and keyboard');
-    const again = await person.find(view);
-    console.log('  was at', JSON.stringify([x, y, w]), 'left at', JSON.stringify(left), 'opened at', JSON.stringify(again));
-    need(Math.abs(left[0] - x) > 15, 'the window was not moved');
-    need([0, 1, 2].every((i) => Math.abs(again[i] - left[i]) < 12), 'it opened somewhere else');
-    watch('--stop');
+    const watch = (...how) => need(!zoop('on', other, 'watch', ...how).refused, 'refused');
+    // The window, not the picture in it: that has other edges while the mouse is in hand.
+    const frame = async () => { const at = await person.place('Live'); need(at, 'no window'); return at; };
+    try {
+      watch('--control');
+      await person.find('Stop', 60);
+      // Asked twice, it is still one wish.
+      watch('--control');
+      await pause(1500);
+      const was = await frame(), bar = [was[0] + was[2] * 0.7, was[1] + (win ? -14 : 14)].map(Math.round);
+      await person('down', ...bar);
+      for (let i = 1; i <= 8; i++) { await person('move', bar[0] - i * 5, bar[1] + i * 4); await pause(40); }
+      await person('up', bar[0] - 40, bar[1] + 32);
+      await pause(800);
+      const left = await frame();
+      watch('--stop');
+      await pause(1000);
+      watch();
+      await person.find('Use mouse and keyboard', 60);
+      await pause(3000);
+      await person.find('Use mouse and keyboard');
+      const again = await frame();
+      console.log('  was at', JSON.stringify(was), 'left at', JSON.stringify(left), 'opened at', JSON.stringify(again));
+      need(Math.abs(left[0] - was[0]) > 15, 'the window was not moved');
+      need([0, 1, 2, 3].every((i) => Math.abs(again[i] - left[i]) < 12), 'it opened somewhere else');
+    } finally {
+      // The other one has a "Stop" of its own on the screen as long as it is watched.
+      zoop('on', other, 'watch', '--stop');
+      await pause(1500);
+    }
   });
   if (!win) await job('a shape of Paint stays pressed after a click', async () => {
     const of = (out) => /(@\w+:e\d+) switch \\?"Oval\\?"( checked)?/.exec(out);
