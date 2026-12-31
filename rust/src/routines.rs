@@ -853,8 +853,13 @@ async fn run(app: &App, name: &str, v: &V, guest: Option<&Guest>, rule: bool) ->
         doer.step(s).await?;
     }
     let mut last = String::new();
+    // How long each step took.
+    let mut ms = vec![];
     for (n, s) in steps.iter().enumerate().skip(from - 1) {
-        match doer.step(s).await {
+        let began = Instant::now();
+        let done = doer.step(s).await;
+        ms.push(began.elapsed().as_millis() as u64);
+        match done {
             Ok(text) => last = text,
             Err(e) => {
                 let left: Vec<String> = steps[n..]
@@ -864,7 +869,7 @@ async fn run(app: &App, name: &str, v: &V, guest: Option<&Guest>, rule: bool) ->
                     .collect();
                 let short: String = e.to_string().chars().take(4000).collect();
                 return Ok(
-                    json!({"ok":false,"routine":name,"done":n + 1 - from,"stopped_at":n + 1,"why":short,"left":left.join("\n"),
+                    json!({"ok":false,"routine":name,"ms":ms,"done":n + 1 - from,"stopped_at":n + 1,"why":short,"left":left.join("\n"),
                     "next":format!("Do step {} in another way, or ask the user. Then go on: run the routine from step {}. If it changed for good, change that step of the routine too.", n + 1, n + 2)}),
                 );
             }
@@ -876,7 +881,7 @@ async fn run(app: &App, name: &str, v: &V, guest: Option<&Guest>, rule: bool) ->
     }
     let short: String = last.chars().take(2500).collect();
     Ok(
-        json!({"ok":true,"routine":name,"done":steps.len() + 1 - from,"now":short,
+        json!({"ok":true,"routine":name,"ms":ms,"done":steps.len() + 1 - from,"now":short,
         "next":"All steps are done. Look at what the last one shows, and tell the user."}),
     )
 }
@@ -962,10 +967,11 @@ fn heard(s: &Step) {
                 let text = format!("{} stopped at step {}", quoted(&name), v["stopped_at"]);
                 *SAYS.lock().unwrap() = Some((Instant::now(), text));
             }
+            let ms = done.map_or(V::Null, |v| v["ms"].clone());
             let _ = changed(&app, |all| {
                 let rules = all["rules"].as_array_mut().into_iter().flatten();
                 for r in rules.filter(|r| r["id"] == id.as_str()) {
-                    r["last"] = json!({"at":now(),"wrong":said});
+                    r["last"] = json!({"at":now(),"wrong":said,"ms":ms});
                 }
                 Ok(())
             });

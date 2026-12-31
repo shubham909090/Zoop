@@ -162,10 +162,10 @@ await job('"when I do this, you do that": no agent runs, and it happens', async 
   console.log(`  it was done ${took} ms after the click`);
   await pause(3000);
   picture('rule');
-  need(sent.length === n + 1 && last(sent) === '{"client":"Rossi","amount":"99"}', `${sent.length - n} times, and the page got ${last(sent)}`);
-  need(took < 15_000, `it took ${took} ms`);
   rule = /"id": ?"?([\w-]+)|rule ([\w-]+)/i.exec(zoop('local', 'routine', 'list'))?.slice(1).find(Boolean);
+  need(sent.length === n + 1 && last(sent) === '{"client":"Rossi","amount":"99"}', `${sent.length - n} times, and the page got ${last(sent)}`);
   need(rule, 'the list does not show the rule');
+  need(took < 15_000, `it took ${took} ms`);
 });
 await job('a rule that is off does nothing, and what is deleted is gone', async () => {
   need(!zoop('local', 'routine', 'rule', rule, 'off').refused, 'cannot turn it off');
