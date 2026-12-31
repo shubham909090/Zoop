@@ -22,20 +22,22 @@ async function job(name, run) {
   console.log(`${problem ? 'NOT OK ' : 'ok     '} ${name}  [${Date.now() - t} ms]${problem ? `\n        ${problem}` : ''}`);
 }
 const env = { ...process.env, ZOOP_AGENT: 'show' };
+/** The answer as it is read, not as it is sent: quotes without strokes. */
+const read = (out, more) => Object.assign(new String(out.replaceAll('\\"', '"')), { raw: out }, more);
 const say = (args, out, t, bad) => console.log(`  $ zoop ${args.join(' ').slice(0, 150)}  [${Date.now() - t} ms${bad ? ', refused' : ''}]\n    ${out.trim().slice(0, 1800).replaceAll('\n', '\n    ')}`);
 function zoop(...args) {
   const t = Date.now();
   let out, bad = false;
   try { out = execFileSync(cli, args, { env, encoding: 'utf8', timeout: 120_000, stdio: ['ignore', 'pipe', 'pipe'] }); } catch (e) { out = `${e.stdout ?? ''}${e.stderr ?? ''}` || String(e); bad = true; }
   say(args, out, t, bad);
-  return Object.assign(new String(out), { refused: bad });
+  return read(out, { refused: bad });
 }
 /** Goes on while the person does something. */
 function meanwhile(...args) {
   const t = Date.now(), p = spawn(cli, args, { env, stdio: ['ignore', 'pipe', 'pipe'] });
   let out = '';
   for (const s of [p.stdout, p.stderr]) s.setEncoding('utf8').on('data', (d) => (out += d));
-  return new Promise((ok) => p.on('close', () => { say(args, out, t); ok(Object.assign(new String(out), { at: Date.now() })); }));
+  return new Promise((ok) => p.on('close', () => { say(args, out, t); ok(read(out, { at: Date.now() })); }));
 }
 function picture(name) {
   mkdirSync('raw', { recursive: true });
@@ -134,8 +136,8 @@ await job('the routine does it again, with other texts', async () => {
   need(sent.length === n + 1 && last(sent) === '{"client":"Bianchi","amount":"75"}', `the page got ${last(sent)}`);
 });
 await job('one step can be changed', async () => {
-  const shown = String(zoop('local', 'routine', 'show', 'Invoice'));
-  const step = shown.split('\n').map((l) => /^\s*"?(\d+)[ .:]+.*120/.exec(l)?.[1]).find(Boolean) ?? String(JSON.parse(shown).steps.findIndex((s) => /120/.test(JSON.stringify(s))) + 1);
+  const answer = zoop('local', 'routine', 'show', 'Invoice'), shown = String(answer);
+  const step = shown.split('\n').map((l) => /^\s*"?(\d+)[ .:]+.*120/.exec(l)?.[1]).find(Boolean) ?? String(JSON.parse(answer.raw).steps.findIndex((s) => /120/.test(JSON.stringify(s))) + 1);
   need(!zoop('local', 'routine', 'change', 'Invoice', step, '{"text":"99"}').refused, 'not changed');
   const n = sent.length;
   need(!zoop('local', 'routine', 'run', 'Invoice').refused, 'it did not run');
