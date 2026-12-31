@@ -369,6 +369,25 @@ impl Simple {
             names(&now)
         ))
     }
+    /// Gives a file in this window of Explorer another name, when it is clear which folder that is.
+    #[cfg(windows)]
+    pub(super) async fn rename_in(
+        &mut self,
+        id: &str,
+        name: &str,
+        to: &str,
+    ) -> Option<Result<String>> {
+        let window: usize = id.strip_prefix("w-")?.parse().ok()?;
+        let all = tokio::task::spawn_blocking(move || here::folders(window));
+        let mut all = all.await.ok()?.ok()?;
+        // Its other tabs show other folders.
+        all.retain(|p| here::there(&format!("{p}{SEP}{name}")).is_ok());
+        let [folder] = all.as_slice() else {
+            return None;
+        };
+        let ask = json!({"action":"rename","path":format!("{folder}{SEP}{name}"),"to":to});
+        Some(Box::pin(self.chore(&ask)).await)
+    }
     #[cfg(not(target_os = "macos"))]
     async fn do_chore(&mut self, plan: &Plan) -> Result<Vec<String>> {
         let (what, from, goal) = (plan.what, plan.from.clone(), plan.goal());
@@ -987,6 +1006,50 @@ mod here {
             copy(&one.path(), &to.join(one.file_name()))?;
         }
         Ok(())
+    }
+    /// The folders that this window of Explorer shows, one for each of its tabs. Explorer tells.
+    #[cfg(windows)]
+    pub fn folders(window: usize) -> Result<Vec<String>> {
+        use ::windows::Win32::{
+            System::{
+                Com::{
+                    CLSCTX_LOCAL_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance,
+                    CoInitializeEx, CoUninitialize,
+                },
+                Variant::VARIANT,
+            },
+            UI::Shell::{IShellWindows, IWebBrowser2, PathCreateFromUrlW, ShellWindows},
+        };
+        use ::windows::core::{HSTRING, Interface, PWSTR, Result as Said};
+        let ask = || -> Said<Vec<String>> {
+            let mut found = vec![];
+            unsafe {
+                let all: IShellWindows =
+                    CoCreateInstance(&ShellWindows, None, CLSCTX_LOCAL_SERVER)?;
+                for n in 0..all.Count()? {
+                    // One can close meanwhile.
+                    let one = || -> Said<Option<String>> {
+                        let one: IWebBrowser2 = all.Item(&VARIANT::from(n))?.cast()?;
+                        if one.HWND()?.0 as usize != window {
+                            return Ok(None);
+                        }
+                        let (mut path, mut len) = ([0u16; 1024], 1024u32);
+                        let url = HSTRING::from(one.LocationURL()?.to_string());
+                        PathCreateFromUrlW(&url, PWSTR(path.as_mut_ptr()), &mut len, 0)?;
+                        Ok(Some(String::from_utf16_lossy(&path[..len as usize])))
+                    };
+                    found.extend(one().ok().flatten().filter(|p| !p.is_empty()));
+                }
+            }
+            Ok(found)
+        };
+        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.ok()?;
+        let found = ask();
+        unsafe { CoUninitialize() };
+        let mut found = found?;
+        found.sort();
+        found.dedup();
+        Ok(found)
     }
     pub fn go(what: What, from: &str, goal: &str) -> Result<()> {
         if what == What::Folder {

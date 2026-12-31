@@ -61,6 +61,8 @@ fn no_folder(title: &str) -> bool {
 const YES: [&str; 4] = ["yes", "replace", "overwrite", "ok"];
 const REPLACES: &str = ", because this deletes all that is in that file now. Only if the user asked you to replace the file: send the same call again. If not: click No or Cancel, and open_app the file itself to change it.";
 const RENAMED: &str = "(being renamed)";
+const OWN: &str = "The browser's own buttons work by name too:";
+const WHICH_BOX: &str = "say which text box";
 const NO_MENU: &str = " Zoop cannot read a menu here. If one opened, the next step closes it. The menu bar works by name, e.g. click File > Print.";
 const NO_RIGHT: &str = "Menus of the right mouse button cannot be used on Windows, so nothing was clicked. What they do has a key too. To rename, copy, move, zip or delete a file: files.";
 const NEW_NAME: &str = " Now type_text the new name, without a control and with enter true.";
@@ -4121,7 +4123,7 @@ impl Simple {
             out += &format!("The list on this site goes on: click {name}.\n");
         }
         if page == 1 && !own.is_empty() {
-            out += &format!("The browser's own buttons work by name too: {own}.\n");
+            out += &format!("{OWN} {own}.\n");
         }
         let sums = match page == 1 && self.keypad(id, "1+1=").is_some() {
             true => SUMS,
@@ -4273,6 +4275,18 @@ impl Simple {
                 now = self.read(&next, "", 1).await;
             }
             let mut now = now?;
+            // A question of a page can come up in two parts: its buttons, and a moment later its words.
+            let ok = |all: &str| {
+                let own = all.rsplit_once(OWN).unwrap_or_default().1;
+                own.contains("\"OK\"") || own.contains("\"Cancel\"")
+            };
+            for _ in 0..if full.0 == next && ok(&full.1) { 0 } else { 4 } {
+                if self.typing.panel || self.question || !ok(&now) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                now = self.read(&next, "", 1).await?;
+            }
             // A page that began to load is looked at again when it is done.
             let mut slow = loads(&now) && !(full.0 == next && loads(&full.1));
             for _ in 0..if slow { 10 } else { 0 } {
@@ -4711,9 +4725,7 @@ impl Simple {
             let names: Vec<String> = boxes.iter().map(|c| c.called()).collect();
             names.join(" or ") + "."
         };
-        format!(
-            "Nothing was typed: say which text box. Call type_text again with control set to {which}"
-        )
+        format!("Nothing was typed: {WHICH_BOX}. Call type_text again with control set to {which}")
     }
     /// The controls whose whole label this is: `Save`, `button "Save"`, `Save button`, `#12`,
     /// `"Delete" in row "Pay rent"`. Anything else is nothing, so it cannot be a wrong one.
@@ -6719,6 +6731,19 @@ impl Simple {
                 let named = |c: &Control| c.window == window && c.label == RENAMED;
                 // The one that is being renamed has no name in the list.
                 if !(all.is_empty() && self.controls.iter().any(named)) {
+                    // Explorer tells which folder it shows. Then no box has to open for it.
+                    #[cfg(windows)]
+                    {
+                        // The box of a new folder can be there without being listed.
+                        if matches!(&all[..], [one] if one.is("focused")) {
+                            self.engine(json!({"op":"press","windowId":window,"key":"escape"}))
+                                .await?;
+                        }
+                        if let Some(named) = self.rename_in(&window, &one.label, text.trim()).await
+                        {
+                            return named;
+                        }
+                    }
                     // On Windows, F2 names all files that are selected, also those out of sight.
                     let here = self.controls.iter().filter(|c| c.window == window);
                     let chosen = here.filter(|c| self.is_file(c) && c.is("selected"));
@@ -6754,7 +6779,7 @@ impl Simple {
                 }
                 let done = Box::pin(self.type_text(&name)).await;
                 // The boxes that are left are for other things.
-                return done.map_err(|e| match e.to_string().contains("say which text box") {
+                return done.map_err(|e| match e.to_string().contains(WHICH_BOX) {
                     true => anyhow::anyhow!(
                         "Nothing was typed: the box for its new name did not open. Do it in one step: files with action=\"rename\", path=\"the full path of {}\", to=\"{}\".",
                         short(&wanted(args), 60),
@@ -9911,6 +9936,35 @@ mod tests {
         wins.lock().unwrap()[0]["unasked"] = json!(true);
         let (text, ..) = s.call("click", &json!({"control":"Empty"})).await;
         assert!(text.contains(UNASKED), "{text}");
+    }
+    #[tokio::test]
+    async fn a_question_of_a_page_that_comes_in_two_parts_is_shown_whole() {
+        let page = json!([
+            {"role":"button","name":"Reload","ref":"@a:9"},
+            {"role":"textfield","name":"Address","value":"shop.example","ref":"@a:3"},
+            {"role":"webarea","name":"Cart","ref":"@a:5","inside":1},
+            {"role":"button","name":"Empty","ref":"@a:1"}]);
+        let (mut s, view, wins, log) = scene(page.clone());
+        wins.lock().unwrap()[0]["app"] = json!("msedge.exe");
+        s.call("read_window", &json!({"window":"w-1"})).await;
+        tokio::spawn(async move {
+            while !log.lock().unwrap().iter().any(|a: &V| a["op"] == "click") {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            let mut half = page.as_array().unwrap().clone();
+            half.insert(0, json!({"role":"button","name":"OK","ref":"@a:8"}));
+            *view.lock().unwrap() = half;
+            tokio::time::sleep(Duration::from_millis(900)).await;
+            *view.lock().unwrap() = json!([
+                {"role":"sheet","name":"The page says","inside":2},
+                {"role":"statictext","name":"Empty the cart?"},
+                {"role":"button","name":"OK","ref":"@a:2"}])
+            .as_array()
+            .unwrap()
+            .clone();
+        });
+        let (text, ..) = s.call("click", &json!({"control":"Empty"})).await;
+        assert!(text.contains("Empty the cart?"), "{text}");
     }
     #[test]
     fn a_folder_that_was_read_is_not_loading() {
