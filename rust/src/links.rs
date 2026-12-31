@@ -1392,6 +1392,12 @@ pub async fn on(app: &App, name: &str, v: &V) -> Result<V> {
         true => "follow",
         false => "agent",
     };
+    // A picture is for the one who asks. So its file is made here and not over there.
+    let mut request = request.clone();
+    let save = request
+        .as_object_mut()
+        .and_then(|r| r.remove("savePhoto"))
+        .is_some_and(|save| save == true);
     let mut v = ask(
         app,
         &id,
@@ -1400,9 +1406,8 @@ pub async fn on(app: &App, name: &str, v: &V) -> Result<V> {
         long,
     )
     .await?;
-    // The picture is here, so its file has to be here too.
-    if v["path"].is_string() && v["jpeg"].is_string() {
-        v["path"] = json!(keep_picture(string(&v["jpeg"]))?);
+    if save && let Some(V::String(jpeg)) = v.as_object_mut().and_then(|v| v.remove("jpeg")) {
+        v["path"] = json!(keep_picture(&jpeg)?);
     }
     Ok(v)
 }

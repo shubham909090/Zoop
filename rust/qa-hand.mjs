@@ -125,6 +125,10 @@ async function use(turn) {
     let now;
     try { await until(() => { now = String(get(`text-${turn}.txt`)).replaceAll('\r\n', '\n'); return wanted(now); }, 20, ''); } catch { picture(`use-${turn}-${what}`); throw Error(`${what}: the file there says ${JSON.stringify(now)}`); }
   };
+  await job('a picture of the other screen is a file here', async () => {
+    const said = zoop('on', other, 'photo'), { path } = said.refused ? {} : JSON.parse(said);
+    need(path && existsSync(path) && readFileSync(path).length > 5000, `no picture at ${path}`);
+  });
   await job('a click and letters, also with accents', async () => {
     await person('click', ...inside);
     await pause(700);
