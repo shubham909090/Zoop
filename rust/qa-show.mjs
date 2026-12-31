@@ -37,7 +37,7 @@ function meanwhile(...args) {
   const t = Date.now(), p = spawn(cli, args, { env, stdio: ['ignore', 'pipe', 'pipe'] });
   let out = '';
   for (const s of [p.stdout, p.stderr]) s.setEncoding('utf8').on('data', (d) => (out += d));
-  return new Promise((ok) => p.on('close', () => { say(args, out, t); ok(read(out, { at: Date.now() })); }));
+  return new Promise((ok) => p.on('close', (code) => { say(args, out, t, code); ok(read(out, { at: Date.now(), refused: code !== 0 })); }));
 }
 function picture(name) {
   mkdirSync('raw', { recursive: true });
@@ -133,7 +133,8 @@ await job('what the person did becomes a routine', async () => {
 });
 await job('the routine does it again, with other texts', async () => {
   const n = sent.length;
-  need(!zoop('local', 'routine', 'run', 'Invoice', '--set', 'Client=Bianchi', '--set', 'Amount=75').refused, 'it did not run');
+  // Not "zoop", which holds up the page that is asked for here.
+  need(!(await meanwhile('local', 'routine', 'run', 'Invoice', '--set', 'Client=Bianchi', '--set', 'Amount=75')).refused, 'it did not run');
   await pause(800);
   picture('again');
   need(sent.length === n + 1 && last(sent) === '{"client":"Bianchi","amount":"75"}', `the page got ${last(sent)}`);
@@ -143,7 +144,7 @@ await job('one step can be changed', async () => {
   const step = shown.split('\n').map((l) => /^\s*"?(\d+)[ .:]+.*120/.exec(l)?.[1]).find(Boolean) ?? String(JSON.parse(answer.raw).steps.findIndex((s) => /120/.test(JSON.stringify(s))) + 1);
   need(!zoop('local', 'routine', 'change', 'Invoice', step, '{"text":"99"}').refused, 'not changed');
   const n = sent.length;
-  need(!zoop('local', 'routine', 'run', 'Invoice').refused, 'it did not run');
+  need(!(await meanwhile('local', 'routine', 'run', 'Invoice')).refused, 'it did not run');
   await pause(800);
   need(sent.length === n + 1 && last(sent) === '{"client":"Rossi","amount":"99"}', `the page got ${last(sent)}`);
 });

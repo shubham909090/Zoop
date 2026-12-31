@@ -206,6 +206,8 @@ struct Cursor<H> {
     id: u64,
     private: bool,
     was: Option<Value>,
+    /// When that was read.
+    since: Instant,
     now: Option<Value>,
     /// When the last key was pressed that writes. None: nothing was written since `was`.
     wrote: Option<Instant>,
@@ -338,7 +340,7 @@ impl<S: Sight> Eye<S> {
         {
             if c.wrote.is_none() && !c.private {
                 c.was = self.see.value(&c.held);
-                (c.now, c.told) = (c.was.clone(), None);
+                (c.now, c.told, c.since) = (c.was.clone(), None, Instant::now());
             }
             return;
         }
@@ -360,12 +362,13 @@ impl<S: Sight> Eye<S> {
             private,
             now: was.clone(),
             was,
+            since: Instant::now(),
             wrote: None,
             told: None,
         });
     }
     /// The next writing key can be in another box: something put the cursor there meanwhile.
-    fn writes(&mut self, now: Instant) {
+    fn writes(&mut self, at: Instant, now: Instant) {
         if self.blinkers {
             return;
         }
@@ -390,6 +393,16 @@ impl<S: Sight> Eye<S> {
         }
         match &mut self.cursor {
             Some(c) if c.private || c.now.is_some() => {
+                // On a busy computer the first letters were there before the box was read.
+                if c.wrote.is_none()
+                    && at < c.since
+                    && let Some(v) = &mut c.was
+                    && v.line.is_none()
+                    && !v.text.contains('\n')
+                    && v.text.chars().count() <= 200
+                {
+                    v.text.clear();
+                }
                 c.wrote = Some(now);
                 self.read.get_or_insert(now + ms(70));
             }
@@ -597,7 +610,7 @@ impl<S: Sight> Eye<S> {
     }
     fn key(&mut self, key: &str, at: Instant, now: Instant) {
         if key.is_empty() {
-            return self.writes(now);
+            return self.writes(at, now);
         }
         let last = base(key);
         let held = &key[..key.len() - last.len()];
@@ -627,7 +640,7 @@ impl<S: Sight> Eye<S> {
                 || matches!(last, "backspace" | "delete")
                 || several && key == "shift+return";
             if edits {
-                self.writes(now);
+                self.writes(at, now);
                 self.read = Some(now + ms(180));
                 return;
             }
@@ -712,6 +725,10 @@ impl<S: Sight> Eye<S> {
         };
         let same_app = place.pid == self.place.pid;
         let title = title_of(&place.title) == title_of(&self.place.title);
+        // A busy app says no title for a moment. Nobody went anywhere.
+        if same_app && place.title.is_empty() {
+            return;
+        }
         if same_app && title {
             self.place.wid = place.wid;
             // Two pages can have one title, such as two invoices.
@@ -2359,6 +2376,21 @@ mod tests {
         ] {
             assert_eq!(masked(plain), plain);
         }
+    }
+    #[test]
+    fn a_busy_computer() {
+        let mut t = Test::new();
+        t.cursor(1, "text box", "Amount", "1");
+        t.pass(700);
+        // This key was pressed before the box was read.
+        let early = t.now.checked_sub(Duration::from_secs(5)).unwrap();
+        t.eye.event(Event::Key(String::new()), early, t.now);
+        t.write(1, "20");
+        t.w.0.borrow_mut().place.title.clear();
+        t.pass(700);
+        t.w.0.borrow_mut().place.title = "Shopping".into();
+        t.pass(2000);
+        assert_eq!(t.says(), ["typed \"120\" in \"Amount\""]);
     }
     #[test]
     fn two_pages_with_one_title() {
