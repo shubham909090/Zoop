@@ -34,6 +34,8 @@ zoop on "Office PC" files send ./report.xlsx      # to its Downloads/Zoop, or gi
 zoop on "Office PC" files fetch "~/Desktop/a.pdf"
 zoop on "Office PC" terminal "dir"                # when commands are allowed there
 zoop on "Office PC" tidy                          # close what was opened there
+zoop on "Office PC" watch                         # its screen, live in a window here; --stop closes it
+zoop on all watch                                 # every linked computer that is online, side by side
 zoop computers forget "Office PC"
 ```
 
@@ -46,7 +48,7 @@ Use its whole name; `zoop computers` shows it. Window ids and refs belong to the
 | `NOT_ALLOWED` | That switch is off. Its user can turn it on there, on the page of this computer. |
 | `STOPPED_THERE` | The person there pressed **Stop**. |
 | `CONNECTION_LOST` | The step may be done or not. Look before going on. |
-| `NEEDS_HELP_SESSION` | Watching live, recording and administrator commands need an invite. |
+| `NEEDS_HELP_SESSION` | Recording and administrator commands need an invite. |
 
 ## Help another computer
 

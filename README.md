@@ -22,6 +22,7 @@ https://github.com/user-attachments/assets/aa5ad32f-3ed0-4a40-bc42-2ce3c6d595b3
 | **Link once** | A linked computer is simply there, also after a restart, whenever it is on and somebody is logged in. It never asks again, unless you want it to. |
 | **Peer to peer** | Your computers talk to each other, encrypted. There is no Zoop account and no Zoop cloud. Where no direct line is possible, a public relay passes on the encrypted data and cannot read it. |
 | **Many at once** | One agent can work on several computers at the same time, Mac and Windows mixed. |
+| **See them all** | Say *"show me the shop PC"* or *"show me all my screens"*, and they are there live, side by side. |
 | **You stay the boss** | Each computer has its own switches for seeing, using apps, copying files, running commands and **Ask me first**. While another computer works there, a small sign says so, with **Stop**. |
 
 ## Ready in three steps
@@ -56,7 +57,7 @@ button "Submit"
 
 - **Pictures become words too.** What an app only draws is read on your computer, and can be clicked by name.
 - **Every step shows the result.** A mistake explains itself: *There is nothing named New here. Did you mean "New Note"?*
-- **Out of your way.** It works behind the window you are using. When a step needs the front, it waits for a pause and gives it back.
+- **Out of your way.** It works behind the window you are using, and yours stays in front. On a Mac it even types there. When a step does need the front, it waits for a pause and gives it back at once.
 - **Tidy and light.** It closes what it opened, and nothing of yours. At rest it uses about 45 MB on a Mac and 15 to 35 MB on Windows.
 
 Has your model got vision? Add `--vision` and it can also take a screenshot and click a point in it.
@@ -73,6 +74,7 @@ It gets fourteen plain tools, about 1,300 tokens in total, and long windows come
 zoop computers                                   # which there are, and whether they are online
 zoop on "Office PC" windows --group              # any command, on that one
 zoop on "Office PC" files fetch "~/report.xlsx"  # copy a file here
+zoop on "Office PC" watch                        # see its screen live, or: zoop on all watch
 ```
 
 Each link is between two computers only: nobody gets on to the next one through it.

@@ -26,9 +26,11 @@ To use two computers in both directions, link them and turn on the switches on e
 
 A Mac asks once whether Zoop may find devices on your local network. With **Allow** two computers in the same place talk directly, which is faster. Without it they still connect, over the internet.
 
-While another computer works on yours, a small sign says which one and what it does. **Stop** ends it at once. From then on it has to ask you first, until you turn that off on its page. When the computer is locked, only copying files and commands work. Watching live, recording and administrator commands need a help session.
+While another computer works on yours, a small sign says which one and what it does. **Stop** ends it at once. From then on it has to ask you first, until you turn that off on its page. When the computer is locked, only copying files and commands work. Recording and administrator commands need a help session.
 
-**For agents:** put `zoop on "Office PC"` in front of any command that works as `zoop local`, for example `zoop on "Office PC" snapshot w-1`. The `remote_*` tools take `computer: "Office PC"`. The plain tools (`zoop mcp local`) get `use_computer` and `copy_file` as soon as a computer is linked.
+**See your computers.** Choose **See all screens** in Zoop, or tell your agent: *"show me the office PC"*. Each screen opens live in a window on your computer, next to the others. The other computer has to allow **See your windows**.
+
+**For agents:** put `zoop on "Office PC"` in front of any command that works as `zoop local`, for example `zoop on "Office PC" snapshot w-1`. The `remote_*` tools take `computer: "Office PC"`. The plain tools (`zoop mcp local`) get `use_computer`, `copy_file` and `show_screen` as soon as a computer is linked.
 
 ## Pair once
 
@@ -193,7 +195,7 @@ AI apps such as LM Studio, Cline, Goose and Jan start `zoop-cli mcp local`. It g
 - **File chores are one step.** `files` renames, copies, moves, zips and deletes a file or folder, or makes a new folder. On a Mac it does this in a Finder window of its own, and it acts only when Finder shows exactly that file. Deleted files go to the Bin.
 - **A few words can change in a long text.** `change_text` changes only those words, or adds a line. The rest stays as it was.
 - **Tables go in at once.** `type_text` takes lines and tabs, and fills the cells from the one that is named.
-- **Work stays out of the way.** Pages open in a browser window of the agent's own, behind the windows in use. When a step needs the pointer, Zoop waits for a pause and puts the pointer and the front window back.
+- **Work stays out of the way.** Pages open in a browser window of the agent's own, behind the windows in use. On a Mac, typing and shortcuts go to a window behind too, also while somebody has an app over the whole screen. What still comes forward for a moment: save and open boxes, open menus, the app the person is using, and clicks that need the real pointer. On Windows, typing does as well, because Windows has no way to send keys to a window behind. Zoop waits for a pause first, and then puts the pointer and the front window back.
 - **It cleans up.** The last step of a task is `clean_up`: it closes the windows, tabs and apps the agent opened. If the agent forgets, Zoop does it after about ten quiet minutes. What was open before stays, and so does anything the person went on to use, a page with something filled in and not sent, and a page that plays sound. Unsaved work is never thrown away.
 - **Several agents can work at the same time.** Each leaves the windows of the others alone.
 
