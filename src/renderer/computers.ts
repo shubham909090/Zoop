@@ -233,6 +233,7 @@ export function computersView(api: HarborApi, page: Page) {
     $('computer-state').textContent = at.tone === 'offline' ? meta(c).split(' · ')[0] : at.text;
     $('computer-uses').hidden = !c.uses;
     $('computer-watch').hidden = c.uses?.see !== true;
+    $('computer-control').hidden = !(c.uses?.see && c.uses.apps);
     $('computer-can').replaceChildren(
       ...allowedWords(c.uses).map((word) => Object.assign(document.createElement('span'), { className: 'pill on', textContent: word })),
     );
@@ -296,12 +297,12 @@ export function computersView(api: HarborApi, page: Page) {
     clearTimeout(copied);
     copied = setTimeout(() => ($('computer-copy').textContent = 'Copy for agent'), 2500);
   };
-  async function watch(id: string, button: HTMLButtonElement): Promise<void> {
+  async function watch(id: string, button: HTMLButtonElement, control = false): Promise<void> {
     const text = button.textContent;
     button.disabled = true;
     button.textContent = 'Connecting…';
     try {
-      await api.links.watch(id);
+      await api.links.watch(id, control);
     } catch (error) {
       page.notice('No picture', plain(error));
     } finally {
@@ -310,6 +311,7 @@ export function computersView(api: HarborApi, page: Page) {
     }
   }
   $('computer-watch').onclick = () => void (open && watch(open, $<HTMLButtonElement>('computer-watch')));
+  $('computer-control').onclick = () => void (open && watch(open, $<HTMLButtonElement>('computer-control'), true));
   $('computers-watch').onclick = () => void watch('all', $<HTMLButtonElement>('computers-watch'));
   let sure: ReturnType<typeof setTimeout> | undefined;
   $('computer-forget').onclick = async () => {

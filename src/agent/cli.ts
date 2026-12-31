@@ -31,9 +31,14 @@ export const LOCAL_HELP = `Zoop · use the apps on this computer
   zoop local tidy                         last step: close what you opened   (--keep NAME leaves one open)
   zoop local permissions                  what macOS still needs
 
+  zoop local follow [--until "clicks Save"]   what the user does with their own hands, as text   (--stop when done)
+  zoop local routine save "Report"        keep what they did, to do it again: routine run "Report" [--set "Amount=500"]
+  zoop local routine when "I click Save in Excel" do "Report"     it starts by itself   (routine list | show | change | delete)
+
   zoop computers                          other computers of this user, linked for good
   zoop on "Office PC" windows --group     every command above also works there: "on", its name, the command
   zoop on "Office PC" watch               show its screen live to the user here   (--stop closes it)
+  zoop on "Office PC" watch --control     and the user uses it there with their own mouse and keyboard
   zoop on "Office PC" files send FILE [FOLDER THERE] | files fetch FILE [FOLDER HERE] | terminal "dir"
 
 Take REF from the newest read of that window: a new read replaces the old refs.
@@ -64,7 +69,12 @@ export const CLI_USAGE = `Zoop agent CLI
   --cli history [offset]            local session shared in History, even after disconnect
   --cli record start|status|stop     background video in History (also --cli local record)
   --cli gesture hover|right|double <frame> <x> <y> | gesture drag <frame> <x> <y> <toX> <toY>\n  --cli gesture drop <frame> <x> <y> <toX> <toY> <destination-window-id>
-  --cli watch [--stop]               show the other screen live to your user, in a window here
+  --cli watch [--control|--stop]     show the other screen live to your user, in a window here; --control: they use it by hand
+  --cli local follow [--until "clicks Save in Notes"] [--wait SECONDS] [--app NAME] [--all] [--stop]   what the user does, as text
+  --cli local routine save NAME [--from 2 --to 6]   keep the steps the user did last; also run|show|delete NAME, list
+  --cli local routine run NAME [--set "Box=text"]   do it again, with other texts this time
+  --cli local routine change NAME STEP '{"text":"Hello"}' [--insert] | change NAME STEP --remove
+  --cli local routine when "I click Save in Notes" do NAME   a rule; rule ID on|off|delete
   --cli photo [windowId] | clip [seconds] | point <frame> <x> <y> [text]   Share screens required
   --cli shell open | shell <line|read|interrupt|close> <id> [text]
   --cli launch [--show] <installed app name>  open an app, then list windows (or a web page: https://...)
@@ -284,8 +294,8 @@ function parseCommand(args:string[]):CliCommand {
       if(rest.length!==1||!['start','status','stop'].includes(rest[0]))throw Error('Use record start, record status or record stop.');
       return {kind:'engine',request:{op:'visual',action:'record-'+rest[0]}};
     case 'watch':
-      if(rest.length>1 || (rest.length && rest[0]!=='--stop'))throw Error('Use watch [--stop].');
-      return {kind:'engine',request:{op:'visual',action:'watch',...(rest.length?{stop:true}:{})}};
+      if(rest.length>1 || (rest.length && !['--stop','--control'].includes(rest[0])))throw Error('Use watch [--control|--stop].');
+      return {kind:'engine',request:{op:'visual',action:'watch',...(rest[0]==='--stop'?{stop:true}:rest.length?{control:true}:{})}};
     case 'photo':
       if(rest.length>1 || (rest.length && !/^w-\d{1,20}$/.test(rest[0])))throw Error('Use photo [windowId].');
       return {kind:'engine',request:{op:'visual',action:'photo',savePhoto:true,...(rest.length?{windowId:rest[0]}:{})}};

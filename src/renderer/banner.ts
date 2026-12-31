@@ -85,9 +85,11 @@ export function bannerSentence(helper: string, grants: Partial<Grants> | undefin
 }
 
 /** A linked computer works here for a moment. A help session has the full bar. */
-function renderGuest(name: string, activity: string): void {
+function renderGuest(name: string, activity: string, mild: boolean): void {
   document.body.className = 'guest';
-  const sentence = `${name} is using this computer${activity ? ` · ${activity}` : ''}. Stop ends it, and it has to ask you next time.`;
+  // An agent of this computer, or a routine: Stop ends what it does now, and nothing else changes.
+  const after = mild ? 'Stop ends it.' : 'Stop ends it, and it has to ask you next time.';
+  const sentence = mild ? `${name} · ${activity}. ${after}` : `${name} is using this computer${activity ? ` · ${activity}` : ''}. ${after}`;
   $('name').hidden = false;
   $('name').textContent = name;
   $('verb').textContent = activity ? `· ${activity}` : 'is using this computer';
@@ -95,14 +97,14 @@ function renderGuest(name: string, activity: string): void {
   $('summary').title = sentence;
   document.querySelector('.bar')!.setAttribute('aria-label', sentence);
   $('end-text').textContent = 'Stop';
-  $('end').title = `Stop ${name} now. It has to ask you next time.`;
+  $('end').title = mild ? 'Stop this now' : `Stop ${name} now. It has to ask you next time.`;
 }
 
 let owner=false;
 let sharing=false;
-function render(state: { guest?:boolean; mic?:boolean; watching?:boolean; local?: boolean; helperName: string; grants: Grants; collapsed?: boolean; reconnecting?: boolean; capture?: string; resumeScreen?: string; running?: boolean; activity?: string }): void {
+function render(state: { guest?:boolean; mild?:boolean; mic?:boolean; watching?:boolean; local?: boolean; helperName: string; grants: Grants; collapsed?: boolean; reconnecting?: boolean; capture?: string; resumeScreen?: string; running?: boolean; activity?: string }): void {
   const helper = oneLineName(state.helperName);
-  if (state.guest) return renderGuest(helper, state.activity ? oneLineName(state.activity) : '');
+  if (state.guest) return renderGuest(helper, state.activity ? oneLineName(state.activity) : '', state.mild === true);
   document.body.classList.remove('guest');
   $('end-text').textContent = 'End';
   const allowed = grantChips(state.grants);

@@ -45,14 +45,15 @@ pub fn begin(app: &App) {
     if awake_wanted() {
         keep_awake(true);
     }
-    if links::open_to_others() {
+    if links::open_to_others() || routines::any() {
         stay(app);
     }
+    routines::arm(app);
 }
 /// Closing the window leaves Zoop running. On Windows an icon beside the clock brings it back.
 pub fn stay(app: &App) {
     #[cfg(windows)]
-    if app.tray_by_id("zoop").is_none() && links::open_to_others() {
+    if app.tray_by_id("zoop").is_none() && (links::open_to_others() || routines::any()) {
         let _ = tray(app);
     }
     let _ = app;

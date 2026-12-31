@@ -121,12 +121,21 @@ const api = {
     change: (id: string, to: { name?: string; lets?: Lets }) => invoke('links:change', id, to),
     forget: (id: string) => invoke('links:forget', id),
     /** Opens a window that shows its screen live. */
-    watch: (id: string) => invoke('links:watch', id),
+    watch: (id: string, control = false) => invoke('links:watch', id, control),
     startup: (on: boolean) => invoke('links:startup', on) as Promise<boolean>,
     awake: (on: boolean) => invoke('links:awake', on) as Promise<boolean>,
     onChanged: (cb: () => void) => on('links:changed', cb),
     onAsks: (cb: (asks: unknown) => void) => on('links:asks', cb),
     onDone: (cb: (done: { linked?: string; id?: string; failed?: string }) => void) => on('links:done', cb),
+  },
+  /** What the user showed once, done again, and the rules that start it. */
+  routines: {
+    list: () => invoke('routines:list'),
+    run: (name: string) => invoke('routines:run', name),
+    stop: () => invoke('routines:stop'),
+    delete: (name: string) => invoke('routines:delete', name),
+    rule: (id: string, set: 'on' | 'off' | 'delete') => invoke('routines:rule', id, set),
+    onChanged: (cb: () => void) => on('routines:changed', cb),
   },
   updates: {
     status: () => invoke('updates:status') as Promise<UpdateStatus>,

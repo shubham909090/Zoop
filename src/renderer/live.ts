@@ -4,6 +4,7 @@
 import { listenControl, validPCM } from '../shared/listen';
 import { type Ask, type Frame, reason } from '../shared/live';
 import { jpegSize } from '../shared/watch';
+import { type Answer, Hand, chord, held } from './hand';
 
 const $ = <T extends Element = HTMLElement>(id: string) => document.getElementById(id) as unknown as T;
 const call = <T>(channel: string, ...args: unknown[]): Promise<T> =>
@@ -46,7 +47,9 @@ function place(): void {
   const [left, top] = [Math.round((w - canvas.width * k) / 2), Math.round((h - canvas.height * k) / 2)];
   Object.assign(canvas.style, { left: at(left), top: at(top), width: at(canvas.width * k), height: at(canvas.height * k) });
   const arrow = $<SVGElement>('pointer');
-  arrow.toggleAttribute('hidden', !pointer);
+  // Their own arrow is where the pointer goes. The other one is only of use when somebody there moves it.
+  const own = hand.on && pointer && (performance.now() - moved < 900 || Math.hypot(pointer[0] - spot[0] * canvas.width, pointer[1] - spot[1] * canvas.height) < 16);
+  arrow.toggleAttribute('hidden', !pointer || !!own);
   if (pointer) arrow.style.transform = `translate(${at(left + pointer[0] * k)}, ${at(top + pointer[1] * k)})`;
 }
 
@@ -90,6 +93,7 @@ async function paint(f: Frame, mine: number): Promise<void> {
   for (const p of [whole, draft, ...pieces]) p?.close();
   if ('pointer' in f) pointer = f.pointer ?? null;
   if (canvas.width) {
+    fresh = true;
     clearTimeout(leaving);
     delete document.body.dataset.old;
     canvas.setAttribute('aria-label', `The screen of ${name}, live`);
@@ -149,6 +153,7 @@ async function pull(mine: number, first: boolean, again = false): Promise<boolea
 }
 async function start(again = false): Promise<void> {
   const mine = ++run;
+  fresh = false;
   fit = room();
   early.clear();
   painted = Promise.resolve();
@@ -198,6 +203,7 @@ function tell(text: string): void {
 }
 let leaving: ReturnType<typeof setTimeout> | undefined;
 function wipe(): void {
+  fresh = false;
   clearTimeout(leaving);
   canvas.width = canvas.height = 0;
   canvas.setAttribute('aria-label', 'No picture yet');
@@ -228,9 +234,179 @@ function choices(many: number): void {
   tools();
 }
 function tools(): void {
-  $('tools').hidden = $('screens').hidden && $('listen').hidden;
+  $('tools').hidden = !hand.on && !('said' in document.body.dataset) && !canvas.width;
 }
 new MutationObserver(tools).observe($('listen'), { attributes: true });
+
+// ---------------------------------------------------------------- their mouse and keyboard
+
+const keys = $<HTMLTextAreaElement>('keys');
+let here = 'darwin';
+let there = 'win32';
+/** The picture is the one of now: a click on it means what is seen. */
+let fresh = false;
+/** Where the mouse is in the picture, and when it moved last. */
+let spot: [number, number] = [0, 0];
+let moved = 0;
+/** The button that is down there. */
+let down: number | undefined;
+let quiet: ReturnType<typeof setTimeout> | undefined;
+
+const hand: Hand = new Hand(
+  (message) => call<Answer>('hand', message),
+  (error) => {
+    const why = reason(error);
+    if (why === 'WAIT' || why === 'CONNECTION_LOST') return void take(true);
+    if (!why || why === 'ELEVATED_WINDOW') return say(words(error));
+    leave(words(error));
+  },
+  () => say('Copied. You can paste it here too.', 2500),
+);
+function words(error: unknown): string {
+  const text = String(error instanceof Error ? error.message : error).replace(/^Error:\s*/, '').replace(/\s*\([A-Z_]+\)\s*$/, '');
+  return (
+    text ||
+    ({
+      NOT_ALLOWED: 'By hand you can do everything there. They have to allow both in Zoop: Use your apps, and Run commands.',
+      UPDATE_NEEDED: `Zoop on ${name} is too old for this. Update it there.`,
+      PERMISSION_NEEDED: `Zoop on ${name} has no Accessibility permission yet. Its user can turn it on in Zoop's settings.`,
+      ELEVATED_WINDOW: 'A window in front there runs as administrator. Windows lets only the person at that computer click in it.',
+      PAUSED: `${name} has control now.`,
+    }[reason(error)] ?? 'That did not work. Try again.')
+  );
+}
+function say(text: string, ms = 7000): void {
+  clearTimeout(quiet);
+  $('said').textContent = text;
+  document.body.dataset.said = '';
+  quiet = setTimeout(() => {
+    delete document.body.dataset.said;
+    $('said').textContent = hand.on ? `Your mouse and keyboard work on ${name}` : '';
+    tools();
+  }, ms);
+  tools();
+}
+/** Takes the mouse and keyboard there, or takes them again after the line was gone. */
+async function take(again = false): Promise<void> {
+  down = undefined;
+  try {
+    if (!again) {
+      $('hand').textContent = 'One moment…';
+      await call('control');
+    }
+    there = await hand.start();
+  } catch (error) {
+    const why = reason(error);
+    if (again && (why === 'WAIT' || why === 'CONNECTION_LOST' || why === 'COMPUTER_OFFLINE')) {
+      say(`Connecting to ${name} again…`);
+      await sleep(1500);
+      if ('hand' in document.body.dataset) return take(true);
+    }
+    return leave(words(error));
+  }
+  if (again && !('hand' in document.body.dataset)) return hand.stop();
+  document.body.dataset.hand = '';
+  $('hand').textContent = 'Stop';
+  $('hand').title = 'Ctrl+Alt+Esc';
+  $('menu').textContent = there === 'darwin' ? 'Spotlight' : 'Windows key';
+  $('menu').hidden = keys.hidden = false;
+  say(`Your mouse and keyboard work on ${name}`, 0);
+  fit = room();
+  place();
+  keys.focus();
+}
+function leave(why = ''): void {
+  hand.stop();
+  down = undefined;
+  delete document.body.dataset.hand;
+  $('hand').textContent = 'Use mouse and keyboard';
+  $('hand').removeAttribute('title');
+  $('menu').hidden = keys.hidden = true;
+  say(why, why ? 9000 : 0);
+  fit = room();
+  place();
+}
+$('hand').onclick = () => (hand.on ? leave() : void take());
+$('menu').onclick = () => {
+  hand.add(['k', there === 'darwin' ? 'cmd+space' : 'win']);
+  keys.focus();
+};
+addEventListener('control', () => hand.on || void take());
+
+/** Where the mouse is in the picture. A drag may leave it, and stays at its edge. */
+function where(e: MouseEvent): boolean {
+  const box = canvas.getBoundingClientRect();
+  const [x, y] = [(e.clientX - box.left) / box.width, (e.clientY - box.top) / box.height];
+  const inside = x >= 0 && y >= 0 && x < 1 && y < 1;
+  if (!hand.on || !fresh || !(inside || down !== undefined)) return false;
+  spot = [Math.min(Math.max(x, 0), 1), Math.min(Math.max(y, 0), 1)];
+  return true;
+}
+/** Control and a click is the right button on a Mac. */
+const right = (e: MouseEvent) => e.button === 2 || (here === 'darwin' && e.button === 0 && e.ctrlKey);
+function lift(e?: MouseEvent): void {
+  if (down === undefined) return;
+  hand.add(['u', ...spot, down, Math.max(1, e?.detail ?? 1), e && !right(e) ? held(e, here, there) : 0]);
+  down = undefined;
+}
+addEventListener('mousemove', (e) => {
+  if (!where(e)) return;
+  moved = performance.now();
+  hand.add(['m', ...spot]);
+});
+$('stage').addEventListener('mousedown', (e) => {
+  if (!hand.on) return;
+  e.preventDefault();
+  keys.focus();
+  if (down !== undefined || e.button > 2 || !where(e)) return;
+  down = right(e) ? 1 : e.button === 1 ? 2 : 0;
+  hand.add(['d', ...spot, down, Math.max(1, e.detail), right(e) ? 0 : held(e, here, there)]);
+});
+addEventListener('mouseup', (e) => {
+  if (where(e)) lift(e);
+});
+// Nothing stays held there when this window is not in front any more.
+addEventListener('blur', () => lift());
+addEventListener('contextmenu', (e) => hand.on && e.preventDefault());
+$('stage').addEventListener(
+  'wheel',
+  (e) => {
+    if (!where(e)) return;
+    e.preventDefault();
+    // Windows tells the notches of the wheel here, whatever the size of this screen.
+    const notch = e as unknown as { wheelDeltaX?: number; wheelDeltaY?: number };
+    const size = e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? 800 : 1;
+    const way = (told: number | undefined, moved: number) => (here === 'win32' && told ? -told / 1.2 : moved * size);
+    hand.add(['w', ...spot, way(notch.wheelDeltaX, e.deltaX), way(notch.wheelDeltaY, e.deltaY), held(e, here, there)]);
+  },
+  { passive: false },
+);
+keys.addEventListener('keydown', (e) => {
+  if (!hand.on) return;
+  if (e.key === 'Escape' && e.ctrlKey && e.altKey) return leave();
+  const c = chord(e, here, there);
+  // The text to paste is on this computer. It comes with the next event.
+  if (!c || c === 'cmd+v' || c === 'ctrl+v') return;
+  e.preventDefault();
+  hand.add(['k', c]);
+});
+keys.addEventListener('paste', (e) => {
+  e.preventDefault();
+  const text = e.clipboardData?.getData('text/plain') ?? '';
+  if (text.length > 500_000) return say('That is too much text to paste. Send it as a file.');
+  hand.add(text ? ['p', text] : ['k', there === 'darwin' ? 'cmd+v' : 'ctrl+v']);
+});
+function typed(): void {
+  const text = keys.value;
+  keys.value = '';
+  if (text) hand.add(['t', text]);
+}
+keys.addEventListener('input', (e) => (e as InputEvent).isComposing || typed());
+keys.addEventListener('compositionend', typed);
+// A button of the bar was used: the keyboard goes back to work there.
+$('tools').addEventListener('mouseup', () => hand.on && setTimeout(() => keys.focus()));
+addEventListener('focus', () => hand.on && keys.focus());
+
 $('again').onclick = () => {
   $('again').hidden = true;
   tell('Connecting…');
@@ -255,10 +431,15 @@ setInterval(() => {
 }, 1000);
 
 document.body.dataset.old = '';
-void call<{ name: string }>('about')
+void call<{ name: string; platform?: string; control?: boolean }>('about')
   .then((v) => {
     name = v.name || name;
+    here = v.platform ?? here;
     tell(`Connecting to ${name}…`);
+    return v.control;
   })
   .catch(() => undefined)
-  .then(() => start());
+  .then((control) => {
+    void start();
+    if (control) void take();
+  });

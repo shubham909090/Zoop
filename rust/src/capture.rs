@@ -33,6 +33,7 @@ pub struct Capture {
     pub generation: u64,
     /// What the helper has of this screen, and whether the person was asked to show it.
     live: live::Shared,
+    hand: hand::Shared,
     asked: Option<std::time::Instant>,
     /// They said yes: never the same question again, only another try to start it.
     agreed: bool,
@@ -383,8 +384,41 @@ fn same(before: &RgbImage, after: &RgbImage, x: &V, y: &V) -> bool {
     }
     other < 34
 }
+/// The helper of a session uses the mouse and keyboard here by hand, in the live picture. That can
+/// do everything, so both have to be allowed: using apps, and commands.
+async fn by_hand(app: &App, v: &V) -> Result<V> {
+    let state = app.state::<State>();
+    let may = |c: &Core| {
+        let both = ["point", "terminal"];
+        let both = both.map(|op| c.s.authorize(Role::Host, op).is_ok());
+        ensure!(both == [true; 2], "(NOT_ALLOWED)");
+        ensure!(
+            system::safe() && watch_allowed(&c.s, &c.capture, c.banner_ready),
+            "(WAIT)"
+        );
+        Ok(())
+    };
+    #[cfg(target_os = "macos")]
+    ensure!(accessible(), "(PERMISSION_NEEDED)");
+    let (key, view, hand) = {
+        let c = state.lock().unwrap();
+        may(&c)?;
+        let (view, hand) = (c.capture.live.clone(), c.capture.hand.clone());
+        ((c.epoch, c.capture.generation), view, hand)
+    };
+    let ok = || {
+        let c = state.lock().unwrap();
+        may(&c)?;
+        ensure!(key == (c.epoch, c.capture.generation), "(WAIT)");
+        Ok(())
+    };
+    hand::work(hand, view, v, ok).await
+}
 /// The live picture for the helper of a session. The person here is asked once to show it.
 pub async fn look(app: &App, v: &V) -> Result<V> {
+    if v["hand"].is_object() {
+        return by_hand(app, &v["hand"]).await;
+    }
     let state = app.state::<State>();
     let (key, live) = {
         let mut c = state.lock().unwrap();

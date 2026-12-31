@@ -377,7 +377,7 @@ impl PhotoGuard {
         }
     }
 }
-fn private_search(value: &str) -> bool {
+pub fn private_search(value: &str) -> bool {
     static SECRET: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
         Regex::new(r"(?i)\b(pass(word|phrase|code)s?|verification[ _-]?code|security[ _-]?code|one[ _-]?time[ _-]?(code|password)|(2fa|mfa|auth(entication)?)[ _-]?code|otp|pin|\d+[ -]?digits?[ _-]?codes?|(?:six|four|eight)[ -]?digits?|(?:sms|text|email|login|sign[ _-]?in|confirmation|access|recovery|backup|two[ _-]?factor|2[ _-]?step)[ _-]?codes?|two[ _-]?factor|cvv|cvc|card[ _-]?number|(?:api|access|auth|secret)[ _-]?(?:key|token)s?|secret|codes?\s+(?:(?:that\s+)?(?:we|you)\b.{0,12}\b(?:sent|send|texted|emailed|received|got)|(?:was\s+|is\s+)?(?:sent|texted|emailed)|from\s+(?:your|the)\s+(?:phone|e-?mail|text|sms|authenticator|app)))\b|^((?:(?:enter|type|your|the)\s+)*code\s*[:*]?|(ax)?(protected|secure[ _-]?text([ _-]?field)?|password([ _-]?(field|text|box))?))$").unwrap()
     });

@@ -144,6 +144,11 @@
           <button class="secondary" id="computers-watch" hidden>See all screens</button>
         </section>
 
+        <section class="computers" id="routines" aria-labelledby="routines-title" hidden>
+          <h2 class="eyebrow" id="routines-title">Routines</h2>
+          <ul class="computers-list" id="routines-list"></ul>
+        </section>
+
         <div class="stack">
           <div class="role host" role="group" aria-labelledby="choose-host">
             <h2 class="eyebrow" id="choose-host">Let another computer use this one</h2>
@@ -337,7 +342,10 @@
             <h2 class="eyebrow">What you can do there</h2>
             <div class="pills" id="computer-can"></div>
             <button class="primary big" id="computer-copy">Copy for agent</button>
-            <button class="secondary big" id="computer-watch">See its screen</button>
+            <div class="both">
+              <button class="secondary big" id="computer-watch">See its screen</button>
+              <button class="secondary big" id="computer-control">Use it yourself</button>
+            </div>
           </section>
           <h2 class="eyebrow">What it may do on this computer</h2>
           <p class="quiet-line" id="computer-lets-note"></p>
@@ -365,6 +373,27 @@
           </label>
           </fieldset>
           <button class="link quiet computer-forget" id="computer-forget">Remove</button>
+        </div>
+      </section>
+
+      <!-- One routine: what the user showed once -->
+      <section data-view="routine" class="view top">
+        <div class="computer-page">
+          <h1 class="routine-name" id="routine-name"></h1>
+          <p class="computer-state" id="routine-state" role="status"></p>
+          <section>
+            <button class="primary big" id="routine-run">Do it now</button>
+          </section>
+          <section id="routine-rules-part">
+            <h2 class="eyebrow">Starts by itself</h2>
+            <div class="grants card routine-rules" id="routine-rules"></div>
+          </section>
+          <section>
+            <h2 class="eyebrow">What it does</h2>
+            <ol class="routine-steps" id="routine-steps"></ol>
+            <p class="quiet-line">To change it, tell your agent, like “in this routine, type 600 instead of 500”.</p>
+          </section>
+          <button class="link quiet computer-forget" id="routine-delete">Delete</button>
         </div>
       </section>
 

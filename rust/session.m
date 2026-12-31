@@ -14,6 +14,8 @@ static NSString *zoop_screens(void) {
     return all;
 }
 void zoop_observe(void (*event)(int)) {
+    // A key that is held repeats, as on the other computer that gets it. No row of accents instead.
+    [NSUserDefaults.standardUserDefaults registerDefaults:@{@"ApplePressAndHoldEnabled":@NO}];
     void (^stop)(NSNotification *) = ^(NSNotification *note) { (void)note; event(0); };
     [NSDistributedNotificationCenter.defaultCenter addObserverForName:@"com.apple.screenIsLocked" object:nil queue:nil usingBlock:stop];
     for (NSString *name in @[NSWorkspaceWillSleepNotification,NSWorkspaceSessionDidResignActiveNotification,NSWorkspaceScreensDidSleepNotification]) {
@@ -412,6 +414,8 @@ static BOOL zoop_menu_open(unsigned int pid) {
         if ([item[(id)kCGWindowOwnerPID] unsignedIntValue]==pid && [item[(id)kCGWindowLayer] intValue]==NSPopUpMenuWindowLevel) return YES;
     return NO;
 }
+// A person at another computer pressed this. See person.m.
+static _Thread_local BOOL zoop_by_hand;
 // `to` is the app that gets it. 0: whatever has the keyboard, as from a real one.
 static int zoop_send_key(pid_t to, const char *combo) {
     @autoreleasepool {
@@ -430,6 +434,7 @@ static int zoop_send_key(pid_t to, const char *combo) {
         // Every key goes down and comes up again, as on a real keyboard: nothing
         // stays held for what is typed next.
         CGEventSourceRef own = CGEventSourceCreate(kCGEventSourceStatePrivate);
+        if (own && zoop_by_hand) CGEventSourceSetUserData(own, 0x5A4F4F50);
         __block CGEventFlags flags = 0;
         void (^send)(CGKeyCode, BOOL, CGEventFlags) = ^(CGKeyCode k, BOOL down, CGEventFlags extra) {
             CGEventRef e = CGEventCreateKeyboardEvent(own, k, down);
@@ -455,6 +460,13 @@ static int zoop_send_key(pid_t to, const char *combo) {
     }
 }
 
+int zoop_hand_key(const char *combo) {
+    if (!AXIsProcessTrusted()) return 0;
+    zoop_by_hand = YES;
+    int sent = zoop_send_key(0, combo);
+    zoop_by_hand = NO;
+    return sent == 1;
+}
 // Send one shortcut ("cmd+shift+g", "return") as the keyboard would, to the Save
 // or Open panel or the open menu of the app in front. 0: neither, 1: sent, -1: failed.
 int zoop_next_key(unsigned int pid, const char *combo);

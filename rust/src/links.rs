@@ -234,7 +234,7 @@ impl Guest {
             a => format!("{name}.{mark}.{a}"),
         }
     }
-    fn need(&self, key: &str) -> Result<()> {
+    pub fn need(&self, key: &str) -> Result<()> {
         let what = match key {
             "files" => "copying files",
             "commands" => "running commands",
@@ -267,6 +267,11 @@ struct Work {
     /// What the other computer has of this screen, and when it looked last.
     live: live::Shared,
     watched: Option<Instant>,
+    /// The mouse and keyboard of the person there, and when they used them here last.
+    hand: hand::Shared,
+    by_hand: Option<Instant>,
+    /// The agent there that follows what the person here does.
+    follows: Option<String>,
 }
 type Desk = (Arc<AsyncMutex<Simple>>, Instant);
 #[derive(Default)]
@@ -464,6 +469,7 @@ async fn while_heard<T>(
 /// Steps go before pictures, and pictures before files.
 fn urgency(v: &V) -> i32 {
     match (string(&v["do"]), string(&v["request"]["op"])) {
+        ("hand", _) => 1,
         ("watch", _) => -1,
         (_, "files") => -2,
         _ => 0,
@@ -595,6 +601,7 @@ async fn answer(app: &App, id: &str, v: &V) -> Result<V> {
             me["locked"] = json!(system::locked());
             me["accessibility"] = json!(accessible());
             me["live"] = json!(1);
+            me["hand"] = json!(1);
             return Ok(me);
         }
         "bye" => {
@@ -617,6 +624,9 @@ async fn answer(app: &App, id: &str, v: &V) -> Result<V> {
     if v["do"] == "watch" {
         return watched(app, guest, v).await;
     }
+    if v["do"] == "hand" {
+        return by_hand(app, guest, &v["hand"]).await;
+    }
     // The same request twice: the first one was lost on the way back.
     if let Some(n) = v["n"].as_str() {
         let links = links(app);
@@ -634,6 +644,7 @@ async fn answer(app: &App, id: &str, v: &V) -> Result<V> {
     let op = match string(&v["do"]) {
         "tool" => "apps",
         "agent" => string(&request["op"]),
+        kind @ ("follow" | "routine") => kind,
         _ => bail!(
             "{} has an older Zoop that cannot do this. Update it there.",
             my_name()
@@ -648,7 +659,7 @@ async fn answer(app: &App, id: &str, v: &V) -> Result<V> {
     let key = match op {
         "files" => "files",
         "terminal" | "shell" => "commands",
-        "status" | "windows" | "snapshot" | "look" | "team" => "see",
+        "status" | "windows" | "snapshot" | "look" | "team" | "follow" => "see",
         "visual" if request["action"] == "photo" => "see",
         "apps" => match string(&v["name"]) {
             "read_window" | "list_windows" | "wait_for" | "screenshot" => "see",
@@ -688,6 +699,12 @@ async fn answer(app: &App, id: &str, v: &V) -> Result<V> {
                 .await;
             Ok(json!({"text":theirs(&text),"picture":picture,"failed":failed}))
         }
+        "follow" => followed(app, &guest, &label, request).await,
+        "routine" => {
+            let mut request = request.clone();
+            request["agent"] = json!(label);
+            routines::command(app, &request, Some(&guest)).await
+        }
         _ if direct => alone(app, &guest, &label, request).await,
         _ => {
             let mut request = request.clone();
@@ -707,7 +724,7 @@ fn theirs(text: &str) -> String {
     }
     text.to_owned()
 }
-fn desk(app: &App, guest: &Guest, label: &str) -> Arc<AsyncMutex<Simple>> {
+pub fn desk(app: &App, guest: &Guest, label: &str) -> Arc<AsyncMutex<Simple>> {
     let links = links(app);
     let mut desks = links.desks.lock().unwrap();
     let made = || {
@@ -728,6 +745,26 @@ fn desk(app: &App, guest: &Guest, label: &str) -> Arc<AsyncMutex<Simple>> {
         .or_insert_with(made);
     desk.1 = Instant::now();
     desk.0.clone()
+}
+/// A linked computer with what it may do here now.
+pub fn guest(id: &str) -> Option<Guest> {
+    let b = book().ok()?;
+    let row = b.row(id).filter(|r| !r["lets"].is_null())?;
+    Some(Guest {
+        id: id.to_owned(),
+        name: string(&row["name"]).to_owned(),
+        lets: row["lets"].clone(),
+    })
+}
+/// The id of the computer with this name. None is this one.
+pub fn one_of(name: &str) -> Result<Option<String>> {
+    let name = name.trim();
+    let here = ["", "this computer", "this mac", "this pc", "here", "local"];
+    if here.contains(&name.to_lowercase().as_str()) || name.eq_ignore_ascii_case(&my_name()) {
+        return Ok(None);
+    }
+    let b = book()?;
+    Ok(Some(string(&meant(b.rows(), name)?["id"]).to_owned()))
 }
 /// Files and commands need no window of Zoop and no unlocked screen.
 async fn alone(app: &App, guest: &Guest, label: &str, r: &V) -> Result<V> {
@@ -779,28 +816,38 @@ fn note(app: &App, guest: &Guest, r: &V, done: &Result<V>, started: Instant) {
         emit(app, "history:warning", V::Null)
     }
 }
+/// An agent of another computer follows what the person here does. The sign says so.
+async fn followed(app: &App, guest: &Guest, label: &str, r: &V) -> Result<V> {
+    #[cfg(target_os = "macos")]
+    if r["stop"] != true && !accessible() {
+        missing_permissions(false, true);
+        return Err(permission_error(&["Accessibility"], false, true));
+    }
+    let started = Instant::now();
+    let ok = || {
+        still(app, guest, &["see"])?;
+        let role = app.state::<State>().lock().unwrap().s.role;
+        ensure!(
+            role != Role::Host,
+            "{} is in a help session. (COMPUTER_BUSY)",
+            my_name()
+        );
+        Ok(())
+    };
+    with_work(app, &guest.id, |w| w.follows = Some(label.to_owned()));
+    let done = follow::ask(r, label, &guest.name, ok).await;
+    if done.as_ref().is_ok_and(|v| v["new"] == true) {
+        let r = json!({"op":"follow","agent":label});
+        note(app, guest, &r, &done, started);
+    }
+    done
+}
 /// The live picture of this screen for a linked computer that may see it. It uses nothing here.
 async fn watched(app: &App, guest: Guest, v: &V) -> Result<V> {
     guest.need("see")?;
     allowed(app, &guest).await?;
     let started = Instant::now();
-    let ok = || {
-        still(app, &guest, &["see"])?;
-        ensure!(
-            !system::locked(),
-            "{} is locked. (COMPUTER_LOCKED)",
-            my_name()
-        );
-        // The person there decides in that session what is seen, and may have taken control.
-        let state = app.state::<State>();
-        let s = &state.lock().unwrap().s;
-        ensure!(
-            s.role != Role::Host && !(s.role == Role::Local && s.owner),
-            "{} is in a help session, or its user has taken control. (COMPUTER_BUSY)",
-            my_name()
-        );
-        Ok(())
-    };
+    let ok = || open_for(app, &guest, &["see"]);
     ok()?;
     #[cfg(target_os = "macos")]
     if !capture::screen_access() {
@@ -813,14 +860,7 @@ async fn watched(app: &App, guest: Guest, v: &V) -> Result<V> {
         w.live.clone()
     };
     let live = with_work(app, &guest.id, seen);
-    if links(app).sign.lock().unwrap().is_none() {
-        let up = app.clone();
-        tokio::spawn(async move {
-            if views(&up).await.is_ok() {
-                sign(&up);
-            }
-        });
-    }
+    show_sign(app);
     let shot = live::look(live, v, ok).await;
     with_work(app, &guest.id, seen);
     if v["first"] == true {
@@ -829,11 +869,69 @@ async fn watched(app: &App, guest: Guest, v: &V) -> Result<V> {
     }
     shot
 }
+/// Whether the screen and the apps here are free for this computer now.
+fn open_for(app: &App, guest: &Guest, keys: &[&str]) -> Result<()> {
+    still(app, guest, keys)?;
+    ensure!(
+        !system::locked(),
+        "{} is locked. (COMPUTER_LOCKED)",
+        my_name()
+    );
+    // The person there decides in that session what is seen, and may have taken control.
+    let state = app.state::<State>();
+    let s = &state.lock().unwrap().s;
+    ensure!(
+        s.role != Role::Host && !(s.role == Role::Local && s.owner),
+        "{} is in a help session, or its user has taken control. (COMPUTER_BUSY)",
+        my_name()
+    );
+    Ok(())
+}
+/// The person at a linked computer uses the mouse and keyboard of this one.
+const HAND: [&str; 2] = ["see", "apps"];
+async fn by_hand(app: &App, guest: Guest, v: &V) -> Result<V> {
+    for key in HAND {
+        guest.need(key)?;
+    }
+    allowed(app, &guest).await?;
+    let started = Instant::now();
+    let ok = || open_for(app, &guest, &HAND);
+    ok()?;
+    #[cfg(target_os = "macos")]
+    if !accessible() {
+        missing_permissions(false, true);
+        return Err(permission_error(&["Accessibility"], false, true));
+    }
+    let (hand, view, new) = with_work(app, &guest.id, |w| {
+        let before = w.by_hand.replace(Instant::now());
+        w.last = Instant::now();
+        let new = before.is_none_or(|at| at.elapsed() > NOW_LASTS);
+        (w.hand.clone(), w.live.clone(), new)
+    });
+    show_sign(app);
+    let done = hand::work(hand, view, v, ok).await;
+    if new {
+        let r = json!({"op":"by hand","agent":guest.label("")});
+        note(app, &guest, &r, &done, started);
+    }
+    done
+}
 fn activity_of(op: &str, r: &V) -> &'static str {
     match op {
         "files" => "Copying files",
         "apps" => "Using apps",
+        "follow" => FOLLOWS,
+        "routine" => "Using routines",
         _ => activity_label(r),
+    }
+}
+impl Work {
+    fn followed(&self) -> bool {
+        self.follows.as_deref().is_some_and(follow::on)
+    }
+    /// It does something here now, or did a moment ago.
+    fn on(&self, lately: Duration) -> bool {
+        self.busy > 0 || self.last.elapsed() < lately || self.followed()
     }
 }
 /// Another computer is doing something here. The sign on the screen goes by this.
@@ -879,6 +977,9 @@ fn with_work<T>(app: &App, id: &str, f: impl FnOnce(&mut Work) -> T) -> T {
         stopped: None,
         live: Default::default(),
         watched: None,
+        hand: Default::default(),
+        by_hand: None,
+        follows: None,
     }))
 }
 /// With "Ask each time" the person at this computer says yes first.
@@ -980,11 +1081,12 @@ pub fn still(app: &App, guest: &Guest, keys: &[&str]) -> Result<()> {
 pub fn stop(app: &App) {
     let mut at_work = vec![];
     for (id, w) in links(app).work.lock().unwrap().iter_mut() {
-        if w.busy > 0 || w.last.elapsed() < SIGN + SECOND * 2 {
+        if w.on(SIGN + SECOND * 2) {
             w.engine.revoke();
             w.engine = Arc::new(engine::Engine::new(engine_binary()));
             w.gate = Default::default();
             w.uploads = Default::default();
+            hand::end(&w.hand);
             (w.yes, w.stopped) = (None, Some(Instant::now()));
             at_work.push(id.clone());
         }
@@ -1004,6 +1106,7 @@ fn cut_off(app: &App, id: &str) {
     let links = links(app);
     if let Some(w) = links.work.lock().unwrap().remove(id) {
         w.engine.revoke();
+        hand::end(&w.hand);
     }
     links
         .desks
@@ -1015,28 +1118,65 @@ fn cut_off(app: &App, id: &str) {
 pub fn at_work(app: &App) -> bool {
     let links = links(app);
     let work = links.work.lock().unwrap();
-    work.values().any(|w| w.busy > 0 || w.last.elapsed() < SIGN)
+    work.values().any(|w| w.on(SIGN))
+}
+const FOLLOWS: &str = "Following what you do";
+/// Shows the sign as soon as there is a window for it.
+pub fn show_sign(app: &App) {
+    if links(app).sign.lock().unwrap().is_some() {
+        return;
+    }
+    let up = app.clone();
+    tokio::spawn(async move {
+        // What it is for begins at the same moment.
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        if views(&up).await.is_ok() {
+            sign(&up);
+        }
+    });
+}
+pub fn hide_sign(app: &App) {
+    if links(app).sign.lock().unwrap().take().is_some()
+        && let Some(b) = app.get_webview_window("banner")
+    {
+        let _ = b.hide();
+    }
 }
 /// A small sign on the screen says who works here, with a way to stop it.
 fn sign(app: &App) {
     let now = {
         let links = links(app);
         let work = links.work.lock().unwrap();
-        let one = |w: &&Work| w.busy > 0 || w.last.elapsed() < SIGN;
         let latest = work
             .iter()
-            .filter(|(_, w)| one(w))
+            .filter(|(_, w)| w.on(SIGN))
             .max_by_key(|(_, w)| w.last);
         let watched = |w: &Work| w.watched.is_some_and(|at| at.elapsed() < SECOND * 2);
-        latest.map(|(id, w)| {
+        let latest = latest.map(|(id, w)| {
+            let by_hand = w.by_hand.is_some_and(|at| at.elapsed() < SECOND * 5);
             let doing = match (w.busy > 0, watched(w)) {
+                _ if by_hand => "Using your mouse and keyboard",
                 (true, _) => w.doing,
                 (_, true) => "Watching the screen",
+                _ if w.followed() => FOLLOWS,
                 _ => "",
             };
-            (id.clone(), doing)
+            (id.clone(), doing.to_owned())
+        });
+        drop(work);
+        latest.map(|(id, doing)| {
+            let row = book().ok().and_then(|b| b.row(&id).cloned());
+            (
+                string(&row.unwrap_or_default()["name"]).to_owned(),
+                doing,
+                false,
+            )
         })
     };
+    // What goes on by itself here: a routine, or an agent that follows the user.
+    let now = now
+        .or_else(|| routines::at_work().map(|doing| ("Zoop".to_owned(), doing, true)))
+        .or_else(|| follow::who().map(|name| (name, FOLLOWS.to_owned(), true)));
     let Some(b) = app.get_webview_window("banner") else {
         return;
     };
@@ -1044,7 +1184,7 @@ fn sign(app: &App) {
     let helped = || app.state::<State>().lock().unwrap().s.role == Role::Host;
     let links = links(app);
     let mut shown = links.sign.lock().unwrap();
-    let Some((id, doing)) = now else {
+    let Some((name, doing, mild)) = now else {
         if shown.take().is_some() && !helped() {
             let _ = b.hide();
         }
@@ -1053,10 +1193,6 @@ fn sign(app: &App) {
     if helped() {
         return;
     }
-    let name = book()
-        .ok()
-        .and_then(|b| b.row(&id).map(|r| string(&r["name"]).to_owned()))
-        .unwrap_or_default();
     let says = format!("{name}\n{doing}");
     // The end of a session hides the bar, and this sign with it.
     let first = shown.is_none() || !b.is_visible().unwrap_or(true);
@@ -1085,7 +1221,7 @@ fn sign(app: &App) {
     let _ = b.emit_to(
         "banner",
         "zoop",
-        json!({"channel":"banner:state","data":{"guest":true,"helperName":name,"activity":doing}}),
+        json!({"channel":"banner:state","data":{"guest":true,"mild":mild,"helperName":name,"activity":doing}}),
     );
 }
 /// Looked at a few times a second, and every 20 seconds with `tidy`.
@@ -1100,7 +1236,7 @@ pub fn tick(app: &App, tidy: bool) {
     let mut ended = vec![];
     links.work.lock().unwrap().retain(|id, w| {
         w.engine.tick();
-        let stays = w.busy > 0 || w.last.elapsed() < NOW_LASTS;
+        let stays = w.on(NOW_LASTS);
         if !stays {
             ended.push(id.clone());
         }
@@ -1175,8 +1311,12 @@ pub fn say_which(v: &V) -> Result<Option<V>> {
 pub async fn on(app: &App, name: &str, v: &V) -> Result<V> {
     // Also when one of them has that name: all of them are open then, or closed.
     let all = name.trim().eq_ignore_ascii_case("all");
-    if all && let Some(open) = live::wanted(&v["request"]) {
-        return show_all(app, open).await;
+    if all && let Some(want) = live::wanted(&v["request"]) {
+        ensure!(
+            want != live::Wanted::Control,
+            "The mouse and keyboard work on one computer at a time. Say which one. Nothing was done."
+        );
+        return show_all(app, want == live::Wanted::Look).await;
     }
     let row = meant(book()?.rows(), name).cloned();
     ensure!(
@@ -1220,22 +1360,30 @@ pub async fn on(app: &App, name: &str, v: &V) -> Result<V> {
         }
         return Ok(state);
     }
+    if command["kind"] == "routine" {
+        let v = json!({"do":"routine","agent":command["agent"],"request":command});
+        return ask(app, &id, &name, v, long).await;
+    }
     ensure!(
         command["kind"] == "engine",
         "This works only on this computer."
     );
-    if let Some(open) = live::wanted(request) {
-        return show_screen(app, &id, open).await;
+    if let Some(want) = live::wanted(request) {
+        return show_screen(app, &id, want).await;
     }
     let agent = &request["agent"];
     if request["op"] == "files" && matches!(string(&request["action"]), "fetch" | "send") {
         return copy(app, &id, &name, agent, request).await;
     }
+    let kind = match request["op"] == "follow" {
+        true => "follow",
+        false => "agent",
+    };
     let mut v = ask(
         app,
         &id,
         &name,
-        json!({"do":"agent","agent":agent,"request":request}),
+        json!({"do":kind,"agent":agent,"request":request}),
         long,
     )
     .await?;
@@ -1247,16 +1395,21 @@ pub async fn on(app: &App, name: &str, v: &V) -> Result<V> {
 }
 /// Opens the window that shows the screen of a linked computer, or closes it. Whether that one can
 /// show it is found out first, so nobody looks at an empty window.
-pub async fn show_screen(app: &App, id: &str, open: bool) -> Result<V> {
+pub async fn show_screen(app: &App, id: &str, want: live::Wanted) -> Result<V> {
     if id == "all" {
-        return show_all(app, open).await;
+        return show_all(app, want != live::Wanted::Close).await;
     }
     let row = book()?.row(id).cloned().context("Not linked")?;
     let name = string(&row["name"]);
-    if !open {
+    if want == live::Wanted::Close {
         return Ok(json!({"ok":true,"watching":false,"closed":live::close(app, Some(id))}));
     }
     let more = showable(app, &row, 18).await?;
+    if want == live::Wanted::Control {
+        hand_ready(app, id).await?;
+        live::control(app, Some(id), name)?;
+        return Ok(live::in_hand(name, more));
+    }
     live::show(app, &[(Some(id), name)])?;
     Ok(live::opened(name, more))
 }
@@ -1338,6 +1491,35 @@ pub async fn look(app: &App, id: &str, mut v: V) -> Result<V> {
     v["do"] = json!("watch");
     let (id, name) = (string(&row["id"]), string(&row["name"]));
     ask(app, id, name, v, SECOND * 20).await
+}
+/// Whether the person here can use that computer by hand. It is said before they try.
+pub async fn hand_ready(app: &App, id: &str) -> Result<()> {
+    let row = seen_in(id)?;
+    let name = string(&row["name"]);
+    let at = timeout(SECOND * 18, hello(app, &row))
+        .await
+        .with_context(|| offline(name))??;
+    ensure!(
+        at["hand"] == 1,
+        "{name} has Zoop {}, which cannot do this yet. Update Zoop there. (UPDATE_NEEDED)",
+        string(&at["version"])
+    );
+    ensure!(
+        HAND.iter().all(|k| at["lets"][*k] == true),
+        "{name} has not allowed using its apps. Its user can turn on See your windows and Use your apps in Zoop there, under Your computers. (NOT_ALLOWED)"
+    );
+    ensure!(
+        at["accessibility"] != false,
+        "{name} is a Mac on which Zoop has no Accessibility permission yet. Its user can turn it on in Zoop's settings there. (PERMISSION_NEEDED)"
+    );
+    Ok(())
+}
+/// What the person did in the live window, for the computer in it.
+pub async fn hand(app: &App, id: &str, v: &V) -> Result<V> {
+    let row = seen_in(id)?;
+    let (id, name) = (string(&row["id"]), string(&row["name"]));
+    let v = json!({"do":"hand","hand":v});
+    ask(app, id, name, v, SECOND * 15).await
 }
 async fn copy(app: &App, id: &str, name: &str, agent: &V, r: &V) -> Result<V> {
     let until = Instant::now() + SECOND * 3540;
@@ -1429,9 +1611,8 @@ pub async fn list(app: &App, look: bool) -> Result<V> {
     let here: Vec<String> = {
         let links = links(app);
         let work = links.work.lock().unwrap();
-        let on = |w: &Work| w.busy > 0 || w.last.elapsed() < SIGN;
         work.iter()
-            .filter(|(_, w)| on(w))
+            .filter(|(_, w)| w.on(SIGN))
             .map(|(id, _)| id.clone())
             .collect()
     };

@@ -1565,6 +1565,10 @@ fn integrity(pid: u32) -> Option<u32> {
     }
 }
 
+/// What the person does here, and the mouse of one at another computer.
+#[path = "person_win.rs"]
+pub mod person;
+
 /// What it takes to work next to the person at this computer, and to close again what was opened.
 /// The same as on a Mac, see tidy.rs.
 pub mod beside {

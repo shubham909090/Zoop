@@ -360,7 +360,7 @@ const TYPED: &str = "typed combobox";
 const NEWS: &str =
     "Only what is new is listed. The rest is as you saw it (read_window shows all of it):";
 const CALM: &str = " The window looks the same, which is normal for many commands.";
-const UNSEEN: &str = "Nothing was done yet: you had not seen this before. Look at it now. If it is the right one, send the same call again:";
+pub const UNSEEN: &str = "Nothing was done yet: you had not seen this before. Look at it now. If it is the right one, send the same call again:";
 const END: &str = " Nothing new came up: this is the end, or the list already has everything.";
 const BEHIND: &str = " behind the window the user is working in";
 const DRAWN: &str = "Only in its picture. click and drag take these words too, and places next to them, like \"right of Name\" or \"below Name\":";
@@ -371,7 +371,13 @@ const NO_CURSOR: &str = "No text field has keyboard focus";
 const NO_TEXT_BOX: &str = "This window has no text box yet, so nothing was typed.";
 
 pub type Reply = Pin<Box<dyn Future<Output = Result<V>> + Send>>;
-const LOOKS: [&str; 4] = ["read_window", "list_windows", "wait_for", "look"];
+const LOOKS: [&str; 5] = [
+    "read_window",
+    "list_windows",
+    "wait_for",
+    "look",
+    "watch_user",
+];
 /// Some agents send steps one by one, the next right after the answer to the one before. No model
 /// reads that answer and decides in a quarter of a second.
 const SOON: Duration = Duration::from_millis(250);

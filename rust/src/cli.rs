@@ -123,8 +123,151 @@ fn with_worker(mut req: V, name: Option<&str>) -> Result<V> {
             ensure!(!agent.is_empty(), "Expected agent name");
             req["request"]["agent"] = json!(agent);
         }
+    } else if matches!(string(&req["kind"]), "routine" | "device") {
+        let env = std::env::var("ZOOP_AGENT").ok();
+        let of = match req["kind"] == "routine" {
+            true => &mut req,
+            false => &mut req["command"],
+        };
+        if of["kind"] == "routine"
+            && of.get("agent").is_none()
+            && let Some(agent) = name.or(env.as_deref())
+        {
+            of["agent"] = json!(agent);
+        }
     }
     Ok(req)
+}
+/// "Amount=500": another text for one box of a routine, this time.
+fn value(v: &mut V, said: &str) -> Result<()> {
+    let (name, text) = said
+        .split_once('=')
+        .context("Write it like \"Amount=500\".")?;
+    v[name.trim()] = json!(text.trim());
+    Ok(())
+}
+/// zoop local follow, and zoop local routine: what the user shows, and what is made of it.
+fn shown_words(cmd: &str, rest: &[String]) -> Result<V> {
+    let mut r = json!({});
+    let mut words: Vec<&str> = vec![];
+    let mut it = rest.iter().map(String::as_str);
+    while let Some(a) = it.next() {
+        let Some(key) = a.strip_prefix("--") else {
+            words.push(a);
+            continue;
+        };
+        let (key, given) = key
+            .split_once('=')
+            .map_or((key, None), |(k, v)| (k, Some(v)));
+        let mut text = || {
+            given
+                .or_else(|| it.next())
+                .with_context(|| format!("--{key} needs a value"))
+        };
+        match (cmd, key) {
+            ("follow", "all" | "stop" | "raw") => r[key] = json!(true),
+            ("follow", "until") | (_, "app") => r[key] = json!(text()?),
+            ("follow", "wait") | ("routine", "from" | "to") => {
+                let n = text()?.parse::<u64>();
+                r[key] = json!(n.with_context(|| format!("--{key} needs a number"))?)
+            }
+            ("routine", "set") => {
+                if r["values"].is_null() {
+                    r["values"] = json!({});
+                }
+                value(&mut r["values"], text()?)?
+            }
+            ("routine", "steps") => {
+                r["steps"] = serde_json::from_str(text()?)
+                    .context("--steps needs a JSON list, like routine show gives it")?
+            }
+            ("routine", "on") => r["on"] = json!(text()?),
+            ("routine", "remove" | "insert") => r[key] = json!(true),
+            _ => bail!("{cmd} has no option --{key}. Run zoop local help."),
+        }
+    }
+    if cmd == "follow" {
+        ensure!(
+            words.is_empty(),
+            "Use follow [--until \"clicks Save\"] [--wait SECONDS] [--app NAME] [--all] [--stop]"
+        );
+        ensure!(
+            r["wait"].as_u64().is_none_or(|n| n <= 3600),
+            "Wait at most 3600 seconds"
+        );
+        r["op"] = json!("follow");
+        return Ok(json!({"kind":"engine","request":r}));
+    }
+    r["kind"] = json!("routine");
+    let (action, names) = words.split_first().unwrap_or((&"list", &[]));
+    r["action"] = json!(action);
+    match (*action, names) {
+        ("list", []) => {}
+        ("save" | "show" | "run" | "delete", [name]) => r["name"] = json!(name),
+        ("change", [name, step, more @ ..]) if more.len() <= 1 => {
+            r["name"] = json!(name);
+            r["step"] = json!(step.parse::<u64>().context("Give the number of the step")?);
+            if let [args] = more {
+                let v: V = serde_json::from_str(args)
+                    .context("Give what changes as JSON, e.g. '{\"text\":\"Hello\"}'")?;
+                match v["tool"].is_string() {
+                    true => (r["tool"], r["args"]) = (v["tool"].clone(), v["args"].clone()),
+                    false => r["args"] = v,
+                }
+            }
+        }
+        ("when", [when, "do", name]) => (r["when"], r["do"]) = (json!(when), json!(name)),
+        ("rule", [id, set]) => (r["id"], r["set"]) = (json!(id), json!(set)),
+        _ => bail!(
+            "Use routine save NAME, run NAME [--set \"Box=text\"], list, show NAME, change NAME STEP '{{...}}', delete NAME, when \"I click Save in Notes\" do NAME, or rule ID on|off|delete."
+        ),
+    }
+    Ok(r)
+}
+#[test]
+fn follow_and_routines_on_the_command_line() -> Result<()> {
+    let of = |words: &[&str]| parse(&words.iter().map(|w| w.to_string()).collect::<Vec<_>>());
+    let r = of(&["local", "follow", "--until", "clicks Save", "--wait=90"])?;
+    assert_eq!(
+        r["command"]["request"],
+        json!({"op":"follow","until":"clicks Save","wait":90})
+    );
+    let r = of(&[
+        "on",
+        "Office PC",
+        "routine",
+        "run",
+        "Report",
+        "--set",
+        "Amount = 5=6",
+    ])?;
+    assert_eq!(r["on"], "Office PC");
+    assert_eq!(
+        (&r["request"]["action"], &r["request"]["values"]),
+        (&json!("run"), &json!({"Amount":"5=6"}))
+    );
+    let r = of(&["local", "routine", "when", "I click Save", "do", "Report"])?;
+    assert_eq!(r["command"]["when"], "I click Save");
+    let r = of(&[
+        "local",
+        "routine",
+        "change",
+        "Report",
+        "2",
+        "{\"text\":\"x\"}",
+    ])?;
+    assert_eq!(
+        (&r["command"]["step"], &r["command"]["args"]["text"]),
+        (&json!(2), &json!("x"))
+    );
+    for bad in [
+        &["follow", "me"][..],
+        &["routine", "save"],
+        &["routine", "run", "a", "--x"],
+    ] {
+        assert!(of(bad).is_err(), "{bad:?}");
+    }
+    Ok(())
 }
 #[test]
 fn several_lines_are_typed_as_lines() -> Result<()> {
@@ -182,6 +325,9 @@ fn parse_command(args: &[String]) -> Result<V> {
             }
             _ => bail!("Use computers, computers add CODE or computers forget NAME."),
         });
+    }
+    if matches!(cmd.as_str(), "follow" | "routine") {
+        return shown_words(cmd, rest);
     }
     if cmd == "local" && rest.first().is_some_and(|a| a == "permissions") {
         // --wait blocks until macOS reports the grant (up to two minutes).
@@ -351,7 +497,7 @@ fn parse_command(args: &[String]) -> Result<V> {
         "wait" | "session" | "status" | "windows" => a.is_empty(),
         "photo" => a.len() <= 1,
         "history" | "clip" => a.len() <= 1,
-        "watch" => matches!(a.as_slice(), [] | ["--stop"]),
+        "watch" => matches!(a.as_slice(), [] | ["--stop" | "--control"]),
         "click" | "double-click" | "right-click" | "record" | "surface" => a.len() == 1,
         "drag" => matches!(a.len(), 2 | 3),
         "window" if a.first() == Some(&"quit") => {
@@ -572,8 +718,8 @@ fn parse_command(args: &[String]) -> Result<V> {
         }
         "watch" => {
             r["action"] = json!("watch");
-            if !a.is_empty() {
-                r["stop"] = json!(true);
+            if let Some(how) = a.first() {
+                r[&how[2..]] = json!(true);
             }
             "visual"
         }
@@ -791,6 +937,10 @@ impl Local {
                 let places = (word(&["from"]), word(&["to"]));
                 told(self.copy(&path, places, word(&["folder"])).await)
             }
+            "watch_user" | "routine" => {
+                let now = self.now();
+                told(self.shown(&now, name, args).await)
+            }
             "show_screen" => {
                 let on = match word(&["computer", "name"]) {
                     Some(name) if name.trim().eq_ignore_ascii_case("all") => Ok(Some("all".into())),
@@ -798,7 +948,7 @@ impl Local {
                     None => Ok(self.now()),
                 };
                 told(match on {
-                    Ok(on) => Self::show(on, args["stop"] == true).await,
+                    Ok(on) => Self::show(on, args).await,
                     Err(e) => Err(e),
                 })
             }
@@ -843,6 +993,97 @@ impl Local {
             Err(e) => (e.to_string(), None, true),
         }
     }
+    /// What the user does with their own hands, there or here, and the routines made of it.
+    async fn shown(&self, place: &Option<String>, name: &str, args: &V) -> Result<String> {
+        let word = |k: &str| string(&args[k]).trim().to_owned();
+        let mut r = json!({"agent":self.agent});
+        let kind = if name == "watch_user" {
+            "engine"
+        } else {
+            "routine"
+        };
+        if kind == "engine" {
+            (r["op"], r["wait"]) = (json!("follow"), json!(45));
+            if !word("until").is_empty() {
+                r["until"] = json!(word("until"));
+            }
+            r["stop"] = json!(args["stop"] == true || word("stop") == "true");
+        } else {
+            let action = match word("action").as_str() {
+                "do" => "run".to_owned(),
+                a => a.to_owned(),
+            };
+            r["action"] = json!(action);
+            for k in ["name", "when", "steps", "step", "args", "from"] {
+                if !args[k].is_null() {
+                    r[k] = args[k].clone();
+                }
+            }
+            r["values"] = json!({});
+            match &args["values"] {
+                V::Object(_) => r["values"] = args["values"].clone(),
+                V::String(all) => {
+                    for one in all.split([';', '\n']).filter(|s| !s.trim().is_empty()) {
+                        value(&mut r["values"], one)?;
+                    }
+                }
+                _ => {}
+            }
+            if action == "when" {
+                r["do"] = r["name"].clone();
+            }
+        }
+        let ask = match kind {
+            "engine" => json!({"kind":"engine","request":r}),
+            _ => {
+                r["kind"] = json!("routine");
+                r
+            }
+        };
+        let v = local_call(match place {
+            Some(on) => json!({"on":on,"request":ask}),
+            None => json!({"kind":"device","action":"run","command":ask}),
+        })
+        .await?;
+        let next = string(&v["next"]);
+        if kind == "engine" {
+            return Ok(match string(&v["did"]) {
+                "" if v["following"] != true => "You do not watch the user any more.".to_owned(),
+                "" => next.to_owned(),
+                did => format!("The user did:\n{did}\n{next}"),
+            });
+        }
+        if v["ok"] == false {
+            bail!(
+                "{} stopped at step {}: {}\nStill to do:\n{}\n{next}",
+                string(&v["routine"]),
+                v["stopped_at"],
+                string(&v["why"]),
+                string(&v["left"])
+            );
+        }
+        let list = |k: &str, f: fn(&V) -> String| -> String {
+            let all = v[k].as_array().into_iter().flatten();
+            all.map(|r| format!("{}\n", f(r))).collect()
+        };
+        let mut text = [&v["rule"], &v["does"], &v["now"]]
+            .into_iter()
+            .map(string)
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n");
+        text += &list("routines", |r| {
+            format!("\"{}\": {} steps", string(&r["name"]), r["steps"])
+        });
+        text += &list("rules", |r| string(&r["rule"]).to_owned());
+        if let Some(gone) = v["deleted"].as_str() {
+            text += &format!("Deleted \"{gone}\".");
+        }
+        if text.is_empty() && next.is_empty() {
+            text = "There is no routine yet. The user shows one: watch_user, then routine with action save.".into();
+        }
+        Ok(format!("{text}\n{next}").trim().to_owned())
+    }
     /// From here on the steps go to this computer.
     async fn go(&self, name: String) -> Result<String> {
         let Some(Far { id, name, windows }) = which(&name)? else {
@@ -872,11 +1113,12 @@ impl Local {
         ))
     }
     /// The user sees the other screen in a window here.
-    async fn show(on: Option<String>, stop: bool) -> Result<String> {
+    async fn show(on: Option<String>, args: &V) -> Result<String> {
         let on = on.context(
             "The user sees this computer's screen already. Say which other computer: computer.",
         )?;
-        let r = json!({"op":"visual","action":"watch","stop":stop});
+        let yes = |k: &str| args[k] == true;
+        let r = json!({"op":"visual","action":"watch","stop":yes("stop"),"control":yes("control")});
         let v = local_call(json!({"on":on,"request":{"kind":"engine","request":r}})).await?;
         if let Some(all) = v["watching"].as_array() {
             let names: Vec<_> = all.iter().map(string).collect();
@@ -891,6 +1133,9 @@ impl Local {
             ));
         }
         Ok(match v["watching"].as_str() {
+            Some(name) if yes("control") => format!(
+                "The user can use {name} with their own mouse and keyboard now, in a window on this computer. Leave {name} alone until they say they are done."
+            ),
             Some(name) => format!(
                 "The user now sees the screen of {name} live in a window on this computer. Go on with the task."
             ),
@@ -984,6 +1229,16 @@ fn which(name: &str) -> Result<Option<Far>> {
         )
     })
 }
+/// The tools for what the user shows.
+fn shown_tools() -> [V; 2] {
+    let text = |d: &str| json!({"type":"string","description":d});
+    [
+        json!({"name":"watch_user","description":"Wait, and see what the user does with their own mouse and keyboard, as short text. Use it when the user wants to show you something, wants help while they work, or says \"when I do this, you do that\".",
+            "inputSchema":{"type":"object","properties":{"until":text("Wait for this one thing, e.g. clicks Save, opens Excel, types invoice. Leave out to see all they do."),"stop":{"type":"boolean","description":"true when you are done watching"}}}}),
+        json!({"name":"routine","description":"Something the user showed once, to do it again. save: after watch_user, keeps what the user did. do: does all of it again. when: does it by itself each time the user does something.",
+            "inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["save","do","when","list","show","delete"]},"name":text("Name of the routine, e.g. Daily report"),"when":text("For when: what the user does, e.g. clicks Save in Notes"),"values":text("For do: other texts this time, e.g. Amount=500; Name=Ben")},"required":["action"]}}),
+    ]
+}
 /// The tools for other computers. They are only there when there is one.
 fn far_tools(all: &[Far]) -> Vec<V> {
     let text = |d: &str| json!({"type":"string","description":d});
@@ -993,8 +1248,8 @@ fn far_tools(all: &[Far]) -> Vec<V> {
             "inputSchema":{"type":"object","properties":{"name":text("Its name, or: this computer")},"required":["name"]}}),
         json!({"name":"copy_file","description":"Copy a file from one computer to another.",
             "inputSchema":{"type":"object","properties":{"path":text("Full path of the file"),"from":text("The computer it is on. Default: the one you use now"),"to":text("The computer it goes to. Default: the one you use now"),"folder":text("Full path of the folder it goes to. Default: Downloads/Zoop")},"required":["path"]}}),
-        json!({"name":"show_screen","description":"Show the user the screen of another computer live, in a window here. Use it when the user wants to see or watch a computer, or all of them side by side.",
-            "inputSchema":{"type":"object","properties":{"computer":text("Its name, or: all. Default: the one you use now"),"stop":{"type":"boolean","description":"true closes the window"}}}}),
+        json!({"name":"show_screen","description":"Show the user the screen of another computer live, in a window here. Use it when the user wants to see or watch a computer, or all of them side by side, or to use one with their own mouse and keyboard.",
+            "inputSchema":{"type":"object","properties":{"computer":text("Its name, or: all. Default: the one you use now"),"control":{"type":"boolean","description":"true: the user can click and type there too"},"stop":{"type":"boolean","description":"true closes the window"}}}}),
     ]
 }
 fn worker() -> &'static str {
@@ -1013,6 +1268,7 @@ async fn local_rpc(l: &Local, m: V, sent: std::time::Instant) -> V {
         "ping" => json!({}),
         "tools/list" => {
             let mut tools = simple::tools(l.vision);
+            tools.extend(shown_tools());
             let all = linked();
             if !all.is_empty() {
                 tools.extend(far_tools(&all));
@@ -1179,6 +1435,9 @@ async fn rpc(p: &V, m: V) -> V {
             };
             if req["kind"] == "engine" && req["request"].get("agent").is_none() {
                 req["request"]["agent"] = json!(worker());
+            }
+            if req["kind"] == "routine" && req.get("agent").is_none() {
+                req["agent"] = json!(worker());
             }
             if let Some(name) = computer {
                 req = json!({"on":name,"request":req});
@@ -1478,7 +1737,7 @@ pub async fn run(args: &[String]) -> Result<()> {
             let waiting = req["request"]["waitSeconds"].is_u64()
                 || req["command"]["request"]["waitSeconds"].is_u64()
                 || req["request"]["request"]["waitSeconds"].is_u64();
-            let mut v = local_call(req).await?;
+            let mut v = follow(req).await?;
             // An older Zoop app ignores waitSeconds and answers one plain read.
             ensure!(
                 !waiting || v["found"].is_boolean() || v["ok"] == false,
@@ -1487,10 +1746,56 @@ pub async fn run(args: &[String]) -> Result<()> {
             if let Some(o) = v.as_object_mut() {
                 o.remove("jpeg");
             }
+            // Steps are read line by line.
+            for k in ["did", "does", "left"] {
+                if let Some(text) = v[k].as_str().filter(|t| !t.is_empty()) {
+                    v[k] = json!(text.lines().collect::<Vec<_>>());
+                }
+            }
             println!("{:#}", compact(v))
         }
     }
     Ok(())
+}
+/// Any request. One that follows the user for long goes in pieces: Zoop answers at least every 50
+/// seconds, and what was asked goes on as long as somebody wants to know.
+async fn follow(req: V) -> Result<V> {
+    fn ask(v: &mut V) -> Option<&mut V> {
+        let next = match (v["op"] == "follow", v["command"].is_object()) {
+            (true, _) => return Some(v),
+            (_, true) => "command",
+            _ => "request",
+        };
+        ask(v.get_mut(next)?)
+    }
+    let mut one = req.clone();
+    let Some(r) = ask(&mut one) else {
+        return local_call(req).await;
+    };
+    let waits = r["until"].is_string();
+    let wait = r["wait"].as_u64().unwrap_or(if waits { 110 } else { 20 });
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(wait);
+    let mut did = String::new();
+    loop {
+        let left = until.saturating_duration_since(std::time::Instant::now());
+        if let Some(r) = ask(&mut one) {
+            r["wait"] = json!(left.as_secs().min(45));
+        }
+        let mut v = local_call(one.clone()).await?;
+        let new = string(&v["did"]).to_owned();
+        if !did.is_empty() && !new.is_empty() {
+            did.push('\n');
+        }
+        did += &new;
+        let more = match waits {
+            true => v["met"] == false,
+            false => did.is_empty(),
+        };
+        if !more || v["following"] != true || left.as_secs() == 0 {
+            v["did"] = json!(did);
+            return Ok(v);
+        }
+    }
 }
 /// Local work starts the app in the background when it is closed. Nothing is sent before that.
 async fn local_call(req: V) -> Result<V> {

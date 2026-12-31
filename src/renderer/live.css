@@ -29,11 +29,25 @@ button:active { background: #1c1f25; }
 button:focus-visible { outline: 2px solid var(--mint); outline-offset: 2px; }
 
 /* Which screen, and the sound. They come with the mouse and leave with it. */
-#tools { position: fixed; left: 50%; bottom: 16px; translate: -50% 0; display: flex; gap: 8px; opacity: 0; transition: opacity 160ms ease-out; }
+#tools { position: fixed; left: 50%; bottom: 16px; translate: -50% 0; width: max-content; max-width: calc(100% - 24px); display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; opacity: 0; transition: opacity 160ms ease-out; }
 body:hover #tools, #tools:focus-within { opacity: 1; }
-#screens { display: flex; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+#tools button { white-space: nowrap; }
+#screens { flex: none; display: flex; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
 #screens button { border: 0; border-radius: 0; min-width: 38px; }
 #screens button + button { border-left: 1px solid var(--line); }
 #screens button[aria-pressed="true"] { background: #14432f; color: #d9fbea; }
 #screens button:focus-visible { outline-offset: -3px; }
+/* While the person works there by hand, the buttons have a bar of their own and cover nothing. */
+body[data-hand] #stage, body[data-hand] #note { top: 45px; }
+body[data-hand] #tools { inset: 0 0 auto; width: auto; max-width: none; height: 45px; translate: none; flex-wrap: nowrap; align-items: center; padding: 0 8px 0 14px; opacity: 1; background: var(--panel); border-bottom: 1px solid var(--line); }
+body[data-hand] #tools button { padding: 4px 12px; background: #2d313a; }
+body[data-hand] #screens button[aria-pressed="true"] { background: #14432f; }
+#said { margin: 0; }
+#said:empty { display: none; }
+body[data-hand] #said { display: block; flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--muted); }
+/* A word about it stays until it is read. */
+body[data-said] #tools { opacity: 1; }
+body[data-said]:not([data-hand]) #said { flex: 0 1 100%; text-align: center; text-wrap: balance; padding: 7px 14px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }
+body[data-said][data-hand] #said { color: var(--ink); }
+#keys { position: absolute; width: 1px; height: 1px; padding: 0; border: 0; opacity: 0; resize: none; pointer-events: none; }
 @media (prefers-reduced-motion: reduce) { #picture, #tools { transition: none; } }

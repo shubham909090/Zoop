@@ -11,6 +11,7 @@ import { LookFar, LookHost } from '../shared/live';
 import { initVisual } from './visual';
 import { AccessWatch, type AxReading, axRow } from './accessWatch';
 import { computersView } from './computers';
+import { routinesView } from './routines';
 import { linkCode } from '../shared/computers';
 import { Attempt, JOIN_REFUSED_TEXT, type WaitStage, joinControl, waitTimeoutText } from './joinFlow';
 import { Link, type LinkState } from './link';
@@ -84,6 +85,7 @@ type RegisterResult = { outcome: 'added' | 'cancelled' | 'exists' | 'unavailable
 import { historyView } from './history';
 let historyPage: ReturnType<typeof historyView>;
 let computers: ReturnType<typeof computersView>;
+let routines: ReturnType<typeof routinesView>;
 /** Agents of this computer work without asking. Their page is there, and home stays home. */
 let quietLocal = false;
 
@@ -126,7 +128,7 @@ function show(name: string): void {
     el.hidden = el.dataset.view !== name;
   });
   document.body.dataset.view = name;
-  $('back').hidden = !['agent-setup', 'history', 'computer'].includes(name) && !(name === 'host-active' && quietLocal);
+  $('back').hidden = !['agent-setup', 'history', 'computer', 'routine'].includes(name) && !(name === 'host-active' && quietLocal);
   if ($('names').matches(':popover-open')) $('names').hidePopover();
   // Every view starts at its top; focus below must not scroll it away again.
   document.querySelector('main')!.scrollTop = 0;
@@ -147,6 +149,7 @@ function show(name: string): void {
     updateInviteHint();
     void refreshSaved();
     void computers.look();
+    void routines.look();
     if (focusOnHome) $(focusOnHome).focus({ preventScroll: true });
     focusOnHome = undefined;
     return;
@@ -158,6 +161,10 @@ function show(name: string): void {
   }
   if (name === 'computer') {
     void computers.look();
+    $('back').focus({ preventScroll: true });
+    return;
+  }
+  if (name === 'routine') {
     $('back').focus({ preventScroll: true });
     return;
   }
@@ -1616,6 +1623,12 @@ async function init(): Promise<void> {
       show('home');
     },
   });
+  routines = routinesView(api, {
+    view: () => view,
+    show,
+    whenText: (at) => lastUsedText(at)?.short,
+    home: () => show('home'),
+  });
   $('history-open').onclick = () => show('history');
   api.history.onWarning(() => { $('history-warning').hidden = false; });
   // Helping another computer never requires this Mac's Accessibility grant.
@@ -1639,7 +1652,7 @@ async function init(): Promise<void> {
   $('setup-claude-add').onclick = () => void registerAgent('claude', $<HTMLButtonElement>('setup-claude-add'));
   $('setup-codex-add').onclick = () => void registerAgent('codex', $<HTMLButtonElement>('setup-codex-add'));
   function goBack() {
-    if (view === 'computer' || view === 'host-active') return show('home');
+    if (['computer', 'routine', 'host-active'].includes(view)) return show('home');
     if (view !== 'history') return leaveSetup();
     if (!historyPage.back()) {
       focusOnHome = 'history-open';
@@ -1648,7 +1661,7 @@ async function init(): Promise<void> {
   }
   $('back').onclick = goBack;
   document.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape' && ['agent-setup', 'history', 'computer'].includes(view) && !event.defaultPrevented) goBack();
+    if (event.key === 'Escape' && ['agent-setup', 'history', 'computer', 'routine'].includes(view) && !event.defaultPrevented) goBack();
   });
   revealOpenedDetails();
   $('notice-home').onclick = () => {

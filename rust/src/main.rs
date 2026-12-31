@@ -17,6 +17,8 @@ mod cli;
 mod devices;
 mod engine;
 mod files;
+mod follow;
+mod hand;
 mod history;
 mod ipc;
 mod links;
@@ -27,6 +29,7 @@ mod parcel;
 mod recording;
 mod relay;
 mod repair;
+mod routines;
 mod rows;
 mod setup;
 mod shell;
@@ -623,9 +626,28 @@ async fn agent(app: App, raw: &V) -> Result<V> {
         return links::command(&app, raw).await;
     }
     if raw["kind"] == "engine"
-        && let Some(open) = live::wanted(&raw["request"])
+        && let Some(want) = live::wanted(&raw["request"])
     {
-        return live::session(&app, open);
+        return live::session(&app, want);
+    }
+    // To follow the user takes no window of Zoop and no session, and neither do routines.
+    let here = match raw["kind"] == "device" && raw["action"] == "run" {
+        true => &raw["command"],
+        false => raw,
+    };
+    if here["kind"] == "routine" {
+        ensure!(
+            raw["kind"] == "device",
+            "Say which computer: computer in a remote_ tool, or zoop on \"NAME\" routine. For this one: zoop local routine. (WHICH_COMPUTER)"
+        );
+        return routines::command(&app, here, None).await;
+    }
+    if here["kind"] == "engine" && here["request"]["op"] == "follow" {
+        ensure!(
+            raw["kind"] == "device",
+            "In a help session the person's own clicks pause it, so nobody can follow them there. Link the two computers for good instead (Your computers in Zoop), or run zoop local follow for this one. (NOT_IN_HELP_SESSION)"
+        );
+        return follow_here(&app, &here["request"]).await;
     }
     let role = app.state::<State>().lock().unwrap().s.role;
     if matches!(string(&raw["kind"]), "session" | "engine")
@@ -635,6 +657,33 @@ async fn agent(app: App, raw: &V) -> Result<V> {
         return Ok(v);
     }
     agent_for(app, raw.clone(), None).await
+}
+/// An agent here follows what the user does. A sign on the screen says so.
+async fn follow_here(app: &App, r: &V) -> Result<V> {
+    let ends = r["stop"] == true;
+    let may = || {
+        let state = app.state::<State>();
+        let role = state.lock().unwrap().s.role;
+        ensure!(
+            ends || local_trusted(),
+            "To be followed, the user has to let agents use this computer for good: run zoop local start and ask them to choose Always allow. (NOT_ALLOWED)"
+        );
+        ensure!(
+            ends || !matches!(role, Role::Host | Role::Helper),
+            "The user is in a help session right now. Follow them when it is over. (COMPUTER_BUSY)"
+        );
+        Ok(())
+    };
+    may()?;
+    let missing = missing_permissions(false, !ends);
+    if !ends && !missing.is_empty() {
+        return Err(permission_error(&missing, true, true));
+    }
+    if !ends {
+        links::show_sign(app);
+    }
+    let agent = string(&r["agent"]);
+    follow::ask(r, &format!("here.{agent}"), "Your agent", may).await
 }
 /// The same for an agent of a linked computer. What that one may do here was checked before.
 async fn agent_for(app: App, raw: V, guest: Option<links::Guest>) -> Result<V> {
@@ -1405,7 +1454,13 @@ async fn dispatch(window: tauri::WebviewWindow, ch: &str, a: &V) -> Result<V> {
         return live::window(&window, ch, a).await;
     }
     if ch == "helper:watch" {
-        return live::session(app, a[0] != false);
+        return live::session(
+            app,
+            match a[0] == false {
+                true => live::Wanted::Close,
+                false => live::Wanted::Look,
+            },
+        );
     }
     if matches!(ch, "updates:check" | "updates:apply") {
         return updater::run(app, ch == "updates:apply", false).await;
@@ -1426,8 +1481,21 @@ async fn dispatch(window: tauri::WebviewWindow, ch: &str, a: &V) -> Result<V> {
     if let Some(ch) = ch.strip_prefix("links:") {
         return link_window(app, ch, a).await;
     }
-    if ch == "banner:end" && links::at_work(app) {
-        links::stop(app);
+    if let Some(ch) = ch.strip_prefix("routines:") {
+        return routines::window(app, ch, a).await;
+    }
+    if ch == "banner:end" {
+        let others = links::at_work(app);
+        if others {
+            links::stop(app);
+        }
+        // Only the sign was there: no session of the agents here has to end for it.
+        let only = (routines::stop() | follow::stop(None)) && !others;
+        let role = app.state::<State>().lock().unwrap().s.role;
+        if only && role != Role::Host {
+            links::hide_sign(app);
+            return Ok(V::Null);
+        }
     }
     if ch == "host:repair" {
         let state = app.state::<State>();
@@ -2237,7 +2305,11 @@ async fn link_window(app: &App, ch: &str, a: &V) -> Result<V> {
             Ok(json!(startup::on()))
         }
         "watch" => {
-            links::show_screen(app, id, true).await?;
+            let want = match a[1] == true {
+                true => live::Wanted::Control,
+                false => live::Wanted::Look,
+            };
+            links::show_screen(app, id, want).await?;
             Ok(V::Null)
         }
         "awake" => {
@@ -2624,6 +2696,7 @@ fn start() -> Result<()> {
                     if tidy {
                         looked = std::time::Instant::now();
                         rest(&a);
+                        routines::arm(&a);
                         let old = Duration::from_secs(600);
                         recording::forget_pictures(&recording::pictures(), old);
                         let engine = state.lock().unwrap().engine.clone();

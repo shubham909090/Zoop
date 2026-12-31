@@ -43,9 +43,43 @@ pub struct Live {
     bytes: f64,
     work: f64,
     gap: Duration,
+    took: Duration,
     last: Option<Instant>,
 }
-pub type Shared = Arc<AsyncMutex<Live>>;
+/// Where each screen is in the picture, and on the desktop: left, top, width and height.
+#[derive(Default)]
+struct Map {
+    size: (u32, u32),
+    screens: Vec<([f64; 4], [f64; 4])>,
+}
+#[derive(Default)]
+pub struct View {
+    live: Arc<AsyncMutex<Live>>,
+    map: std::sync::Mutex<Map>,
+    /// The person at the other computer did something: what it changed is wanted now.
+    pub hurry: tokio::sync::Notify,
+}
+pub type Shared = Arc<View>;
+impl View {
+    /// A place in the picture, as parts of its width and height, on the desktop.
+    pub fn spot(&self, x: f64, y: f64) -> Result<(f64, f64)> {
+        let map = self.map.lock().unwrap();
+        let (px, py) = (x * map.size.0 as f64, y * map.size.1 as f64);
+        let near = |p: &[f64; 4]| (p[0] - px).max(px - p[0] - p[2]).max(0.);
+        let (p, m) = map
+            .screens
+            .iter()
+            .min_by(|a, b| near(&a.0).total_cmp(&near(&b.0)))
+            .context("There is no picture of the screen yet. (WAIT)")?;
+        // The last line of a screen still belongs to it.
+        let on = |at: f64, from: f64, size: f64| ((at - from) / size).clamp(0., 1.);
+        let to = |part: f64, from: f64, size: f64| from + (part * size).min(size - 1.);
+        Ok((
+            to(on(px, p[0], p[2]), m[0], m[2]),
+            to(on(py, p[1], p[3]), m[1], m[3]),
+        ))
+    }
+}
 
 fn mix(h: u64, v: u64) -> u64 {
     (h.rotate_left(5) ^ v).wrapping_mul(0x517c_c1b7_2722_0a95)
@@ -280,7 +314,7 @@ impl Live {
         Ok(Some(out))
     }
     /// Reads the screen and says what is new on it.
-    fn take(&mut self, v: &V) -> Result<Option<V>> {
+    fn take(&mut self, v: &V, map: &std::sync::Mutex<Map>) -> Result<Option<V>> {
         const NO: &str = "The screen there cannot be read right now. (SCREEN_UNAVAILABLE)";
         let mut all = Monitor::all().context(NO)?;
         all.sort_by_key(|m| !m.is_primary().unwrap_or(false));
@@ -309,16 +343,29 @@ impl Live {
             x += s.width();
             places.push((left, scaled(x) - left, scaled(s.height())));
         }
+        let mut screens = vec![];
+        for (m, (left, w, h)) in all.iter().zip(&places) {
+            screens.push((
+                [*left as f64, 0., *w as f64, *h as f64],
+                [
+                    m.x()? as f64,
+                    m.y()? as f64,
+                    m.width()? as f64,
+                    m.height()? as f64,
+                ],
+            ));
+        }
         let pointer = pointer().and_then(|(px, py)| {
-            all.iter().zip(&places).find_map(|(m, (left, w, h))| {
-                let (mw, mh) = (m.width().ok()? as f64, m.height().ok()? as f64);
-                let (dx, dy) = (px - m.x().ok()? as f64, py - m.y().ok()? as f64);
-                ((0. ..mw).contains(&dx) && (0. ..mh).contains(&dy)).then_some((
-                    *left as i32 + (dx / mw * *w as f64) as i32,
-                    (dy / mh * *h as f64) as i32,
-                ))
+            screens.iter().find_map(|(p, m)| {
+                let (dx, dy) = (px - m[0], py - m[1]);
+                ((0. ..m[2]).contains(&dx) && (0. ..m[3]).contains(&dy))
+                    .then_some(((p[0] + dx / m[2] * p[2]) as i32, (dy / m[3] * p[3]) as i32))
             })
         });
+        *map.lock().unwrap() = Map {
+            size: (scaled(full.0), scaled(full.1)),
+            screens,
+        };
         let mut raw = mark(1, &[places.len() as u8]);
         for (s, p) in shots.iter().zip(&places) {
             raw = mix(raw, (p.1 as u64) << 32 | p.2 as u64);
@@ -389,9 +436,9 @@ fn pointer() -> Option<(f64, f64)> {
 }
 /// Answers one request of a viewer: what is new on the screen, as soon as there is something.
 /// `ok` says whether it may still see it.
-pub async fn look(live: Shared, v: &V, ok: impl Fn() -> Result<()>) -> Result<V> {
+pub async fn look(view: Shared, v: &V, ok: impl Fn() -> Result<()>) -> Result<V> {
     let came = Instant::now();
-    let mut live = live.lock_owned().await;
+    let mut live = view.live.clone().lock_owned().await;
     let first = v["first"] == true || live.n == 0;
     if first {
         *live = Default::default();
@@ -404,20 +451,29 @@ pub async fn look(live: Shared, v: &V, ok: impl Fn() -> Result<()>) -> Result<V>
     loop {
         ok()?;
         if let Some(last) = live.last {
-            tokio::time::sleep(live.gap.saturating_sub(last.elapsed())).await;
+            let rest = live.gap.saturating_sub(last.elapsed());
+            if tokio::time::timeout(rest, view.hurry.notified())
+                .await
+                .is_ok()
+            {
+                // An app needs a moment to show what it was told.
+                live.gap = live.took.max(QUICK / 2);
+                tokio::time::sleep(live.gap.saturating_sub(last.elapsed())).await;
+            }
             ok()?;
         }
         let began = Instant::now();
-        let ask = v.clone();
+        let (ask, seen) = (v.clone(), view.clone());
         let (back, new) = tokio::task::spawn_blocking(move || {
-            let new = live.take(&ask);
+            let new = live.take(&ask, &seen.map);
             (live, new)
         })
         .await?;
         live = back;
         live.last = Some(began);
         // Never more than half of the time.
-        let took = began.elapsed() * 2;
+        live.took = began.elapsed();
+        let took = live.took * 2;
         if let Some(new) = new? {
             live.gap = QUICK.max(took);
             out = new;
@@ -555,6 +611,58 @@ pub fn close(app: &App, id: Option<&str>) -> bool {
     let w = app.get_webview_window(&label);
     w.is_some_and(|w| w.destroy().is_ok())
 }
+/// Windows that open with the mouse and keyboard of the other computer in hand.
+static WANTED: std::sync::Mutex<std::collections::BTreeSet<String>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+/// Opens the window, and the person uses that computer by hand in it.
+pub fn control(app: &App, id: Option<&str>, name: &str) -> Result<()> {
+    let label = id.map_or(SESSION.to_owned(), label);
+    WANTED.lock().unwrap().insert(label.clone());
+    let open = app.get_webview_window(&label);
+    show(app, &[(id, name)])?;
+    // One that is open already does not ask again by itself.
+    if let Some(w) = open {
+        w.eval("dispatchEvent(new Event('control'))")?;
+    }
+    Ok(())
+}
+/// The helper of a session may use everything there by hand only when both are allowed.
+fn may_control(app: &App) -> Result<()> {
+    let state = app.state::<State>();
+    let c = state.lock().unwrap();
+    ensure!(
+        c.s.role == Role::Helper,
+        "The help session has ended. (NO_SESSION)"
+    );
+    ensure!(
+        c.s.grants["interact"] == true && c.s.grants["terminal"] == true || c.s.owner,
+        "By hand you can do everything there, so the person has to allow both in Zoop: Use your apps, and Run commands. (NOT_ALLOWED)"
+    );
+    Ok(())
+}
+/// Asks the computer in the help session, for the window.
+async fn in_session(app: &App, v: V) -> Result<V> {
+    let asked = {
+        let state = app.state::<State>();
+        let mut c = state.lock().unwrap();
+        ensure!(
+            c.s.role == Role::Helper,
+            "The help session has ended. (NO_SESSION)"
+        );
+        ensure!(
+            !c.s.owner,
+            "The person there has control now. The picture comes back when they give it to you. (PAUSED)"
+        );
+        ensure!(!c.s.paused, "The connection was lost. (CONNECTION_LOST)");
+        c.s.authorize(Role::Helper, "visual")?;
+        c.ask(app, "helper:look", json!({"ask":v}))?
+    };
+    // Without a reason in brackets it was cut off: control changed hands, for one.
+    wait(app, asked, 20).await.map_err(|e| {
+        let known = e.to_string().ends_with(')');
+        if known { e } else { anyhow!("(WAIT)") }
+    })
+}
 /// What the window asks for. It can do nothing else in Zoop.
 pub async fn window(w: &tauri::WebviewWindow, ch: &str, a: &V) -> Result<V> {
     let app = w.app_handle();
@@ -567,7 +675,29 @@ pub async fn window(w: &tauri::WebviewWindow, ch: &str, a: &V) -> Result<V> {
             } else {
                 links::name_of(id)?
             };
-            Ok(json!({"name":name}))
+            let control = WANTED.lock().unwrap().remove(w.label());
+            Ok(json!({"name":name,"control":control,"platform":hand::PLATFORM}))
+        }
+        // The person wants to use that computer by hand.
+        "control" if session => may_control(app).map(|()| V::Null),
+        "control" => links::hand_ready(app, id).await.map(|()| V::Null),
+        "hand" => {
+            let mut v = json!({});
+            for k in ["run", "n", "do"] {
+                v[k] = a[0][k].clone();
+            }
+            let mut done = if session {
+                may_control(app)?;
+                in_session(app, json!({"hand":v})).await
+            } else {
+                links::hand(app, id, &v).await
+            }?;
+            // What was copied there can be pasted here.
+            if let Some(text) = done["copied"].as_str().filter(|t| t.len() <= 1 << 20) {
+                arboard::Clipboard::new()?.set_text(text)?;
+                done = json!({"copied":true});
+            }
+            Ok(done)
         }
         "pull" => {
             let mut v = json!({});
@@ -579,26 +709,7 @@ pub async fn window(w: &tauri::WebviewWindow, ch: &str, a: &V) -> Result<V> {
             if !session {
                 return links::look(app, id, v).await;
             }
-            let asked = {
-                let state = app.state::<State>();
-                let mut c = state.lock().unwrap();
-                ensure!(
-                    c.s.role == Role::Helper,
-                    "The help session has ended. (NO_SESSION)"
-                );
-                ensure!(
-                    !c.s.owner,
-                    "The person there has control now. The picture comes back when they give it to you. (PAUSED)"
-                );
-                ensure!(!c.s.paused, "The connection was lost. (CONNECTION_LOST)");
-                c.s.authorize(Role::Helper, "visual")?;
-                c.ask(app, "helper:look", json!({"ask":v}))?
-            };
-            // Without a reason in brackets it was cut off: control changed hands, for one.
-            wait(app, asked, 20).await.map_err(|e| {
-                let known = e.to_string().ends_with(')');
-                if known { e } else { anyhow!("(WAIT)") }
-            })
+            in_session(app, v).await
         }
         // The window gets the shape of the screen in it, as large as there is room.
         "shape" => {
@@ -624,11 +735,24 @@ pub async fn window(w: &tauri::WebviewWindow, ch: &str, a: &V) -> Result<V> {
         _ => bail!("Forbidden"),
     }
 }
-/// What an agent asks for: the window opens, or closes.
-pub fn wanted(request: &V) -> Option<bool> {
-    (request["op"] == "visual" && request["action"] == "watch").then(|| request["stop"] != true)
+/// What an agent asks for: the window opens, to look or to use that computer by hand, or closes.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Wanted {
+    Close,
+    Look,
+    Control,
 }
-pub fn session(app: &App, open: bool) -> Result<V> {
+pub fn wanted(request: &V) -> Option<Wanted> {
+    (request["op"] == "visual" && request["action"] == "watch").then(|| {
+        match (request["stop"] == true, request["control"] == true) {
+            (true, _) => Wanted::Close,
+            (_, true) => Wanted::Control,
+            _ => Wanted::Look,
+        }
+    })
+}
+pub fn session(app: &App, want: Wanted) -> Result<V> {
+    let open = want != Wanted::Close;
     let name = {
         let state = app.state::<State>();
         let c = state.lock().unwrap();
@@ -647,11 +771,19 @@ pub fn session(app: &App, open: bool) -> Result<V> {
     if !open {
         return Ok(json!({"ok":true,"watching":false,"closed":close(app, None)}));
     }
+    const ASKED: &str = "The person there is asked once to share the screen.";
+    if want == Wanted::Control {
+        may_control(app)?;
+        control(app, None, &name)?;
+        return Ok(in_hand(&name, ASKED));
+    }
     show(app, &[(None, &name)])?;
-    Ok(opened(
-        &name,
-        "The person there is asked once to share the screen.",
-    ))
+    Ok(opened(&name, ASKED))
+}
+pub fn in_hand(name: &str, more: &str) -> V {
+    json!({"ok":true,"watching":name,"control":true,"next":format!(
+        "{more} A window on this computer shows the screen of {name}. Your user can use its mouse and keyboard there by hand now. Leave that computer alone until they are done."
+    ).trim_start()})
 }
 pub fn opened(name: &str, more: &str) -> V {
     let mut next = format!(
@@ -853,10 +985,13 @@ mod tests {
     }
     #[test]
     fn only_a_wish_to_watch_opens_the_window() {
-        assert_eq!(wanted(&json!({"op":"visual","action":"watch"})), Some(true));
+        assert_eq!(
+            wanted(&json!({"op":"visual","action":"watch"})),
+            Some(Wanted::Look)
+        );
         assert_eq!(
             wanted(&json!({"op":"visual","action":"watch","stop":true})),
-            Some(false)
+            Some(Wanted::Close)
         );
         assert_eq!(wanted(&json!({"op":"visual","action":"photo"})), None);
         assert!(is_window(SESSION) && is_window(&label(&"a1".repeat(32))) && !is_window("main"));
