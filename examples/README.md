@@ -1,6 +1,6 @@
 # Reference projects
 
-These upstream repositories were used to compare window targeting, input delivery and terminal lifecycle. Pairkite uses agent-desktop 1.4.1 and node-pty 1.1.0 from the lockfile. The native point helpers are original to Pairkite. The other repositories are references only.
+These upstream repositories were used to compare window targeting, input delivery and terminal lifecycle. Zoop uses agent-desktop 1.4.1 and node-pty 1.1.0 from the lockfile. The native point helpers are original to Zoop. The other repositories are references only.
 
 | Project | Reference checkout |
 | --- | --- |

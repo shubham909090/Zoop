@@ -8,7 +8,7 @@ Zoop includes the following third-party software.
 - Copyright: the agent-desktop authors (see the source repository)
 - License: Apache License 2.0, https://www.apache.org/licenses/LICENSE-2.0
 
-Pairkite includes the native executables (`agent-desktop` and, on macOS, `agent-desktop-macos-helper`)
+Zoop includes the native executables (`agent-desktop` and, on macOS, `agent-desktop-macos-helper`)
 from the npm package `agent-desktop@1.4.1`. They are verified against the package checksums before use.
 
 Licensed under the Apache License, Version 2.0 (the "License"); you may not use these files except in
@@ -18,7 +18,7 @@ express or implied. See the License for the specific language governing permissi
 
 ## node-pty 1.1.0
 
-Pairkite ships the [Microsoft node-pty](https://github.com/microsoft/node-pty) terminal library and its target-specific helpers. Its MIT license is included at `resources/pty/LICENSE`. The Windows package includes the Microsoft ConPTY runtime distributed with node-pty. Pairkite modifies the Windows output worker to close its one-client listener after the bridge connects.
+Zoop ships the [Microsoft node-pty](https://github.com/microsoft/node-pty) terminal library and its target-specific helpers. Its MIT license is included at `resources/pty/LICENSE`. The Windows package includes the Microsoft ConPTY runtime distributed with node-pty. Pairkite modifies the Windows output worker to close its one-client listener after the bridge connects.
 
 ## Electron
 

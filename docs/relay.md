@@ -1,4 +1,4 @@
-# Testing Pairkite across networks
+# Testing Zoop across networks
 
 Use [current Zoop clients](../README.md#start-in-a-minute) on both computers. Leave the Mac on Wi-Fi and connect the Windows laptop to a phone hotspot. Create an invite on Windows, paste it on the Mac and press **Join**. Compare the six digits on a trusted call and start with **View** only. End the session when finished.
 
@@ -29,7 +29,7 @@ node scripts/relay/create.mjs PUBLIC_IPV4
 The command only writes files. The new private directory under your home contains two secrets.
 
 - Use `turnserver.conf` with a separate, non-root Coturn instance in a private writable directory. Its local database path is relative to that directory. Run `turnserver -c ./turnserver.conf` there. It requires TCP and UDP 3478 for clients, and UDP 49160–49223 for relay traffic. Check your network policy and provider costs first. Keep private networks and metadata services inaccessible to the relay. Never expose a testing configuration.
-- Transfer `network.json` securely to the helper's [app profile](guide.md#networking) while the app is closed. Preserve any existing custom signaling settings. Restrict the file to the local user. Restart Pairkite. A custom configuration disables app update checks.
+- Transfer `network.json` securely to the helper's [app profile](guide.md#networking) while the app is closed. Preserve any existing custom signaling settings. Restrict the file to the local user. Restart the app. A custom configuration disables app update checks.
 
 This starter config uses a single random, reusable account for a trusted helper, with per-user and total quotas. It supports UDP and TCP connections to the relay. It has no TLS listener. It is for a private deployment. Never bundle either file with the app or share one account across public installations. Rotate by generating a new pair of files, replacing the server configuration, restarting Coturn and replacing the helper configuration. To revoke immediately, stop that dedicated instance.
 

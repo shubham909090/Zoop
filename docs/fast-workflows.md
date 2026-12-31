@@ -1,6 +1,6 @@
 # Fast workflows in Zoop
 
-Examples below use the desktop app and [Node client](cli.md). With a standalone helper use `zoop peer` instead of `zoop`. For local CLI-only testing use `zoop here` instead of `zoop local` for supported commands. The `zoop` and `pairkite` commands are aliases. Desktop commands without a prefix operate on an approved remote session.
+Examples below use the desktop app and [Node client](cli.md). With a standalone helper use `zoop peer` instead of `zoop`. For local CLI-only testing use `zoop here` instead of `zoop local` for supported commands. Desktop commands without a prefix operate on an approved remote session.
 
 ## Local testing
 
@@ -17,7 +17,7 @@ Substitute real window IDs. Use cmd+2 on Mac. Up to three distinct windows can b
 
 All programs in your user account share this access. Screen capture and terminal access start off. Turn them on separately in the app if needed. Local pictures are temporary files outside remote History, deleted after ten minutes. Use **Take control** on the bar to pause. Typing a local CLI command does not automatically pause local mode. Use **Give back** to resume, then check `zoop local session` and refresh references. **End**, lock, sleep or the 30-minute limit terminates the session.
 
-Optional skill installation is offline. Run `zoop skill install codex` for Codex, `zoop skill install claude` for Claude Code or `zoop skill install` for ~/.agents. Restart the agent session. This writes only the pairkite SKILL.md and refuses to overwrite different content. Remove the installed guide to uninstall the skill.
+Optional skill installation is offline. Run `zoop skill install codex` for Codex, `zoop skill install claude` for Claude Code or `zoop skill install` for ~/.agents. Restart the agent session. This writes one file, `skills/zoop/SKILL.md`. One that you changed yourself is never overwritten. Delete the `zoop` folder to uninstall the skill.
 
 ## Find the right window
 

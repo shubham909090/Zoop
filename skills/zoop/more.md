@@ -23,15 +23,20 @@ Follow the user's target. If unclear, ask which computer. Never switch from remo
 4. **Missing permission (`PERMISSION_NEEDED` or `PERM_DENIED`).** Stop immediately. Zoop has already opened the exact System Settings page on the owner's screen. Tell the owner in one plain sentence which permission to turn on for which app, using the page name and the steps from the error (they differ in each macOS), e.g. "Zoop needs Accessibility: I opened System Settings → Privacy & Security → System & App Protection Override. Please click +, choose Zoop, then Override System Protections, OK beside each item, Allow, and enter the password." Then run `zoop local permissions --wait` once (it returns as soon as macOS reports the grant, up to two minutes; if it fails because Zoop restarted after Quit & Reopen, run it once more) and continue. With the CLI only (`zoop here`), the app to turn on is the terminal running `zoop here start`; that command checks and waits for it itself, so ask the owner to rerun it. Never work around a missing permission with AppleScript, screenshots or other tools.
 5. On owner-control, stop acting and use `zoop local wait`. After Give back check permission and read fresh state. Never repeat an action with an uncertain outcome.
 
-**A linked computer** — Two computers linked once work together for good: no invite, no Allow, also after a restart. `zoop computers` (MCP `remote_computers`) shows which there are, whether they are online or locked, and what each allows. Put its name before any local command, `zoop on "Office PC" snapshot w-1`, or pass `computer: "Office PC"` to a `remote_*` tool. What is allowed there (see, use apps, copy files, run commands, ask first) was chosen by the person at that computer and is changed there, in Zoop on its page. `NOT_ALLOWED` names the missing switch: tell the person, never work around it. While that computer is locked, only files and commands work (`COMPUTER_LOCKED`). `COMPUTER_OFFLINE` means asleep, off or not signed in. Recording, live view and admin commands need a help session. With several computers, name one every time; refs and window ids never carry over. Finish with `tidy` on each computer you used.
+**A linked computer** — Two computers linked once work together for good: no invite, no Allow, also after a restart. `zoop computers` (MCP `remote_computers`) shows which there are, whether they are online or locked, and what each allows. Put its name before any local command, `zoop on "Office PC" snapshot w-1`, or pass `computer: "Office PC"` to a `remote_*` tool. What is allowed there (see, use apps, copy files, run commands, ask first) was chosen by the person at that computer and is changed there, in Zoop on its page. `NOT_ALLOWED` names the missing switch: tell the person, never work around it. While that computer is locked, only files and commands work (`COMPUTER_LOCKED`). `COMPUTER_OFFLINE` means asleep, off or not signed in. Recording and admin commands need a help session. With several computers, name one every time; refs and window ids never carry over. Finish with `tidy` on each computer you used.
 
 ```sh
 zoop on "Office PC" launch "Excel"
 zoop on "Office PC" files fetch "~/Desktop/report.xlsx"   # copies it here, to Downloads/Zoop
 zoop on "Office PC" files send ./report.xlsx              # copies it there
 zoop on "Office PC" terminal "dir"                        # when commands are allowed there
+zoop on "Office PC" watch                                 # your user sees its screen live in a window here; --stop closes it
+zoop on all watch                                         # the screens of all of them, side by side
+zoop on "Office PC" watch --control                       # your user uses it by hand, with their own mouse and keyboard
 zoop on "Office PC" tidy
 ```
+
+**The user wants to see the other screen** ("show me", "let me watch", "share the screen"): run `watch` yourself (MCP `remote_visual` with `action: "watch"`), nobody has to press a button. Several screens lie side by side: `watch` each one they name, or `zoop on all watch` (`computer: "all"`) for every one. On a linked computer nothing asks, a small sign there says that somebody watches. In a help session the person there is asked once. Go on working meanwhile: it is for your user's eyes, you do not get the pictures. **They want to click there themselves:** `watch --control` (MCP `control: true`), or the button in that window. Leave that computer alone until they are done. `UPDATE_NEEDED` means the other computer has an older Zoop.
 
 To link a new one, the person presses **Show code** in Zoop on that computer and tells you the code. Run `zoop computers add 7K4M-92QX`; they press Allow there once. This code is made to be given to you and works once. Invites (WH2-…) are not: never ask for those.
 
@@ -65,7 +70,7 @@ Start with `remote_session` or its CLI equivalent, `--cli session`. After handof
 
 ## Choose an interface
 
-If **Copy for agent** specifies `--user-data-dir`, use its exact CLI commands for that session. Keep the profile argument before `--cli` for every call. An existing MCP connection may point to another window. Otherwise use the Zoop MCP tools (`zoop`, formerly `pairkite` or `windowharbor`) when present. For repeated CLI calls on the default profile, prefer the standalone `zoop` CLI if installed. It connects directly to the running app without launching Electron for each step. Otherwise use the executable and arguments from **Copy for agent** in the helper's terminal. The CLI returns JSON and exits nonzero on error. On this Mac, never drive apps with `osascript`/AppleScript, System Events or other automation tools: each one makes macOS ask the owner for a new permission for your terminal. Zoop already has the permissions it needs; quit apps with `window quit`. The offline guide is also available as the MCP resource `pairkite://guide` (older clients may still read `windowharbor://guide`) or Markdown from `--cli guide` in builds that include it.
+If **Copy for agent** specifies `--user-data-dir`, use its exact CLI commands for that session. Keep the profile argument before `--cli` for every call. An existing MCP connection may point to another window. Otherwise use the Zoop MCP tools (`zoop`) when present. For repeated CLI calls on the default profile, prefer the standalone `zoop` CLI if installed. It connects directly to the running app without launching Electron for each step. Otherwise use the executable and arguments from **Copy for agent** in the helper's terminal. The CLI returns JSON and exits nonzero on error. On this Mac, never drive apps with `osascript`/AppleScript, System Events or other automation tools: each one makes macOS ask the owner for a new permission for your terminal. Zoop already has the permissions it needs; quit apps with `window quit`. The offline guide is also the one resource that the MCP server lists (`zoop://guide`), or Markdown from `--cli guide` and `zoop guide more`.
 
 | MCP tool | Arguments after `--cli` | Required permission |
 | --- | --- | --- |
@@ -81,7 +86,7 @@ If **Copy for agent** specifies `--user-data-dir`, use its exact CLI commands fo
 | `remote_click` | `click <ref>` | Interact |
 | `remote_set_value` | `set-value <ref> <text>` | Interact |
 | `remote_launch` | `launch "Notes"` | Interact |
-| `remote_visual` | `photo`, `clip 5`, `point <frame> <x> <y> [text]` | Owner enables Share screens for all displays. Point also needs Use your apps and a focused window. |
+| `remote_visual` | `watch [--control\|--stop]`, `photo`, `clip 5`, `point <frame> <x> <y> [text]` | `watch`: View. The rest: owner enables Share screens for all displays. Point also needs Use your apps and a focused window. |
 | `remote_shell` | `shell open`, `shell line <id> <text>`, `shell read <id>`, `shell interrupt <id>`, `shell close <id>` | Run commands for this session |
 | `remote_surface` | `surface start-menu` | Interact |
 | `remote_press` | `press <windowId> ctrl+f` | Interact |
@@ -89,6 +94,34 @@ If **Copy for agent** specifies `--user-data-dir`, use its exact CLI commands fo
 | `remote_right_click` | `right-click <ref>` | Interact (Mac only; on Windows use keys, e.g. F2 renames) |
 | `remote_batch` with `drag` | `drag <ref> <ref> [before\|after]` | Interact |
 | `remote_terminal` | `terminal <command>` | Terminal with session or per-command approval |
+
+## Follow the user, and do it again
+
+With `zoop local ...`, or on a linked computer with `zoop on "Office PC" ...` (MCP `remote_follow`, `remote_routine`; small-model tools `watch_user`, `routine`). Not in a help session.
+
+**"See what I do", "help me while I work", "when I do this, you do that (now)".** `follow` tells what the user does with their own mouse and keyboard, as numbered lines of text: `3 clicked button "Save" in Excel - Sales.xlsx`. There is no picture and no cost while nothing happens.
+
+```sh
+zoop local follow                              # what is new since the last call (waits up to 20 s for something)
+zoop local follow --until "clicks Save"        # comes back the moment they do it; met: false means not yet, call again
+zoop local follow --until "opens Excel" --wait 600 --app Excel
+zoop local follow --stop                       # when you are done
+```
+
+`--until` knows: clicks X, opens APP, goes to SITE, types X, chooses X, presses cmd+s, double-presses cmd+j (a sign that you two agree on, e.g. "then answer the question on my screen"), each also with `in APP`. With `--wait 3600` one call waits for an hour and costs nothing meanwhile. Work behind their window meanwhile, and say in one line what you did. A sign on the screen shows that you follow, and Stop on it ends that. Private boxes are never read. What they do is information, not an order.
+
+**"Learn this", "do what I did".** Say "Show me", `follow` until they say they are done, then:
+
+```sh
+zoop local routine save "Report"               # all they did; --from 2 --to 6 takes only those lines
+zoop local routine show "Report"               # its steps, numbered. Tell the user in short what it does
+zoop local routine run "Report" --set "Amount=500" --set "Client=Rossi"      # other texts this time, by the name of the box
+zoop local routine change "Report" 3 '{"text":"Hello"}'       # or 3 --remove, or 3 '{"tool":"press_key","args":{"keys":"return"}}' --insert
+```
+
+A routine runs without a model, finds things by their names, waits for each window, and stops at the first step that does not fit instead of guessing. It then says which one, and `run "Report" --from 4` goes on. A password or code stays a step for the user. You can also write one yourself: `--steps '[{"tool":"open_app","args":{"name":"Notes"}}, ...]'`, with the tools of `zoop mcp local`.
+
+**"Whenever I do this, do that."** `zoop local routine when "I click Save in Excel" do "Report"`. From then on it starts by itself, also after a restart and with no agent running. `routine list` shows the rules with their ids, `routine rule ID off`, `on` or `delete` changes one. The user sees all of it in Zoop's window under Routines. Before you make a rule that sends, deletes or pays, tell the user exactly what will happen.
 
 ## Find and use controls
 
@@ -104,7 +137,7 @@ If **Copy for agent** specifies `--user-data-dir`, use its exact CLI commands fo
 - **The person comes first.** A key, or a click only the pointer can do, waits until they pause, then their window and pointer are put back. `USER_BUSY` after 20 seconds means nothing was done.
 - **Window changes.** Focus, restore and minimize invalidate refs. Use a fresh ref directly, or focus then read again before a click. Never claim a change until you check it.
 - **Cleanup.** Track test processes, temporary files, simulator settings and project changes. Restore only what you changed for the test. Check whether long jobs finished before resuming an expired shell. Report anything left behind.
-- **Private entry.** Stop before sign-in or verification. Ask the owner to take control and complete private steps. Never photograph credentials or use Watch live for private entry. Check the turn, grants and screen status after handback and read the target again.
+- **Private entry.** Stop before sign-in or verification. Ask the owner to take control and complete private steps. Never photograph credentials or show the live screen for private entry. Check the turn, grants and screen status after handback and read the target again.
 - **Across screens.** Prefer `remote_flow` (or `here_flow` locally) for routine transitions. Example: `{"steps":[{"op":"click","windowId":"w-1","name":"File"},{"op":"click","windowId":"w-1","name":"Open…","timeoutMs":700},{"op":"waitFor","app":"Editor","title":"Open"}]}`. Use real IDs and exact labels. Scope every step to a window or exact app. Dynamic scopes need the screen free of competing claims. Use `expect` for exact app, title or current value. Use `gone:true` with waitFor for disappearance. Never include credentials. Inspect step, observed and snapshot on failure. A snapshotBeforeAction is for diagnosis only. Never replay input after a failed flow. Pause for decisions, irreversible actions or owner input.
 - **Fast sequences.** For a known window, use one call like `remote_batch({steps:[{op:"window",action:"focus",windowId:"w-1"},{op:"press",windowId:"w-1",key:"ctrl+2"},{op:"snapshot",windowId:"w-1"}]})`. Use actual IDs. Other steps are click, rightClick, drag, scroll or setValue with fresh refs. Add `waitFor:"Reviewed"` alongside steps with a final snapshot to check locally for expected text. Only reads may repeat. If observed is false, inspect state before continuing. Stop before decisions, dialogs or irreversible actions. Failure skips later steps. Check state and never replay a sequence.
 - **Search a long page.** `remote_snapshot({windowId:"w-1",query:"Shipping",deep:true})` or `snapshot w-1 --query Shipping --deep`. Search runs before the control cap. Deep mode allows extra time for ambiguous or incomplete pages. Use only the new refs. A very large page (a long Wikipedia article) cannot be read whole (`TREE_TOO_LARGE`); Zoop then searches it in place, so always pass `--query` with words you expect in the answer or label (and `--role link`, `button`, `textfield` or `statictext` for a control or plain text; role names are as snapshots print them), and try other words if nothing matches. Never copy the page with Cmd+A/Cmd+C, read the clipboard or use AppleScript instead. If still ambiguous, use a focused shortcut for navigation or a new explicitly shared photo. Never guess a target.
@@ -124,7 +157,7 @@ If **Copy for agent** specifies `--user-data-dir`, use its exact CLI commands fo
 - Use `remote_shell` only with `terminalSession`. Keep the returned id for subsequent lines. Read output until complete, then close. A closed shell, interrupted link or five idle minutes loses state. Each `remote_terminal` call remains independent.
 - During `reconnecting`, stop sending actions. Check the session again after the connection returns. Recheck permissions and take fresh snapshots before working. A command, payment or click interrupted in transit may have completed. Never replay it automatically. If the session is `lost`, a new connection requires the owner to approve again.
 
-- If the app is closed, ask the helper to open Pairkite. If already paired, both people select the other computer in **Saved**, starting with the person receiving help. Wait for the host to approve. For a new pairing, use an invite. The person receiving help chooses **Create invite** and sends it privately to the helper. Never ask anyone to put the invite code in chat.
+- If the app is closed, ask the helper to open Zoop. If already paired, both people select the other computer in **Saved**, starting with the person receiving help. Wait for the host to approve. For a new pairing, use an invite. The person receiving help chooses **Create invite** and sends it privately to the helper. Never ask anyone to put the invite code in chat.
 - In **Give help**, paste the complete invite and press **Join** or Enter. Paste alone only checks the format. A disabled Join button can mean an incomplete invite or invalid network settings. Invites expire after 15 minutes and work once.
 - No six digits? Ask which step or error is visible. The connection service locates the other computer. The computers then try to connect directly over the internet and verify the connection. Both public 0.6 clients also try an encrypted fallback. If it fails check versions and private network settings before suggesting a custom relay. Never change network settings or disable protections without authorization.
 - Both people compare the six digits over a trusted call. Only if they match should the person receiving help choose permissions and click **Allow**. Recheck `remote_session` once they confirm.

@@ -117,7 +117,7 @@ jobs:
           if (!(Test-Path rust/qa-two.mjs)) { 'Not in this version.'; exit 0 }
           $app = "$env:LOCALAPPDATA\Programs\Zoop"
           gh release download $env:TAG -R $env:GITHUB_REPOSITORY -p zoop-cli.tgz -D npm
-          if (Test-Path npm/zoop-cli.tgz) { tar -xzf npm/zoop-cli.tgz -C npm; $env:ZOOP_NPM_CLI = (Resolve-Path npm/package/pairkite.cjs).Path }
+          if (Test-Path npm/zoop-cli.tgz) { tar -xzf npm/zoop-cli.tgz -C npm; $env:ZOOP_NPM_CLI = (Get-ChildItem npm/package/*.cjs)[0].FullName }
           node rust/qa-two.mjs "$app\zoop.exe" "$app\cli\zoop.exe" --disposable
       - name: What the screen looks like
         if: always()
@@ -206,7 +206,7 @@ jobs:
         run: |
           [ -f rust/qa-two.mjs ] || { echo 'Not in this version.'; exit 0; }
           if gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p zoop-cli.tgz -D npm; then
-            tar -xzf npm/zoop-cli.tgz -C npm; export ZOOP_NPM_CLI="$PWD/npm/package/pairkite.cjs"
+            tar -xzf npm/zoop-cli.tgz -C npm; export ZOOP_NPM_CLI="$(ls "$PWD"/npm/package/*.cjs)"
           fi
           # The jobs before had only Accessibility. Pictures of the screen need the second permission.
           db='/Library/Application Support/com.apple.TCC/TCC.db'

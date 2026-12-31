@@ -192,7 +192,7 @@ For ongoing use, add Zoop once from Agent setup and restart the client if needed
 
 **Temporary tests** use a separate profile. Choose **Copy for agent** in the connected window each time you start a new test. Its two commands point at that profile and stop working when the test folder is removed. Don't register that folder permanently.
 
-The MCP server gives the agent startup instructions. Clients with resource support can also read `pairkite://guide`. For a client with only a terminal, `--cli guide` prints the same Markdown offline. Neither needs a running desktop session. Use `--cli session` after opening Zoop to check the connection.
+The MCP server gives the agent startup instructions. Clients with resource support can also read the guide it lists. For a client with only a terminal, `--cli guide` prints the same Markdown offline. Neither needs a running desktop session. Use `--cli session` after opening Zoop to check the connection.
 
 While disconnected, `remote_session` and `--cli session` can return a `stage` and a short `hint`. For example, `ready` means the invite looks complete and still needs **Join**. The agent never needs the invite or the six digits.
 
