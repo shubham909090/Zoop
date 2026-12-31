@@ -412,6 +412,23 @@ impl<S: Sight> Eye<S> {
             });
         }
         let Some(c) = &mut self.cursor else { return };
+        // The keyboard on the screen, the voice and the menu write without a key. One line only: a
+        // long text, such as a terminal's, goes on by itself.
+        if c.wrote.is_none() && done && read && !c.private && c.field.kind == "text box" {
+            let short = |v: &Value| {
+                v.line.is_none() && !v.text.contains('\n') && v.text.chars().count() <= 200
+            };
+            let new = self.see.value(&c.held);
+            if let (Some(was), Some(new)) = (&c.was, new)
+                && short(was)
+                && short(&new)
+                && !new.text.trim().is_empty()
+                && was.text != new.text
+            {
+                c.now = Some(new);
+                c.wrote = Some(Instant::now());
+            }
+        }
         if c.wrote.is_none() {
             return;
         }
@@ -1019,6 +1036,21 @@ impl Book {
         self.rules || self.asked.values().any(|(at, _)| at.elapsed() < LASTS)
     }
 }
+/// What an agent saw until it stopped, for a routine it still makes of it. Gone after ten minutes.
+struct Kept {
+    who: String,
+    at: Instant,
+    home: String,
+    steps: Vec<Step>,
+}
+static KEPT: Mutex<Option<Kept>> = Mutex::new(None);
+fn keep(k: Kept) {
+    *KEPT.lock().unwrap() = Some(k);
+    std::thread::spawn(|| {
+        std::thread::sleep(LASTS);
+        KEPT.lock().unwrap().take_if(|k| k.at.elapsed() >= LASTS);
+    });
+}
 /// Hears of each step. Only for the rules of the person.
 pub type Hook = fn(&Step);
 static HOOK: std::sync::OnceLock<Hook> = std::sync::OnceLock::new();
@@ -1042,6 +1074,24 @@ pub fn stop(who: Option<&str>) -> bool {
         Some(who) => b.asked.contains_key(who),
         None => !b.asked.is_empty(),
     };
+    // "Done, now save it" comes after the end. When the person ended it, only what was told goes on.
+    let last = b.asked.iter().max_by_key(|(_, (at, _))| *at);
+    let of = who.map(str::to_owned).or(last.map(|(who, _)| who.clone()));
+    if had && let Some(of) = of {
+        let told = match who {
+            Some(_) => u64::MAX,
+            None => b.seen.get(&of).copied().unwrap_or(0),
+        };
+        let steps: Vec<Step> = b.steps.iter().filter(|s| s.n <= told).cloned().collect();
+        if !steps.is_empty() {
+            keep(Kept {
+                who: of,
+                at: Instant::now(),
+                home: b.home.clone(),
+                steps,
+            });
+        }
+    }
     match who {
         Some(who) => {
             b.asked.remove(who);
@@ -1187,26 +1237,42 @@ fn settle() {
         }
     }
 }
-/// The steps an agent was shown, for a routine made of them. The ones in the app where they talk to
-/// the agent are left out, unless there are no others.
-pub fn shown(from: Option<u64>, to: Option<u64>) -> Vec<Step> {
+/// The steps this agent was shown, for a routine made of them, also when it stopped a moment ago.
+/// None: it follows nobody.
+pub fn shown(who: &str, from: Option<u64>, to: Option<u64>) -> Option<Vec<Step>> {
     settle();
-    let b = book();
-    let all: Vec<Step> = b
-        .steps
-        .iter()
-        .filter(|s| from.is_none_or(|n| s.n >= n) && to.is_none_or(|n| s.n <= n))
-        .cloned()
-        .collect();
+    let here = |w: &str| w.starts_with("here.");
+    let now = {
+        let b = book();
+        // All agents of this computer are the person's own.
+        let on = |w: &str| b.asked.get(w).is_some_and(|(at, _)| at.elapsed() < LASTS);
+        let on = on(who) || here(who) && b.asked.keys().any(|w| on(w));
+        on.then(|| (b.steps.iter().cloned().collect::<Vec<_>>(), b.home.clone()))
+    };
+    let before = || {
+        let k = KEPT.lock().unwrap();
+        let k = k.as_ref().filter(|k| k.at.elapsed() < LASTS);
+        let k = k.filter(|k| k.who == who || here(who) && here(&k.who))?;
+        Some((k.steps.clone(), k.home.clone()))
+    };
+    let (steps, home): (Vec<Step>, String) = match now {
+        Some((steps, home)) if !steps.is_empty() => (steps, home),
+        now => before().or(now)?,
+    };
+    Some(part(steps, &home, from, to))
+}
+/// The ones in the app where they talk to the agent are left out, unless there are no others.
+fn part(all: Vec<Step>, home: &str, from: Option<u64>, to: Option<u64>) -> Vec<Step> {
     if from.is_some() || to.is_some() {
+        let mut all = all;
+        all.retain(|s| from.is_none_or(|n| s.n >= n) && to.is_none_or(|n| s.n <= n));
         return all;
     }
-    let away = |s: &&Step| s.app != b.home;
-    let others: Vec<Step> = all.iter().filter(away).cloned().collect();
-    if others.iter().any(|s| s.did != "open") {
+    let away = |s: &Step| s.app != home;
+    if all.iter().any(|s| away(s) && s.did != "open") {
         // From the first step elsewhere to the last one, with what was done at home in between.
-        let first = all.iter().position(|s| away(&s)).unwrap_or(0);
-        let last = all.iter().rposition(|s| away(&s)).unwrap_or(0);
+        let first = all.iter().position(away).unwrap_or(0);
+        let last = all.iter().rposition(away).unwrap_or(0);
         return all[first..=last].to_vec();
     }
     all
@@ -1214,6 +1280,8 @@ pub fn shown(from: Option<u64>, to: Option<u64>) -> Vec<Step> {
 /// What an agent asks: what is new, or to be told when something happens.
 pub async fn ask(v: &V, who: &str, name: &str, live: impl Fn() -> Result<()>) -> Result<V> {
     if v["stop"] == true {
+        // The last click or word is told a moment later.
+        tokio::task::spawn_blocking(settle).await?;
         stop(Some(who));
         return Ok(json!({"ok":true,"following":false}));
     }
@@ -1665,6 +1733,61 @@ mod tests {
             t.says(),
             ["added \" and eggs!\" in \"Title\"", "pressed cmd+s"]
         );
+    }
+    #[test]
+    fn what_came_in_without_a_key() {
+        let mut t = Test::new();
+        t.thing(10, at("button", "Save"));
+        let set = |t: &Test, id: u32, text: &str| {
+            t.w.0.borrow_mut().texts.insert(id, text.into());
+        };
+        t.cursor(1, "text box", "Client", "");
+        t.pass(400);
+        t.eye.soon(t.now);
+        t.pass(400);
+        set(&t, 1, "Rossi");
+        t.click(10.);
+        assert_eq!(
+            t.says(),
+            ["typed \"Rossi\" in \"Client\"", "clicked button \"Save\""]
+        );
+        // What a terminal prints is not what the person wrote. Neither is a private box.
+        for (id, kind, name) in [(2, "text area", "Terminal"), (3, "text box", "Password")] {
+            t.cursor(id, kind, name, "");
+            t.eye.soon(t.now);
+            t.pass(400);
+            set(&t, id, "hunter2");
+            t.click(10.);
+            assert_eq!(t.says(), ["clicked button \"Save\""]);
+        }
+    }
+    #[test]
+    fn a_routine_can_be_saved_after_the_end() {
+        let step = |n, app: &str, did| Step {
+            n,
+            app: app.into(),
+            did,
+            ..Default::default()
+        };
+        let steps = vec![
+            step(1, "Claude", "click"),
+            step(2, "Excel", "open"),
+            step(3, "Excel", "click"),
+            step(4, "Claude", "open"),
+        ];
+        let at = Instant::now();
+        let (who, home) = ("PC.one".to_owned(), "Claude".to_owned());
+        keep(Kept {
+            who,
+            at,
+            home,
+            steps,
+        });
+        let n = |all: Option<Vec<Step>>| all.map(|a| a.iter().map(|s| s.n).collect::<Vec<_>>());
+        assert_eq!(n(shown("PC.one", None, None)), Some(vec![2, 3]));
+        assert_eq!(n(shown("PC.one", Some(1), Some(2))), Some(vec![1, 2]));
+        assert_eq!(n(shown("PC.two", None, None)), None);
+        assert_eq!(n(shown("here.me", None, None)), None);
     }
     #[test]
     fn a_private_box_is_not_read() {

@@ -1066,12 +1066,11 @@ fn save(app: &App, v: &V, guest: Option<&Guest>) -> Result<V> {
             Some(_) => string(&v["agent"]).to_owned(),
             None => format!("here.{}", string(&v["agent"])),
         };
-        ensure!(
-            follow::on(&who) || guest.is_none() && follow::who().is_some(),
-            "You do not follow the user, so there is nothing to save yet. Follow them first (follow, watch_user), ask them to show it, and save before you stop following. Or give steps yourself."
-        );
         let n = |k: &str| v[k].as_u64();
-        compile(&follow::shown(n("from"), n("to")))
+        let shown = follow::shown(&who, n("from"), n("to"));
+        compile(&shown.context(
+            "You did not follow the user, so there is nothing to save yet. Follow them first (follow, watch_user), ask them to show it, and then save. Or give steps yourself.",
+        )?)
     };
     ensure!(
         !steps.is_empty(),

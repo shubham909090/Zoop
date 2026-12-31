@@ -642,7 +642,10 @@ pub fn hand_text(text: &str) -> Result<()> {
         .encode_utf16()
         .flat_map(|u| [one(u, false), one(u, true)])
         .collect();
-    send(&all)
+    send(&all)?;
+    // Windows tells nobody who listens to the keyboard of letters that come in this way.
+    tell(Event::Key(String::new()));
+    Ok(())
 }
 /// A shortcut, or a key that writes nothing. "win" alone opens the start menu.
 pub fn hand_key(combo: &str) -> Result<()> {

@@ -69,8 +69,10 @@ const last = (list) => JSON.stringify(list.at(-1));
 await job('Zoop tells what the person does, as text', async () => {
   need(!zoop('local', 'follow', '--wait', '1').refused, 'cannot follow');
   await person.press('Client');
+  await pause(400);
   await person('text', 'Rossi');
   await person('key', 'tab');
+  await pause(250);
   await person('text', '120');
   await person.press('Add invoice');
   await pause(1200);
@@ -93,6 +95,7 @@ await job('it waits for one thing, and says so at once', async () => {
 });
 await job('a password is not told', async () => {
   await person.press('Password');
+  await pause(400);
   await person('text', 'hunter2');
   await person.press('Client');
   await pause(1500);
@@ -100,7 +103,7 @@ await job('a password is not told', async () => {
 });
 await job('what the person did becomes a routine', async () => {
   const out = String(zoop('local', 'follow', '--all', '--wait', '0'));
-  const lines = [...out.matchAll(/^\s*(\d+)[ .:]+(.*)$/gm)].map((m) => [Number(m[1]), m[2]]);
+  const lines = [...out.matchAll(/^\s*"?(\d+)[ .:]+(.*)$/gm)].map((m) => [Number(m[1]), m[2]]);
   const [from, to] = [lines.find((l) => /Rossi/.test(l[1])), lines.find((l) => /"Add invoice"/.test(l[1]))];
   need(from && to, 'no numbers in front of the steps');
   const saved = zoop('local', 'routine', 'save', 'Invoice', '--from', String(from[0]), '--to', String(to[0]));
@@ -117,7 +120,7 @@ await job('the routine does it again, with other texts', async () => {
 });
 await job('one step can be changed', async () => {
   const shown = String(zoop('local', 'routine', 'show', 'Invoice'));
-  const step = shown.split('\n').map((l) => /^\s*(\d+)[ .:]+.*120/.exec(l)?.[1]).find(Boolean) ?? String(JSON.parse(shown).steps.findIndex((s) => /120/.test(JSON.stringify(s))) + 1);
+  const step = shown.split('\n').map((l) => /^\s*"?(\d+)[ .:]+.*120/.exec(l)?.[1]).find(Boolean) ?? String(JSON.parse(shown).steps.findIndex((s) => /120/.test(JSON.stringify(s))) + 1);
   need(!zoop('local', 'routine', 'change', 'Invoice', step, '{"text":"99"}').refused, 'not changed');
   const n = sent.length;
   need(!zoop('local', 'routine', 'run', 'Invoice').refused, 'it did not run');
@@ -158,8 +161,10 @@ await job('a small model does the same with two simple tools', async () => {
   const seen = call('watch_user', { until: 'clicks Add invoice' });
   await pause(2500);
   await person.press('Client');
+  await pause(400);
   await person('text', 'Verdi');
   await person('key', 'tab');
+  await pause(250);
   await person('text', '10');
   await person.press('Add invoice');
   need(/Add invoice/.test(await seen), 'watch_user did not see it');
