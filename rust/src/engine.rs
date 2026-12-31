@@ -684,6 +684,8 @@ struct Window {
     files: HashMap<String, rows::File>,
     /// The buttons and links, by ref: one of them sends what was filled in.
     sends: HashSet<String>,
+    /// Buttons that stay pressed, by ref. On Windows some of them do nothing at a click.
+    switches: HashSet<String>,
     /// Those in a list that are chosen together with others of it.
     together: HashSet<String>,
     /// Items of a list and cells that Windows clicks twice, by ref, with what in them to press.
@@ -2599,10 +2601,17 @@ impl Engine {
             cfg!(windows) || !page,
             "This is a page of Windows Settings, and this computer is a Mac. Open System Settings."
         );
+        let pane = crate::validation::settings_pane(app);
+        ensure!(
+            cfg!(target_os = "macos") || !pane,
+            "This is a page of a Mac's System Settings, and this computer is no Mac. On Windows use ms-settings:, e.g. ms-settings:colors."
+        );
         ensure!(
             path || page
+                || pane
                 || Regex::new(r"^[\pL\pN][\pL\pN ._+&()'-]{0,95}$")?.is_match(app)
-                    && !app.contains("..")
+                    && !app.contains(".."),
+            "Give the name of an app as it is installed, or a full web address starting with https://. Nothing was opened."
         );
         if let Some(slot) = app
             .to_ascii_lowercase()
@@ -2662,6 +2671,7 @@ impl Engine {
         let name = match app.to_lowercase().as_str() {
             "chrome" => "Google Chrome",
             "zoop lab" | "zoop" | "pairkite" | "windowharbor" => bail!("Protected app"),
+            _ if pane => "System Settings",
             _ => app,
         };
         #[cfg(windows)]
@@ -2815,7 +2825,11 @@ impl Engine {
                 if !front {
                     c.arg("-g");
                 }
-                c.arg(&paths[0]).env_clear().envs(environment());
+                match pane {
+                    true => c.arg(app),
+                    false => c.arg(&paths[0]),
+                };
+                c.env_clear().envs(environment());
                 self.opened(c)
             };
             let since = crate::tidy::Since::now();
@@ -3595,10 +3609,17 @@ impl Engine {
                     w.sends = sends
                         .filter_map(|c| c["ref"].as_str().map(str::to_owned))
                         .collect();
+                    let stays = |c: &&V| c["role"] == "switch";
+                    w.switches = controls
+                        .iter()
+                        .filter(stays)
+                        .filter_map(|c| c["ref"].as_str().map(str::to_owned))
+                        .collect();
                     w.deep = r["deep"] == true
                         || (d["complete"] != true && browser(string(&win["app"])));
                 }
                 let owner_input = owner_input || sensitive_search;
+                controls.retain(|c| !nothing_to_it(c));
                 let all = controls.len();
                 controls.retain(|c| c["role"] != DEEPER);
                 if controls.len() < all {
@@ -3918,7 +3939,9 @@ impl Engine {
                 let command = match act {
                     "focus" => "focus-window",
                     "restore" | "minimize" => act,
-                    _ => bail!("Invalid action"),
+                    _ => bail!(
+                        "A window can only be focused, restored, minimized or quit this way. Nothing was done. For anything else click the button of that window, e.g. Maximize or Close."
+                    ),
                 };
                 if act == "focus" && focused(&wins, win) {
                     return Ok(
@@ -4624,6 +4647,13 @@ impl Engine {
                 let done = Box::pin(pointer(vec![
                     match op {
                         "click" if r["double"] == true => "double-click",
+                        "click"
+                            if cfg!(windows)
+                                && w.switches.contains(reference)
+                                && !browser(&owner.1) =>
+                        {
+                            "toggle"
+                        }
                         "click" => "click",
                         _ => "right-click",
                     },
@@ -5735,6 +5765,35 @@ const DEEPER: &str = "deeper";
 /// it, and a page without a title is a page.
 fn places(role: &str) -> bool {
     ["sheet", "dialog", "webarea", "document"].contains(&role.to_lowercase().as_str())
+}
+/// A button that is switched off and says nothing: hidden parts of a toolbar, often many of them.
+fn nothing_to_it(c: &V) -> bool {
+    matches!(string(&c["role"]), "button" | "menubutton" | "switch")
+        && ["name", "value", "description", "row", "cell"]
+            .iter()
+            .all(|k| string(&c[*k]).trim().is_empty())
+        && c["states"]
+            .as_array()
+            .is_some_and(|s| s.iter().any(|s| s == "disabled"))
+}
+#[test]
+fn a_nameless_button_that_is_off_is_left_out() {
+    let off = |c: V| {
+        let mut c = c;
+        c["states"] = json!(["disabled", "collapsed"]);
+        c
+    };
+    assert!(nothing_to_it(&off(
+        json!({"role":"menubutton","ref":"@s1:e1"})
+    )));
+    assert!(!nothing_to_it(
+        &json!({"role":"menubutton","ref":"@s1:e1","states":["collapsed"]})
+    ));
+    assert!(!nothing_to_it(&off(
+        json!({"role":"button","name":"Forward"})
+    )));
+    assert!(!nothing_to_it(&off(json!({"role":"button","row":"Ben"}))));
+    assert!(!nothing_to_it(&off(json!({"role":"textfield"}))));
 }
 fn flatten_filtered(
     n: &V,

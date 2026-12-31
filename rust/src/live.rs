@@ -581,6 +581,35 @@ pub fn show(app: &App, which: &[(Option<&str>, &str)]) -> Result<()> {
     // The front goes to one of them, once.
     shown.first().map_or(Ok(()), |w| Ok(w.set_focus()?))
 }
+type Place = (tauri::PhysicalPosition<i32>, tauri::PhysicalSize<u32>);
+/// Where the person had the window of each computer when it was closed. It opens there again.
+static PLACES: std::sync::Mutex<std::collections::BTreeMap<String, Place>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+/// This window is about to close. Side by side with others it has no place of its own.
+pub fn closing(app: &App, label: &str) {
+    let Some(w) = app.get_webview_window(label) else {
+        return;
+    };
+    let odd = [w.is_minimized(), w.is_maximized(), w.is_fullscreen()];
+    if windows(app).len() > 1 || odd.into_iter().any(|o| o.unwrap_or(true)) {
+        return;
+    }
+    if let (Ok(at), Ok(size)) = (w.outer_position(), w.inner_size()) {
+        PLACES.lock().unwrap().insert(label.to_owned(), (at, size));
+    }
+}
+/// Its place, unless the screen it was on is gone.
+fn place_of(w: &tauri::WebviewWindow) -> Option<Place> {
+    let place = PLACES.lock().unwrap().get(w.label()).copied()?;
+    let on = |m: &tauri::Monitor| {
+        let area = m.work_area();
+        let there = |at: i32, from: i32, size: u32| at >= from - 8 && at + 200 < from + size as i32;
+        there(place.0.x, area.position.x, area.size.width)
+            && there(place.0.y, area.position.y, area.size.height)
+    };
+    let screens = w.available_monitors().ok()?;
+    screens.iter().any(on).then_some(place)
+}
 fn made(app: &App, id: Option<&str>, name: &str) -> Result<tauri::WebviewWindow> {
     let label = id.map_or(SESSION.to_owned(), label);
     if app.get_webview_window(&label).is_none() {
@@ -593,9 +622,16 @@ fn made(app: &App, id: Option<&str>, name: &str) -> Result<tauri::WebviewWindow>
             .visible(false)
             .incognito(true)
             .build();
-        // Two requests at once: the other one made it.
-        if made.is_err() && app.get_webview_window(&label).is_none() {
-            made?;
+        match made {
+            Ok(w) => {
+                if let Some((at, size)) = place_of(&w) {
+                    w.set_size(size)?;
+                    w.set_position(at)?;
+                }
+            }
+            // Two requests at once: the other one made it.
+            Err(e) if app.get_webview_window(&label).is_none() => return Err(e.into()),
+            Err(_) => {}
         }
     }
     app.get_webview_window(&label)
@@ -604,10 +640,12 @@ fn made(app: &App, id: Option<&str>, name: &str) -> Result<tauri::WebviewWindow>
 /// Closes all of them. How many there were.
 pub fn close_all(app: &App) -> usize {
     let all = windows(app);
+    all.iter().for_each(|w| closing(app, w.label()));
     all.iter().filter(|w| w.destroy().is_ok()).count()
 }
 pub fn close(app: &App, id: Option<&str>) -> bool {
     let label = id.map_or(SESSION.to_owned(), label);
+    closing(app, &label);
     let w = app.get_webview_window(&label);
     w.is_some_and(|w| w.destroy().is_ok())
 }
@@ -616,6 +654,8 @@ static HELD: std::sync::Mutex<Vec<(String, V)>> = std::sync::Mutex::new(vec![]);
 /// This window was closed. Nothing stays held there.
 pub fn gone(app: &App, label: &str) {
     dock(app);
+    // The next one is only for looking, unless somebody asks for more again.
+    WANTED.lock().unwrap().remove(label);
     let runs: Vec<V> = {
         let mut held = HELD.lock().unwrap();
         let its = held.extract_if(.., |(l, _)| l == label);
@@ -638,10 +678,12 @@ static WANTED: std::sync::Mutex<std::collections::BTreeSet<String>> =
 /// Opens the window, and the person uses that computer by hand in it.
 pub fn control(app: &App, id: Option<&str>, name: &str) -> Result<()> {
     let label = id.map_or(SESSION.to_owned(), label);
-    WANTED.lock().unwrap().insert(label.clone());
     let open = app.get_webview_window(&label);
-    show(app, &[(id, name)])?;
     // One that is open already does not ask again by itself.
+    if open.is_none() {
+        WANTED.lock().unwrap().insert(label);
+    }
+    show(app, &[(id, name)])?;
     if let Some(w) = open {
         w.eval("dispatchEvent(new Event('control'))")?;
     }
@@ -750,14 +792,22 @@ pub async fn window(w: &tauri::WebviewWindow, ch: &str, a: &V) -> Result<V> {
             if let Some(m) = w.current_monitor()? {
                 let area = m.work_area();
                 let room = |n: u32| n as f64 * 0.86;
-                let k = (room(area.size.width) / wide)
-                    .min(room(area.size.height) / high)
-                    .min(m.scale_factor().max(1.));
+                let kept = place_of(w);
+                let k = match kept {
+                    Some((_, size)) => (size.width as f64 / wide)
+                        .min(area.size.width as f64 / wide)
+                        .min(area.size.height as f64 / high),
+                    None => (room(area.size.width) / wide)
+                        .min(room(area.size.height) / high)
+                        .min(m.scale_factor().max(1.)),
+                };
                 w.set_size(tauri::PhysicalSize::new(
                     (wide * k).round() as u32,
                     (high * k).round() as u32,
                 ))?;
-                w.center()?;
+                if kept.is_none() {
+                    w.center()?;
+                }
             }
             Ok(V::Null)
         }

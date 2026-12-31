@@ -675,12 +675,12 @@ fn parse_command(args: &[String]) -> Result<V> {
             cmd
         }
         "type" => {
-            r["windowId"] = json!(get(0)?);
+            r["windowId"] = json!(a_window(get(0)?)?);
             r["text"] = json!(a[1..].join(" "));
             "press"
         }
         "press" => {
-            r["windowId"] = json!(get(0)?);
+            r["windowId"] = json!(a_window(get(0)?)?);
             ensure!(
                 !validation::quit_shortcut(&get(1)?.to_ascii_lowercase()),
                 "Use window quit with the exact app name. Never force."
@@ -768,6 +768,10 @@ fn parse_command(args: &[String]) -> Result<V> {
                             4
                         }
             );
+            ensure!(
+                !get(1)?.is_empty(),
+                "There is no picture to point at yet. Take one with photo, and give the \"frame\" of its answer. Nothing was done."
+            );
             r["action"] = json!("gesture");
             r["gesture"] = json!(gesture);
             if gesture == "drop" {
@@ -787,13 +791,7 @@ fn parse_command(args: &[String]) -> Result<V> {
             if cmd == "photo" {
                 r["savePhoto"] = json!(true);
                 if let Some(id) = a.first() {
-                    ensure!(
-                        id.strip_prefix("w-")
-                            .is_some_and(|s| (1..=20).contains(&s.len())
-                                && s.bytes().all(|b| b.is_ascii_digit())),
-                        "Invalid photo target"
-                    );
-                    r["windowId"] = json!(id);
+                    r["windowId"] = json!(a_window(id)?);
                 }
             }
             if cmd == "clip" {
@@ -820,6 +818,20 @@ fn parse_command(args: &[String]) -> Result<V> {
     };
     r["op"] = json!(op);
     Ok(json!({"kind":"engine","request":r}))
+}
+/// The keys go to a window, and there to the box with the cursor.
+fn a_window(id: &str) -> Result<&str> {
+    ensure!(
+        !id.starts_with('@'),
+        "This takes a window like w-123, and types where its cursor is. For one box use set-value {id} TEXT. Nothing was done."
+    );
+    ensure!(
+        id.strip_prefix("w-").is_some_and(|s| {
+            (1..=20).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit())
+        }),
+        "\"{id}\" is no window. Use one like w-123, from: windows. Nothing was done."
+    );
+    Ok(id)
 }
 fn skill(target: &str) -> Result<()> {
     let home = dirs::home_dir().context("No home directory")?;

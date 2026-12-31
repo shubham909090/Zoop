@@ -789,6 +789,9 @@ struct Pictures {
     off: Option<std::time::Instant>,
     /// This Mac gives Zoop the texts of a window, and no picture of it.
     blind: bool,
+    /// Only for a name that is not in the list. The steps of a routine are known, and a picture
+    /// takes time and can bring up a question of macOS.
+    spare: bool,
 }
 pub struct Simple {
     pictures: Pictures,
@@ -2631,6 +2634,11 @@ impl Simple {
         }
         Some(out)
     }
+    /// Takes pictures only where there is no other way, until it is told otherwise.
+    #[allow(dead_code)]
+    pub fn spare_pictures(&mut self, on: bool) {
+        self.pictures.spare = on;
+    }
     async fn look(&mut self, id: &str, find: &str, page: usize) -> Result<String> {
         self.bare = None;
         // Known to be too long, and nothing was done to it since.
@@ -2820,7 +2828,8 @@ impl Simple {
         let now = std::time::Instant::now();
         // Finder lists all that it shows.
         let files = MAC && self.known.get(id).is_some_and(|app| app == "Finder");
-        if files || self.pictures.off.is_some_and(|t| now < t) && !wait {
+        let off = self.pictures.spare || self.pictures.off.is_some_and(|t| now < t);
+        if files || off && !wait {
             return None;
         }
         let ask = self.engine(json!({"op":"look","windowId":id}));
@@ -9197,6 +9206,21 @@ mod tests {
         s.call("click", &json!({"control":"Don't Save"})).await;
         let sent = log.lock().unwrap().last().cloned().unwrap();
         assert_eq!((&sent["op"], &sent["x"]), (&json!("point"), &json!(55)));
+    }
+    #[tokio::test(start_paused = true)]
+    async fn a_step_of_a_routine_takes_a_picture_only_for_what_is_not_in_the_list() {
+        let (mut s, _, wins, _) = scene(json!([{"role":"button","name":"Help","ref":"@s:e1"}]));
+        wins.lock().unwrap()[0]["picture"] = drawing(&[("Lamp", 10, 10)]);
+        s.spare_pictures(true);
+        s.call("read_window", &json!({})).await;
+        s.call("click", &json!({"control":"Help"})).await;
+        assert!(s.pictures.last.is_empty());
+        let (text, _, failed) = s.call("click", &json!({"control":"Lamp"})).await;
+        assert!(!failed && !s.pictures.last.is_empty(), "{text}");
+        s.pictures.last.clear();
+        s.spare_pictures(false);
+        s.call("read_window", &json!({})).await;
+        assert!(!s.pictures.last.is_empty());
     }
     #[tokio::test(start_paused = true)]
     async fn a_private_page_is_not_read_from_its_picture() {

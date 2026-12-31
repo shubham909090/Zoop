@@ -2731,8 +2731,12 @@ fn start() -> Result<()> {
         })
         .on_window_event(|w, event| {
             if live::is_window(w.label()) {
-                if let tauri::WindowEvent::Destroyed = event {
-                    live::gone(w.app_handle(), w.label());
+                match event {
+                    tauri::WindowEvent::CloseRequested { .. } => {
+                        live::closing(w.app_handle(), w.label());
+                    }
+                    tauri::WindowEvent::Destroyed => live::gone(w.app_handle(), w.label()),
+                    _ => {}
                 }
                 return;
             }

@@ -694,6 +694,7 @@ async fn answer(app: &App, id: &str, v: &V) -> Result<V> {
                 .checked_sub(waited)
                 .unwrap_or_else(Instant::now);
             let mut desk = desk.lock().await;
+            desk.spare_pictures(v["spare"] == true);
             let (text, picture, failed) = desk
                 .call_sent(sent, string(&v["name"]), &v["arguments"])
                 .await;
@@ -1343,7 +1344,7 @@ pub async fn on(app: &App, name: &str, v: &V) -> Result<V> {
     );
     let long = SECOND * 890;
     if v["tool"].is_object() {
-        let ask_for = json!({"do":"tool","agent":v["agent"],"name":v["tool"]["name"],"arguments":v["tool"]["arguments"],"waited":v["waited"]});
+        let ask_for = json!({"do":"tool","agent":v["agent"],"name":v["tool"]["name"],"arguments":v["tool"]["arguments"],"waited":v["waited"],"spare":v["spare"]});
         return ask(app, &id, &name, ask_for, long).await;
     }
     let command = if v["kind"] == "device" && v["action"] == "run" {

@@ -1244,12 +1244,21 @@ struct Asks {
     since: u64,
     /// Up to where it was told.
     seen: u64,
+    /// What it waits for, and the last step before it asked for that. Somebody who says "when I
+    /// click Save" does not mean the click of before.
+    wish: (String, u64),
     /// The app the person was in when it came. That is where they talk to the agent.
     home: String,
 }
 impl Asks {
     fn on(&self) -> bool {
         self.at.elapsed() < LASTS
+    }
+    /// It waits for this from now on, or still.
+    fn waits(&mut self, until: &str, n: u64) {
+        if self.wish.0 != until {
+            self.wish = (until.to_owned(), n);
+        }
     }
 }
 #[derive(Default)]
@@ -1400,7 +1409,7 @@ fn begin() -> Result<()> {
     b.steps.clear();
     b.n = 0;
     for a in b.asked.values_mut() {
-        (a.since, a.seen) = (0, 0);
+        (a.since, a.seen, a.wish.1) = (0, 0, 0);
     }
     drop(b);
     std::thread::spawn(move || {
@@ -1584,9 +1593,11 @@ pub async fn ask(v: &V, who: &str, name: &str, live: impl Fn() -> Result<()>) ->
     let new = {
         let mut b = book();
         let (n, home) = (b.n, b.app.clone());
+        let until = string(&v["until"]);
         match b.asked.get_mut(who).filter(|a| a.on()) {
             Some(a) => {
                 a.at = Instant::now();
+                a.waits(until, n);
                 false
             }
             None => {
@@ -1595,6 +1606,7 @@ pub async fn ask(v: &V, who: &str, name: &str, live: impl Fn() -> Result<()>) ->
                     name: name.to_owned(),
                     since: n,
                     seen: n,
+                    wish: (until.to_owned(), n),
                     home,
                 };
                 b.asked.insert(who.to_owned(), a);
@@ -1638,7 +1650,7 @@ pub async fn ask(v: &V, who: &str, name: &str, live: impl Fn() -> Result<()>) ->
                 .collect();
             let met = wish
                 .as_ref()
-                .and_then(|w| steps.iter().position(|s| w.is(s, false)));
+                .and_then(|w| steps.iter().position(|s| s.n > a.wish.1 && w.is(s, false)));
             let quiet = b.last.is_none_or(|t| t.elapsed() > ms(1800));
             let over = Instant::now() >= until;
             let ready = match &wish {
@@ -1932,6 +1944,25 @@ mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
 
+    #[test]
+    fn what_was_done_before_the_wish_is_not_it() {
+        let mut a = Asks {
+            at: Instant::now(),
+            name: String::new(),
+            since: 0,
+            seen: 3,
+            wish: (String::new(), 3),
+            home: String::new(),
+        };
+        a.waits("clicks Save", 7);
+        assert_eq!(a.wish.1, 7);
+        // Asked again, it goes on: what came while the agent was busy counts.
+        a.waits("clicks Save", 9);
+        assert_eq!(a.wish.1, 7);
+        a.waits("opens Excel", 9);
+        assert_eq!(a.wish.1, 9);
+    }
+
     /// A computer in a few lines: what is where, and one box with the cursor.
     #[derive(Default)]
     struct World {
@@ -2208,6 +2239,7 @@ mod tests {
             name: "PC".into(),
             since,
             seen: since,
+            wish: (String::new(), since),
             home: "Chat".into(),
         };
         {

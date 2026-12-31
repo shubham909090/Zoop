@@ -3,6 +3,8 @@
 const WEB_ADDRESS = /^https?:\/\/[A-Za-z0-9.\-[\]:]+(?:[/?#][!#$%&()*+,\-./0-9:;=?@A-Z_a-z~[\]]*)?$/;
 // A page of Windows Settings, like ms-settings:colors. Only its name, nothing that goes with it.
 const SETTINGS_PAGE = /^ms-settings:[a-z0-9-]{0,60}$/i;
+// The same on a Mac: x-apple.systempreferences:com.apple.Appearance-Settings.extension.
+const SETTINGS_PANE = /^x-apple\.systempreferences:[A-Za-z0-9._?=&-]{1,160}$/;
 export const controlActions = ['toggle','check','uncheck','expand','collapse','select','focus'] as const;
 type ControlAction = typeof controlActions[number];
 
@@ -61,7 +63,7 @@ export function navigation(r: Record<string, unknown>): Navigation {
         if(Object.keys(r).some(k=>!['op','action','windowId','expectedApp'].includes(k)))throw Error('Quit takes only a window ID and exact app name.');
         return {op:'window',windowId:field('windowId'),action,expectedApp:field('expectedApp')};
       }
-      if (action !== 'focus' && action !== 'restore' && action !== 'minimize') throw Error('Choose focus, restore or minimize.');
+      if (action !== 'focus' && action !== 'restore' && action !== 'minimize') throw Error('A window can only be focused, restored, minimized or quit this way. Nothing was done. For anything else click the button of that window, e.g. Maximize or Close.');
       return {op:'window', windowId:field('windowId'), action};
     }
     case 'launch': {
@@ -73,7 +75,7 @@ export function navigation(r: Record<string, unknown>): Navigation {
       // A folder of a Windows computer, or the folder of a file: it is shown, never run.
       if (typeof r.app === 'string' && r.app.length <= 1000 && /^[A-Za-z]:\\[^\p{Cc}\p{Cf}<>:"/|?*]*$/u.test(r.app))
         return { op: 'launch', app: r.app, ...(r.own === true ? { own: true as const } : {}), ...own };
-      if (typeof r.app === 'string' && SETTINGS_PAGE.test(r.app)) return { op: 'launch', app: r.app, ...show, ...own };
+      if (typeof r.app === 'string' && (SETTINGS_PAGE.test(r.app) || SETTINGS_PANE.test(r.app))) return { op: 'launch', app: r.app, ...show, ...own };
       const app = field('app').trim();
       if (!/^[\p{L}\p{N}][\p{L}\p{N} ._+&()'-]{0,95}$/u.test(app) || /\.\.|\.(exe|com|lnk|bat|cmd|ps1|app)$|^(pairkite|windowharbor)$/i.test(app))
         throw new Error('Use an installed application name without a path or arguments, or a full web address starting with https://.');

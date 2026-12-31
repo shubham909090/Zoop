@@ -309,7 +309,7 @@ fn app_of(pid: u32) -> String {
     name
 }
 /// "chrome.exe", as the list of windows calls it.
-fn exe(pid: u32) -> Option<String> {
+pub fn exe(pid: u32) -> Option<String> {
     use ::windows::Win32::{Foundation::CloseHandle, System::Threading::*};
     let mut path = [0u16; 1024];
     let mut n = path.len() as u32;

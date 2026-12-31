@@ -867,22 +867,67 @@ pub fn come(wid: usize) -> bool {
         r#type: INPUT_MOUSE,
         ..Default::default()
     };
-    unsafe {
-        SendInput(&[nothing], std::mem::size_of::<INPUT>() as i32);
-        if small() {
-            let _ = ShowWindowAsync(w, SW_RESTORE);
+    for again in [false, true] {
+        if again && !leave_start() {
+            break;
         }
-        let _ = SetForegroundWindow(w);
-    }
-    for _ in 0..30 {
-        if there() {
-            std::thread::sleep(std::time::Duration::from_millis(60));
-            beside::out_of_menu(wid);
-            return true;
+        unsafe {
+            SendInput(&[nothing], std::mem::size_of::<INPUT>() as i32);
+            if small() {
+                let _ = ShowWindowAsync(w, SW_RESTORE);
+            }
+            let _ = SetForegroundWindow(w);
         }
-        std::thread::sleep(std::time::Duration::from_millis(10));
+        for _ in 0..30 {
+            if there() {
+                std::thread::sleep(std::time::Duration::from_millis(60));
+                beside::out_of_menu(wid);
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
     }
     false
+}
+/// The Start menu and its search keep the front, whatever asks for it. Escape closes them. Not while
+/// a person uses them.
+fn leave_start() -> bool {
+    use ::windows::Win32::{
+        Foundation::HWND,
+        UI::Input::KeyboardAndMouse::{
+            INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP,
+            SendInput, VK_ESCAPE,
+        },
+    };
+    let (front, pid) = front();
+    if class(HWND(front as *mut _)) != "Windows.UI.Core.CoreWindow" || crate::tidy::at_work() {
+        return false;
+    }
+    let app = person::exe(pid).unwrap_or_default().to_lowercase();
+    const START: [&str; 4] = [
+        "searchhost.exe",
+        "startmenuexperiencehost.exe",
+        "searchapp.exe",
+        "searchui.exe",
+    ];
+    if !START.contains(&app.as_str()) {
+        return false;
+    }
+    let _own = crate::tidy::Own::new();
+    let key = |flags: KEYBD_EVENT_FLAGS| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: VK_ESCAPE,
+                dwFlags: flags,
+                ..Default::default()
+            },
+        },
+    };
+    let both = [key(KEYBD_EVENT_FLAGS(0)), key(KEYEVENTF_KEYUP)];
+    unsafe { SendInput(&both, std::mem::size_of::<INPUT>() as i32) };
+    std::thread::sleep(std::time::Duration::from_millis(80));
+    true
 }
 /// A window of the Explorer that comes from behind another one can have the keyboard on its frame.
 /// No key does anything there. A person would click between the files first.

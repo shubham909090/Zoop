@@ -720,14 +720,16 @@ impl Doer {
             {
                 a.remove("browser");
             }
-            let v = json!({"tool":{"name":tool,"arguments":args},"agent":self.agent});
+            let v = json!({"tool":{"name":tool,"arguments":args},"agent":self.agent,"spare":true});
             return match away(&self.app, on, v).await {
                 Ok(v) => (string(&v["text"]).to_owned(), v["failed"] == true),
                 Err(e) => (e.to_string(), true),
             };
         }
         let mut desk = self.desk.lock().await;
+        desk.spare_pictures(true);
         let (text, _, failed) = desk.call_sent(Instant::now(), tool, args).await;
+        desk.spare_pictures(false);
         (text, failed)
     }
     fn stopped(&self, tool: &str) -> Result<()> {

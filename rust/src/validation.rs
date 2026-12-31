@@ -29,6 +29,14 @@ pub fn settings_page(s: &str) -> bool {
     let plain = |b: u8| b.is_ascii_alphanumeric() || b == b'-';
     name.is_some() && s.len() <= 72 && s[12..].bytes().all(plain)
 }
+/// A page of a Mac's System Settings, like x-apple.systempreferences:com.apple.Appearance-Settings.extension.
+/// Same rule as src/shared/navigation.ts.
+#[allow(dead_code)]
+pub fn settings_pane(s: &str) -> bool {
+    let plain = |b: u8| b.is_ascii_alphanumeric() || b"._-?=&".contains(&b);
+    let page = s.strip_prefix("x-apple.systempreferences:");
+    page.is_some_and(|p| (1..=160).contains(&p.len()) && p.bytes().all(plain))
+}
 /// The full path of a folder or file on a Windows computer. Same rule as src/shared/navigation.ts.
 pub fn windows_path(s: &str) -> bool {
     let b = s.as_bytes();
@@ -112,6 +120,10 @@ fn only_plain_settings_pages() {
     ] {
         assert!(!settings_page(bad), "{bad}");
     }
+    let pane = |p: &str| settings_pane(&format!("x-apple.systempreferences:{p}"));
+    assert!(pane("com.apple.preference.security?Privacy_ScreenCapture"));
+    assert!(pane("com.apple.Appearance-Settings.extension"));
+    assert!(!pane("") && !pane("a b") && !pane("a/../b") && !settings_pane("x-apple.other:a"));
 }
 #[test]
 fn only_plain_web_addresses() {
