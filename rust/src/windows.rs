@@ -1168,6 +1168,12 @@ fn focused_text() -> Result<(Option<String>, String)> {
         Ok((value, on))
     }
 }
+/// The box with the cursor has these words in it. Never asked of a private one.
+pub fn box_has(words: &str) -> bool {
+    // A page writes some spaces as ones that do not break.
+    focused_text()
+        .is_ok_and(|(all, _)| all.is_some_and(|a| a.replace('\u{a0}', " ").contains(words)))
+}
 /// The text that is selected in the box with the cursor.
 pub fn selection() -> Result<String> {
     let (_, on) = focused_text()?;

@@ -105,7 +105,7 @@ const pages = {
     <button onclick="did('boxes '+[e.innerText.trim().split(/\\n+/).slice(-2).join(' / '),t.value.replace(/\\n/g,' / '),c.value,f.value].join(' ; '))">Send</button>`,
   // As on X, LinkedIn or YouTube: the page only knows of text that it saw being typed.
   '/post': `<title>New post</title><style>[contenteditable]{border:1px solid;padding:8px;margin:6px}</style><h1>New post</h1><div id=a contenteditable role=textbox aria-label=Headline>untitled</div><div id=b contenteditable role=textbox aria-multiline=true aria-label=Story><p><br></p></div><div id=d contenteditable role=textbox aria-label=Tags></div><p><label>Place <input id=f></label>
-<button onclick="did('post '+[a,b,d,f].map((e)=>e.heard??'nothing').join(' ; '))">Publish</button><script>for(const e of [a,b,d,f])e.addEventListener('input',()=>{e.heard=(e.value??e.innerText).trim().split(/\\n+/).join(' / ')})</script>`,
+<button onclick="did('post '+[a,b,d,f].map((e)=>e.heard??'nothing').join(' ; '))">Publish</button><script>addEventListener('input',({target:e})=>{if(location.search=='?busy'&&!window.was&&e.innerText.length>300){window.was=1;for(const t=Date.now();Date.now()-t<700;);const o=e;e=o.cloneNode(true);o.replaceWith(e);e.focus();getSelection().selectAllChildren(e);getSelection().collapseToEnd()}e.heard=(e.value??e.innerText).trim().split(/\\n+/).join(' / ')})</script>`,
   '/letter': `<title>Letter</title><h1>Letter</h1><p><label>Notes<br><textarea rows=5 cols=50>Ring twice.\nLeave it at the back door.\nCall before Monday.</textarea></label>
 <div contenteditable role=textbox aria-multiline=true aria-label=Letter style="border:1px solid;padding:8px"><p>Dear Ben,</p><p>see you on <b>Monday</b> at noon.</p><p>Ana</p></div><button onclick="did('letter '+[...document.querySelectorAll('[contenteditable] p')].map(x=>x.textContent.replace(/\\s/g,' ')).join(' / ')+' | '+document.querySelector('textarea').value.split('\\n').join(' / '))">Send</button>`,
   // Its message comes when the next step is on its way.
@@ -315,6 +315,17 @@ await job('boxes that a page draws itself', async () => {
   cli('click', ref('Publish'));
   need(await until(() => done.filter((d) => d.startsWith('post ')).length > 1), 'nothing was published the second time');
   need(done.at(-1) === right, `the page knows after set-value: ${done.at(-1)}`);
+});
+
+// LinkedIn does it when its button to proofread appears.
+await job('a long text, and the page is busy and puts another box in its place', async () => {
+  const lines = Array.from({ length: 12 }, (_, i) => `${i + 1}. The lamp shop has a new lamp, and it is it's brightest one so far this year.`);
+  await call('open_website', { url: `${site}/post?busy` });
+  const r = await call('type_text', { control: 'Story', text: lines.join('\n') });
+  need(!r.failed, 'it stopped');
+  await call('click', { control: 'Publish' });
+  need(await has('post '), 'nothing was published');
+  need(done.at(-1) === `post nothing ; ${lines.join(' / ')} ; nothing ; nothing`, `the page knows: ${done.at(-1)}`);
 });
 
 await job('change a few words of a letter on a page', async () => {

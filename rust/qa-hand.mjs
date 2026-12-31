@@ -102,8 +102,14 @@ async function used(turn) {
 async function use(turn) {
   const at = {}, get = (name) => {
     const here = join(box, `got-${name}`);
-    rmSync(here, { force: true });
-    return !zoop('on', other, 'files', 'fetch', far + name, here).refused && readFileSync(here, 'utf8');
+    // The other one writes some of them all the time, and a file that changes on the way is refused.
+    for (let i = 0; i < 4; i++) {
+      rmSync(here, { force: true });
+      const said = zoop('on', other, 'files', 'fetch', far + name, here);
+      if (!said.refused) return readFileSync(here, 'utf8');
+      if (!/changed while copying/.test(JSON.stringify(said))) return false;
+    }
+    return false;
   };
   await job(`${me} shows the screen of ${other}, with the mouse and keyboard in hand`, async () => {
     Object.assign(at, JSON.parse(await until(() => get(`ready-${turn}.json`), 600, 'the other one is not ready')));

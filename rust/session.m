@@ -640,6 +640,21 @@ int zoop_focus_same(const void *mark) {
         return focused && CFEqual((__bridge CFTypeRef)focused, (CFTypeRef)mark);
     }
 }
+// The text box with the cursor has these words in it. Never asked of a password.
+int zoop_box_has(const char *words) {
+    @autoreleasepool {
+        id focused = AXIsProcessTrusted() ? zoop_cursor() : nil;
+        if (!focused) return 0;
+        AXUIElementRef box = (__bridge AXUIElementRef)focused;
+        NSString *part = @(words ?: ""), *role = zoop_attr(box,kAXRoleAttribute);
+        if (!part.length || ![@[@"AXTextArea",@"AXTextField",@"AXComboBox"] containsObject:role ?: @""] ||
+            [zoop_attr(box,kAXSubroleAttribute) isEqual:@"AXSecureTextField"]) return 0;
+        NSString *all = zoop_attr(box,kAXValueAttribute);
+        // A page writes some spaces as ones that do not break.
+        return [all isKindOfClass:NSString.class] &&
+            [[all stringByReplacingOccurrencesOfString:@"\u00a0" withString:@" "] containsString:part];
+    }
+}
 void zoop_focus_release(const void *mark) { if (mark) CFRelease((CFTypeRef)mark); }
 
 // A box for the name of a file opens with the name selected and its ending (".txt") not. What is

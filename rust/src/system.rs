@@ -218,6 +218,14 @@ fn pieces(text: &str) -> Vec<String> {
     out.retain(|p| !p.is_empty());
     out
 }
+/// Asks again for a moment. An app that is busy, or a page that draws itself anew, does not always
+/// say where the cursor is, and that does not mean that it is gone. Nothing is typed meanwhile.
+fn surely(yes: impl Fn() -> bool) -> bool {
+    [0, 20, 40, 80, 160, 300, 400, 500].into_iter().any(|ms| {
+        std::thread::sleep(Duration::from_millis(ms));
+        yes()
+    })
+}
 /// Where the cursor is, to see later whether it is still there.
 #[cfg(target_os = "macos")]
 struct Mark(*const std::ffi::c_void);
@@ -227,7 +235,15 @@ impl Mark {
         unsafe extern "C" {
             fn zoop_focus_mark() -> *const std::ffi::c_void;
         }
-        Self(unsafe { zoop_focus_mark() })
+        let at = std::cell::Cell::new(std::ptr::null());
+        surely(|| {
+            at.set(unsafe { zoop_focus_mark() });
+            !at.get().is_null()
+        });
+        Self(at.get())
+    }
+    fn known(&self) -> bool {
+        !self.0.is_null()
     }
     fn same(&self) -> bool {
         unsafe extern "C" {
@@ -250,11 +266,90 @@ struct Mark(Option<windows::Focus>);
 #[cfg(windows)]
 impl Mark {
     fn new() -> Self {
-        Self(windows::Focus::new())
+        let at = std::cell::RefCell::new(None);
+        surely(|| {
+            *at.borrow_mut() = windows::Focus::new();
+            at.borrow().is_some()
+        });
+        Self(at.into_inner())
+    }
+    fn known(&self) -> bool {
+        self.0.is_some()
     }
     fn same(&self) -> bool {
         unlocked() && self.0.as_ref().is_some_and(|f| f.same())
     }
+}
+/// The box that is typed into. Some pages put a new one in its place while somebody types, with all
+/// that was typed and the cursor in it. A person does not notice, and it is the same box here.
+struct Spot {
+    mark: std::cell::RefCell<Mark>,
+    place: Option<[f64; 4]>,
+    /// The end of what went in last, and of the line before it.
+    said: std::cell::RefCell<(String, String)>,
+}
+impl Spot {
+    fn new() -> Self {
+        Self {
+            mark: Mark::new().into(),
+            place: cursor_frame(),
+            said: Default::default(),
+        }
+    }
+    fn typed(&self, piece: &str) {
+        let end = &mut self.said.borrow_mut().0;
+        end.push_str(piece);
+        while end.chars().count() > 20 {
+            end.remove(0);
+        }
+    }
+    fn next_line(&self) {
+        let (now, before) = &mut *self.said.borrow_mut();
+        if now.trim().chars().count() >= Self::ENOUGH {
+            *before = std::mem::take(now);
+        }
+        now.clear();
+    }
+    const ENOUGH: usize = 8;
+    /// `ready` is asked about a new box as about the first one.
+    fn same(&self, ready: impl Fn() -> bool) -> bool {
+        if self.mark.borrow().same() {
+            return true;
+        }
+        let said = self.said.borrow();
+        let Some(end) = [&said.0, &said.1]
+            .map(|s| s.trim())
+            .into_iter()
+            .find(|s| s.chars().count() >= Self::ENOUGH)
+        else {
+            return false;
+        };
+        let new = Mark::new();
+        let is = self.place.zip(cursor_frame()).is_some_and(in_place) && box_has(end);
+        if !(is && ready() && new.same()) {
+            return false;
+        }
+        self.mark.replace(new);
+        true
+    }
+}
+/// A box in the place of another: as wide, at the same left side, and over it. It can have grown.
+fn in_place((was, is): ([f64; 4], [f64; 4])) -> bool {
+    let near = |i: usize| (was[i] - is[i]).abs() <= 4.;
+    let over = (was[1] + was[3]).min(is[1] + is[3]) - was[1].max(is[1]);
+    near(0) && near(2) && over > 0. && over >= 0.5 * was[3].min(is[3])
+}
+/// The box with the cursor has these words in it.
+fn box_has(words: &str) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        unsafe extern "C" {
+            fn zoop_box_has(words: *const std::ffi::c_char) -> i32;
+        }
+        std::ffi::CString::new(words).is_ok_and(|w| unsafe { zoop_box_has(w.as_ptr()) } == 1)
+    }
+    #[cfg(windows)]
+    windows::box_has(words)
 }
 /// What has the cursor.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -444,9 +539,10 @@ pub fn type_block(
     const REFUSED: &str = "the system refused the keys";
     let wait = |ms| std::thread::sleep(Duration::from_millis(ms));
     let sheet = how == Block::Cells;
-    let start = Mark::new();
+    let start = Spot::new();
     // Lines all go into the box they began in. A sheet moves the cursor itself, in its window.
-    let here = |first: bool| go() && ready(first) && (sheet || start.same());
+    let still = |first: bool| ready(first) && (sheet || start.same(|| ready(first)));
+    let here = |first: bool| surely(|| !go() || still(first)) && go();
     let all = if cfg!(windows) { "ctrl+a" } else { "cmd+a" };
     if how == (Block::Lines { over: true }) {
         for key in [all, "delete"] {
@@ -467,13 +563,15 @@ pub fn type_block(
             // A sheet opens the cell at the first key. What it opened takes the others.
             if sheet && let Some(first) = cell.chars().next() {
                 let (first, more) = cell.split_at(first.len_utf8());
-                if let (_, Some(why)) = type_text(pid, first, || here(done == 0), &go) {
+                if let (_, Some(why)) = type_text(pid, first, || ready(done == 0), &go) {
                     return (done, Some(why));
                 }
                 wait(70);
                 rest = more;
             }
-            if let (_, Some(why)) = type_text(pid, rest, || here(false), &go) {
+            let own = sheet.then(Spot::new);
+            let spot = own.as_ref().unwrap_or(&start);
+            if let (_, Some(why)) = type_at(pid, rest, spot, || ready(false), &go) {
                 return (done, Some(why));
             }
             done += 1;
@@ -492,7 +590,7 @@ pub fn type_block(
             }
             wait(60);
             // In a form the cursor is in the next box now, and nothing more belongs there.
-            if done < cells && cursor() != Place::Page && !start.same() {
+            if done < cells && !surely(|| cursor() == Place::Page || start.same(|| false)) {
                 return (
                     done,
                     Some("this is a form and no sheet, so fill one box at a time"),
@@ -502,6 +600,7 @@ pub fn type_block(
         if i + 1 == rows.len() {
             break;
         }
+        start.next_line();
         // Back to the first column, one row down. Return would send what is in a chat.
         let keys = match sheet {
             true => std::iter::once("down")
@@ -530,6 +629,15 @@ pub fn type_text(
     ready: impl Fn() -> bool,
     go: impl Fn() -> bool,
 ) -> (usize, Option<&'static str>) {
+    type_at(pid, text, &Spot::new(), ready, go)
+}
+fn type_at(
+    pid: u32,
+    text: &str,
+    spot: &Spot,
+    ready: impl Fn() -> bool,
+    go: impl Fn() -> bool,
+) -> (usize, Option<&'static str>) {
     #[cfg(target_os = "macos")]
     let post = |p: &str| {
         unsafe extern "C" {
@@ -542,15 +650,18 @@ pub fn type_text(
         let _ = pid;
         windows::type_text
     };
-    let mark = Mark::new();
     // The checks run after the mark, so focus cannot move between them unseen.
-    if !ready() {
-        return (0, Some("keyboard focus moved"));
+    let moved = || match Mark::new().known() {
+        true => "keyboard focus moved",
+        false => "the app does not say where the cursor is",
+    };
+    if !surely(|| !go() || ready()) {
+        return (0, Some(moved()));
     }
     let mut typed = 0;
     for p in pieces(text) {
-        if !mark.same() {
-            return (typed, Some("keyboard focus moved"));
+        if !surely(|| !go() || spot.same(&ready)) {
+            return (typed, Some(moved()));
         }
         if !go() {
             return (typed, Some("the session changed, or the user took over"));
@@ -558,6 +669,7 @@ pub fn type_text(
         if !post(&p) {
             return (typed, Some("the system refused the keys"));
         }
+        spot.typed(&p);
         typed += p.chars().count();
         std::thread::sleep(std::time::Duration::from_millis(8));
     }
@@ -1012,6 +1124,28 @@ mod tests {
         assert_eq!(f(".txt", Some(".txt")), ".txt");
         assert_eq!(f("界", Some(".txt")), "界");
         assert_eq!(f("Bill.txt", None), "Bill.txt");
+    }
+    #[test]
+    fn a_question_without_an_answer_is_asked_again() {
+        let asked = std::cell::Cell::new(0);
+        let at = |n| {
+            asked.set(asked.get() + 1);
+            asked.get() == n
+        };
+        assert!(super::surely(|| at(1)) && asked.get() == 1);
+        assert!(super::surely(|| at(4)) && asked.get() == 4);
+        assert!(!super::surely(|| at(0)) && asked.get() < 20);
+    }
+    #[test]
+    fn a_box_in_the_place_of_another() {
+        let was = [100., 200., 500., 300.];
+        let is = |x, y, w, h| super::in_place((was, [x, y, w, h]));
+        assert!(
+            is(100., 200., 500., 300.) && is(101., 150., 500., 420.) && is(100., 260., 500., 240.)
+        );
+        // The next one, a wider one, one beside it, and one inside.
+        assert!(!is(100., 510., 500., 300.) && !is(100., 200., 700., 300.));
+        assert!(!is(620., 200., 500., 300.) && !is(120., 220., 300., 40.));
     }
     #[test]
     fn typing_goes_in_short_pieces() {
