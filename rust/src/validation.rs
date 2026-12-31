@@ -165,6 +165,36 @@ fn only_adds(wanted: &str, app: &str) -> bool {
         && own.iter().all(|w| asked.contains(w))
         && asked.iter().all(|w| own.contains(w) || AROUND.contains(w))
 }
+/// "cmd" and "powershell" are programs that come with Windows, before any app with that in its name.
+#[allow(dead_code)]
+pub fn of_windows(name: &str, apps: &[(String, String)]) -> Option<String> {
+    let name = name.trim().to_lowercase();
+    let its = format!(r"\{}.exe", name.trim_end_matches(".exe"));
+    // Its folder System32.
+    const SYSTEM: &str = "{1ac14e77-02e7-4e5d-b744-2eb1ae5198b7}";
+    if apps.iter().any(|(n, _)| n.to_lowercase() == name) {
+        return None;
+    }
+    let of_it = |(_, id): &&(String, String)| {
+        let id = id.to_lowercase();
+        id.starts_with(SYSTEM) && id.ends_with(&its)
+    };
+    apps.iter().find(of_it).map(|(n, _)| n.clone())
+}
+#[test]
+fn cmd_is_the_one_of_windows() {
+    const SYSTEM: &str = "{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}";
+    let apps = [
+        ("Git CMD", r"{6D809377}\Git\git-cmd.exe".to_owned()),
+        ("Perl (command line)", r"{D65231B0}\cmd.exe".to_owned()),
+        ("Command Prompt", format!(r"{SYSTEM}\cmd.exe")),
+        ("Notepad", format!(r"{SYSTEM}\notepad.exe")),
+    ]
+    .map(|(n, id)| (n.to_owned(), id));
+    assert_eq!(of_windows("cmd", &apps).as_deref(), Some("Command Prompt"));
+    assert_eq!(of_windows("Notepad", &apps), None);
+    assert_eq!(of_windows("git", &apps), None);
+}
 /// The installed app a loose name means: "chrome" is Google Chrome, "vs code" is Visual Studio Code.
 #[cfg_attr(windows, allow(dead_code))] // there the app looks names up, not the command line
 pub fn pick(name: &str, apps: &[String]) -> Result<String> {

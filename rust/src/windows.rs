@@ -81,7 +81,9 @@ fn own(name: &str) -> bool {
 pub fn launch(name: &str) -> Result<String> {
     let apps = apps()?;
     let names: Vec<String> = apps.iter().map(|(name, _)| name.clone()).collect();
-    let found = validation::pick(name, &names).or_else(|e| {
+    let found =
+        validation::of_windows(name, &apps).map_or_else(|| validation::pick(name, &names), Ok);
+    let found = found.or_else(|e| {
         // Windows in another language: Calculator is "Rechner" there, its id stays the same.
         let part = match name.to_lowercase().as_str() {
             "settings" => "immersivecontrolpanel".into(),
