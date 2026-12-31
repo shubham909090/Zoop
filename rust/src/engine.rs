@@ -692,6 +692,8 @@ struct Window {
     twice: HashMap<String, Option<String>>,
     /// The text fields in combo boxes, by the ref of the box.
     fields: HashMap<String, String>,
+    /// The boxes of a page that may only hear of keys, by ref, and whether that is sure.
+    drawn: HashMap<String, bool>,
     /// The items of a list that were chosen when it was read, by ref.
     chosen: HashSet<String>,
     /// The cells of a spreadsheet, by ref.
@@ -2463,8 +2465,12 @@ impl Engine {
         #[cfg(target_os = "macos")]
         let copies =
             (r["key"] == "cmd+c" && r["copies"].is_i64()).then(crate::tidy::native::copies);
-        #[cfg_attr(windows, allow(unused_mut))]
         let mut done = Box::pin(self.one_inner(r)).await;
+        if let Ok(v) = &done
+            && let Some(reference) = v["byKeys"].as_str()
+        {
+            done = Box::pin(self.by_keys(r, string(&v["windowId"]), reference)).await;
+        }
         // Finder takes a moment to copy. The paste after it is only for this copy.
         #[cfg(target_os = "macos")]
         if let (Some(before), Ok(v)) = (copies, &mut done) {
@@ -2485,6 +2491,33 @@ impl Engine {
             }
         }
         done
+    }
+    /// Types the text over all that is in the box, as a person does. The page hears of that.
+    async fn by_keys(&self, r: &V, id: &str, reference: &str) -> Result<V> {
+        let press = |more: V| {
+            let mut p = r.clone();
+            for k in ["ref", "text"] {
+                p.as_object_mut().unwrap().remove(k);
+            }
+            p["op"] = json!("press");
+            p["windowId"] = json!(id);
+            for (k, v) in more.as_object().unwrap() {
+                p[k] = v.clone();
+            }
+            p
+        };
+        let all = ["ctrl+a", "cmd+a"][usize::from(cfg!(target_os = "macos"))];
+        self.one_inner(&press(json!({"key":all,"into":reference})))
+            .await?;
+        let text = string(&r["text"]).replace("\r\n", "\n");
+        let what = match text.as_str() {
+            "" => json!({"key":"backspace"}),
+            t if t.contains('\n') => json!({"block":t,"as":"lines"}),
+            t => json!({"text":t}),
+        };
+        let mut done = self.one_inner(&press(what)).await?;
+        done["method"] = json!("keys");
+        Ok(done)
     }
     pub fn step(&self) -> Step<'_> {
         Step::new(self)
@@ -3517,6 +3550,10 @@ impl Engine {
                     }
                     w.together = rows::chosen_together(&d["tree"]);
                     w.fields = rows::field_inside(&d["tree"]);
+                    w.drawn = match w.page && !crate::validation::canvas(&owner.1) {
+                        true => rows::drawn_boxes(&d["tree"]),
+                        false => Default::default(),
+                    };
                     w.twice = if cfg!(windows) {
                         rows::pressed_twice(&d["tree"])
                     } else {
@@ -4729,6 +4766,10 @@ impl Engine {
                 let text = r["text"].as_str().context("Invalid text")?;
                 ensure!(text.len() <= 131072 && !text.contains('\0'));
                 let reference = w.fields.get(reference).map_or(reference, String::as_str);
+                let drawn = w.drawn.get(reference).copied();
+                if drawn == Some(true) && panel.is_none() {
+                    return Ok(json!({"byKeys":reference,"windowId":id}));
+                }
                 if w.webkit {
                     let quiet = ["focus", reference, "--timeout-ms=2000"];
                     let front = ["focus", reference, "--headed", "--timeout-ms=2000"];
@@ -4742,6 +4783,14 @@ impl Engine {
                 }
                 let args = ["set-value", reference, "--stdin", ref_timeout];
                 let done = self.desktop(&home, &args, text).await;
+                if drawn == Some(false) && done.is_ok() && !text.is_empty() && panel.is_none() {
+                    let root = format!("--root={reference}");
+                    let look = ["snapshot", &selector, &root, "--timeout-ms=2000"];
+                    let now = self.desktop(&home, &look, "").await;
+                    if now.is_ok_and(|d| rows::has_parts(&d["tree"])) {
+                        return Ok(json!({"byKeys":reference,"windowId":id}));
+                    }
+                }
                 #[cfg(target_os = "macos")]
                 if !cfg!(test) && done.is_ok() && !browser(&owner.1) {
                     let _own = crate::tidy::Own::new();
@@ -4936,6 +4985,7 @@ impl Engine {
     }
     pub async fn run(&self, r: &V) -> Result<V> {
         self.check()?;
+        crate::startup::in_use();
         let op = string(&r["op"]);
         if op == "terminal" {
             let _guard = self.terminal.try_lock().context("Terminal busy")?;

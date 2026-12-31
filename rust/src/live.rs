@@ -437,6 +437,7 @@ fn pointer() -> Option<(f64, f64)> {
 /// Answers one request of a viewer: what is new on the screen, as soon as there is something.
 /// `ok` says whether it may still see it.
 pub async fn look(view: Shared, v: &V, ok: impl Fn() -> Result<()>) -> Result<V> {
+    startup::in_use();
     let came = Instant::now();
     let mut live = view.live.clone().lock_owned().await;
     let first = v["first"] == true || live.n == 0;

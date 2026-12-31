@@ -142,23 +142,57 @@ fn keep_awake(on: bool) {
 }
 #[cfg(windows)]
 fn keep_awake(on: bool) {
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn SetThreadExecutionState(flags: u32) -> u32;
-    }
-    // Windows remembers it for the thread that asked, so that one has to stay.
-    static ASK: std::sync::LazyLock<std::sync::mpsc::Sender<bool>> =
-        std::sync::LazyLock::new(|| {
-            let (tx, rx) = std::sync::mpsc::channel();
-            std::thread::spawn(move || {
-                while let Ok(on) = rx.recv() {
-                    unsafe { SetThreadExecutionState(0x8000_0000 | u32::from(on)) };
-                }
-            });
-            tx
-        });
-    let _ = ASK.send(on);
+    let _ = ASK.send(Some(on));
 }
+/// After the last step the screen may go dark again.
+const LIT: Duration = Duration::from_secs(180);
+/// An agent works here, or somebody at another computer does. Nobody touches the mouse then, so the
+/// screen would go dark in the middle of it, and the computer lock itself.
+pub fn in_use() {
+    static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+    let mut last = LAST.lock().unwrap();
+    if cfg!(test) || last.is_some_and(|t| t.elapsed() < LIT / 6) {
+        return;
+    }
+    *last = Some(std::time::Instant::now());
+    #[cfg(target_os = "macos")]
+    {
+        unsafe extern "C" {
+            fn zoop_keep_lit(seconds: f64);
+        }
+        unsafe { zoop_keep_lit(LIT.as_secs_f64()) }
+    }
+    #[cfg(windows)]
+    let _ = ASK.send(None);
+}
+/// Whether the computer has to stay awake, or that it is in use now. Windows remembers it for the
+/// thread that asked, so that one has to stay.
+#[cfg(windows)]
+static ASK: std::sync::LazyLock<std::sync::mpsc::Sender<Option<bool>>> =
+    std::sync::LazyLock::new(|| {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn SetThreadExecutionState(flags: u32) -> u32;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            use std::sync::mpsc::RecvTimeoutError::Disconnected;
+            let (mut awake, mut lit) = (false, false);
+            loop {
+                // It never waits for ever: that costs nothing once an hour.
+                let wait = if lit { LIT } else { Duration::from_secs(3600) };
+                match rx.recv_timeout(wait) {
+                    Ok(Some(on)) => awake = on,
+                    Ok(None) => lit = true,
+                    Err(Disconnected) => return,
+                    Err(_) => lit = false,
+                }
+                let system = u32::from(awake || lit);
+                unsafe { SetThreadExecutionState(0x8000_0000 | system | u32::from(lit) << 1) };
+            }
+        });
+        tx
+    });
 #[cfg(target_os = "macos")]
 #[test]
 fn the_login_item_starts_it_hidden() {

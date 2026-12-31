@@ -103,6 +103,9 @@ const pages = {
   '/boxes': `<title>Boxes</title><h1>Boxes</h1><div id=e contenteditable role=textbox aria-multiline=true aria-label="Report" style="border:1px solid;height:120px;overflow:auto">${Array.from({ length: 12 }, (_, i) => `<p>Row ${i}</p>`).join('')}</div>
     <label>Area<br><textarea id=t rows=4>One\nTwo</textarea></label> <label>City <input id=c value=Nash></label> <label>Plate <input id=f value=ABCD maxlength=4></label>
     <button onclick="did('boxes '+[e.innerText.trim().split(/\\n+/).slice(-2).join(' / '),t.value.replace(/\\n/g,' / '),c.value,f.value].join(' ; '))">Send</button>`,
+  // As on X, LinkedIn or YouTube: the page only knows of text that it saw being typed.
+  '/post': `<title>New post</title><style>[contenteditable]{border:1px solid;padding:8px;margin:6px}</style><h1>New post</h1><div id=a contenteditable role=textbox aria-label=Headline>untitled</div><div id=b contenteditable role=textbox aria-multiline=true aria-label=Story><p><br></p></div><div id=d contenteditable role=textbox aria-label=Tags></div><p><label>Place <input id=f></label>
+<button onclick="did('post '+[a,b,d,f].map((e)=>e.heard??'nothing').join(' ; '))">Publish</button><script>for(const e of [a,b,d,f])e.addEventListener('input',()=>{e.heard=(e.value??e.innerText).trim().split(/\\n+/).join(' / ')})</script>`,
   '/letter': `<title>Letter</title><h1>Letter</h1><p><label>Notes<br><textarea rows=5 cols=50>Ring twice.\nLeave it at the back door.\nCall before Monday.</textarea></label>
 <div contenteditable role=textbox aria-multiline=true aria-label=Letter style="border:1px solid;padding:8px"><p>Dear Ben,</p><p>see you on <b>Monday</b> at noon.</p><p>Ana</p></div><button onclick="did('letter '+[...document.querySelectorAll('[contenteditable] p')].map(x=>x.textContent.replace(/\\s/g,' ')).join(' / ')+' | '+document.querySelector('textarea').value.split('\\n').join(' / '))">Send</button>`,
   // Its message comes when the next step is on its way.
@@ -296,6 +299,22 @@ await job('several lines into a box that Enter sends', async () => {
   await call('press_key', { key: 'enter' });
   need(await has('sent '), 'it was not sent');
   need(done.includes('sent Hello Ana / see you at five sharp'), `something else was sent: ${done.at(-1)}`);
+});
+
+await job('boxes that a page draws itself', async () => {
+  const right = 'post Lamp shop ; We open on Monday. / Come and see us. ; lamps ; Graz';
+  await call('open_website', { url: `${site}/post` });
+  for (const [control, text] of [['Headline', 'Lamp shop'], ['Story', 'We open on Monday.\nCome and see us.'], ['Tags', 'lamps'], ['Place', 'Graz']]) await call('type_text', { control, text });
+  await call('click', { control: 'Publish' });
+  need(await has('post '), 'nothing was published');
+  need(done.at(-1) === right, `the page knows: ${done.at(-1)}`);
+  // The same with the plain commands.
+  await call('open_website', { url: `${site}/post?again` });
+  const id = windows().find((w) => /^New post/.test(w.title))?.windowId, ref = (name) => JSON.parse(cli('snapshot', id, '--query', name)).controls.find((c) => c.name === name && c.ref).ref;
+  for (const [name, text] of [['Headline', 'Lamp shop'], ['Story', 'We open on Monday.\nCome and see us.'], ['Tags', 'lamps'], ['Place', 'Graz']]) cli('set-value', ref(name), text);
+  cli('click', ref('Publish'));
+  need(await until(() => done.filter((d) => d.startsWith('post ')).length > 1), 'nothing was published the second time');
+  need(done.at(-1) === right, `the page knows after set-value: ${done.at(-1)}`);
 });
 
 await job('change a few words of a letter on a page', async () => {

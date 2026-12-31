@@ -227,6 +227,36 @@ pub fn field_inside(tree: &V) -> HashMap<String, String> {
     }
     out
 }
+/// There is something in it that is a part of its own.
+pub fn has_parts(tree: &V) -> bool {
+    let inside = tree["children"].as_array();
+    inside.is_some_and(|all| !all.is_empty())
+}
+/// The text boxes of a page that it draws itself, as for posts and mails: text that is put into one
+/// directly is seen on the screen, but the page does not hear of it and leaves it out. A plain box
+/// has nothing inside it. False for an empty one, which only shows what it is once it has text.
+pub fn drawn_boxes(tree: &V) -> HashMap<String, bool> {
+    fn go(n: &V, page: bool, out: &mut HashMap<String, bool>) {
+        let kind = role(n);
+        let page = page || matches!(kind.as_str(), "webarea" | "document");
+        let inside = n["children"].as_array().map_or(&[][..], Vec::as_slice);
+        if page
+            && (kind.contains("textfield") || kind == "textarea")
+            && let Some(r) = n["ref_id"].as_str()
+        {
+            let value = string(&n["value"]);
+            if !inside.is_empty() || value == "\n" {
+                out.insert(r.to_owned(), true);
+            } else if value.is_empty() {
+                out.insert(r.to_owned(), false);
+            }
+        }
+        inside.iter().for_each(|c| go(c, page, out));
+    }
+    let mut out = HashMap::new();
+    go(tree, false, &mut out);
+    out
+}
 /// Where to click on such an item: the first words in it that are not on a button or link of
 /// their own, and the middle of them on the screen. Without a place: it is out of view.
 pub fn words_in(item: &V) -> Option<(String, Option<(i64, i64)>)> {
@@ -969,6 +999,26 @@ mod tests {
             field_inside(&tree),
             [("@1".to_owned(), "@2".to_owned())].into()
         );
+    }
+    #[test]
+    fn a_box_that_the_page_draws_itself_is_told_from_a_plain_one() {
+        // As Chrome tells them on a Mac: a plain box has nothing inside it, full or not.
+        let field = |id: &str, value: &str, inside: V| json!({"role":"textfield","ref_id":id,"value":value,"children":inside});
+        let words = json!([{"role":"statictext","name":"old words"}]);
+        let page = json!([
+            field("@1", "", V::Null),
+            field("@2", "old words", V::Null),
+            field("@3", "one\ntwo", json!([])),
+            field("@4", "Write here", words.clone()),
+            field("@5", "\n", V::Null),
+            field("@6", "old words", words.clone())
+        ]);
+        let tree = json!({"role":"window","children":[
+            field("@7", "example.com", words),
+            {"role":"group","children":[{"role":"webarea","children":page}]}]});
+        let want = [("@1", false), ("@4", true), ("@5", true), ("@6", true)];
+        let want: HashMap<_, _> = want.map(|(r, sure)| (r.to_owned(), sure)).into();
+        assert_eq!(drawn_boxes(&tree), want);
     }
     #[test]
     fn an_item_that_windows_clicks_twice_is_clicked_on_its_words() {

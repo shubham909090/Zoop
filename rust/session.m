@@ -40,6 +40,13 @@ void zoop_keep_awake(int on) {
         held = 0;
     }
 }
+void zoop_keep_lit(double seconds) {
+    static IOPMAssertionID held = 0;
+    IOPMAssertionID was = held;
+    held = 0;
+    IOPMAssertionCreateWithDescription(kIOPMAssertPreventUserIdleDisplaySleep, CFSTR("Zoop: somebody works on this computer"), NULL, NULL, NULL, seconds, kIOPMAssertionTimeoutActionRelease, &held);
+    if (was) IOPMAssertionRelease(was);
+}
 int zoop_locked(void) {
     NSDictionary *s = CFBridgingRelease(CGSessionCopyCurrentDictionary());
     // Without a session on the screen another user has it.
