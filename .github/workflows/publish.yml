@@ -50,6 +50,11 @@ jobs:
       - name: Publish to the MCP Registry
         if: env.LIVE != 'no'
         run: |
+          # npm checks a new version for some minutes before anybody can fetch it.
+          for i in $(seq 1 60); do
+            curl -sf -o /dev/null "https://registry.npmjs.org/@zoophq%2fcli/${TAG#zoop-v}" && break
+            sleep 20
+          done
           curl -sL "https://github.com/modelcontextprotocol/registry/releases/latest/download/mcp-publisher_linux_amd64.tar.gz" | tar xz mcp-publisher
           ./mcp-publisher login github-oidc
           ./mcp-publisher publish
