@@ -4969,6 +4969,7 @@ impl Engine {
         if matches!(op, "batch" | "flow" | "launch") {
             self.way.lock().unwrap().clear();
         }
+        let _front = follow::Bringing::begin(r);
         let done = match op {
             "tidy" => self.tidy(r).await,
             "flow" => self.flow(r).await,

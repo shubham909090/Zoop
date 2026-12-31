@@ -39,24 +39,40 @@ static SHELF: Mutex<Option<V>> = Mutex::new(None);
 fn file() -> Result<PathBuf> {
     Ok(profile()?.join("routines.json"))
 }
-fn load() -> V {
-    let read = || -> Result<V> { Ok(serde_json::from_slice(&fs::read(file()?)?)?) };
-    let mut v = read().unwrap_or_default();
+fn load() -> Result<V> {
+    let file = file()?;
+    let mut v: V = match fs::read(&file) {
+        // Not one of them is lost because of a file that cannot be read.
+        Ok(all) => serde_json::from_slice(&all).or_else(|_| {
+            let aside = file.with_extension(format!("damaged-{}.json", now()));
+            fs::rename(&file, aside).map(|()| V::Null)
+        })?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => V::Null,
+        Err(e) => return Err(e).context("The routines cannot be read right now. Try again."),
+    };
+    if !v.is_object() {
+        v = json!({});
+    }
     for k in ["routines", "rules"] {
         if !v[k].is_array() {
-            v = json!({"routines":v["routines"].as_array().cloned().unwrap_or_default(),"rules":v["rules"].as_array().cloned().unwrap_or_default()});
+            v[k] = json!([]);
         }
     }
-    v
+    Ok(v)
+}
+fn opened(s: &mut Option<V>) -> Result<V> {
+    if s.is_none() {
+        *s = Some(load()?);
+    }
+    Ok(s.clone().unwrap_or_default())
 }
 fn shelf() -> V {
-    let mut s = SHELF.lock().unwrap();
-    s.get_or_insert_with(load).clone()
+    opened(&mut SHELF.lock().unwrap()).unwrap_or_default()
 }
 fn changed<T>(app: &App, f: impl FnOnce(&mut V) -> Result<T>) -> Result<T> {
     let done = {
         let mut s = SHELF.lock().unwrap();
-        let mut v = s.get_or_insert_with(load).clone();
+        let mut v = opened(&mut s)?;
         let done = f(&mut v)?;
         ipc::save(&file()?, &v)?;
         *s = Some(v);
@@ -77,7 +93,10 @@ fn plain(s: &str) -> String {
 }
 /// The routine with this name. An agent may only be sure of a whole name.
 fn meant(name: &str, guest: Option<&Guest>) -> Result<V> {
-    let all = seen(rows(&shelf(), "routines"), guest);
+    meant_in(&shelf(), name, guest)
+}
+fn meant_in(shelf: &V, name: &str, guest: Option<&Guest>) -> Result<V> {
+    let all = seen(rows(shelf, "routines"), guest);
     let one = all
         .iter()
         .find(|r| plain(string(&r["name"])) == plain(name));
@@ -94,6 +113,22 @@ fn meant(name: &str, guest: Option<&Guest>) -> Result<V> {
 fn seen(all: Vec<V>, guest: Option<&Guest>) -> Vec<V> {
     let own = |r: &V| guest.is_none_or(|g| r["by"] == g.id.as_str());
     all.into_iter().filter(own).collect()
+}
+/// What a linked computer saved here goes on with what that one may do, whoever starts it.
+fn maker(r: &V, guest: Option<&Guest>) -> Result<Option<Guest>> {
+    let maker = match r["by"].as_str() {
+        None => guest.cloned(),
+        Some(id) => Some(links::guest(id).context(
+            "The computer that saved this may not use this one any more. Save the routine anew. Nothing was done. (NOT_ALLOWED)",
+        )?),
+    };
+    if let Some(g) = &maker {
+        g.need("apps")?;
+        if rows(r, "steps").iter().any(|s| s["tool"] == "files") {
+            g.need("files")?;
+        }
+    }
+    Ok(maker)
 }
 fn a_name(name: &str) -> Result<String> {
     let name = peer_name(name, "");
@@ -315,6 +350,7 @@ fn compile(shown: &[Step]) -> Vec<V> {
                 // The same box once more, with all of it.
                 if s.field > 0
                     && let Some((_, at)) = out.last()
+                    && *at < i
                     && shown[*at].did == "type"
                     && shown[*at].field == s.field
                     && (s.old.is_none() || s.whole.is_some())
@@ -332,6 +368,13 @@ fn compile(shown: &[Step]) -> Vec<V> {
                 let all = s.whole.as_deref().filter(|w| !w.is_empty());
                 match &s.old {
                     _ if s.text.contains("[private number]") => unnamed("the number of a card"),
+                    None if s.text.is_empty() && !s.what.is_empty() => {
+                        step("type_text", with(place, ""))
+                    }
+                    // In which one the cursor is then, nobody knows.
+                    None if s.text.is_empty() && s.kind != "text area" => {
+                        unnamed("emptying a text box without a name")
+                    }
                     None if s.text.is_empty() => {
                         let key = if s.app.ends_with(".exe") {
                             "ctrl+a"
@@ -348,6 +391,11 @@ fn compile(shown: &[Step]) -> Vec<V> {
                     Some(old) if old.is_empty() => step("change_text", json!({"new":s.text})),
                     Some(old) => step("change_text", json!({"old":old,"new":s.text})),
                 }
+            }
+            "double-press" => {
+                let once = step("press_key", json!({"key":s.what}));
+                out.push((once.clone(), i));
+                once
             }
             "press" => {
                 if s.what == "return"
@@ -383,8 +431,8 @@ fn opens(s: &Step, there: bool) -> V {
     }
     step("open_app", json!({"name":app_name(&s.app)}))
 }
-/// Steps that an agent wrote.
-fn checked(steps: &V, guest: Option<&Guest>) -> Result<Vec<V>> {
+/// Steps that an agent wrote. `guest`: they are from another computer.
+fn checked(steps: &V, guest: bool) -> Result<Vec<V>> {
     let list = steps.as_array().context(
         "Give steps as a list, like [{\"tool\":\"open_app\",\"args\":{\"name\":\"Notes\"}},{\"tool\":\"click\",\"args\":{\"control\":\"New Note\"}}].",
     )?;
@@ -405,7 +453,7 @@ fn checked(steps: &V, guest: Option<&Guest>) -> Result<Vec<V>> {
             TOOLS.join(", ")
         );
         ensure!(
-            guest.is_none() || !matches!(tool, "use_computer" | "copy_file"),
+            !guest || !matches!(tool, "use_computer" | "copy_file"),
             "Step {}: a routine that another computer saves here stays on this computer.",
             n + 1
         );
@@ -451,7 +499,10 @@ pub fn words(v: &V) -> String {
                 true => ", then Enter",
                 false => "",
             };
-            format!("Type {}{into}{enter}", q("text"))
+            match a("text") {
+                "" => format!("Empty {}{enter}", q("control")),
+                _ => format!("Type {}{into}{enter}", q("text")),
+            }
         }
         "change_text" => match (a("old"), a("new")) {
             ("", _) => format!("Add {}", q("new")),
@@ -506,6 +557,11 @@ fn blanks(steps: &[V]) -> Vec<String> {
     }
     all
 }
+/// Words on buttons, which mean the button and not what the user filled in.
+const BUTTONS: [&str; 22] = [
+    "add", "apply", "back", "cancel", "close", "continue", "create", "delete", "done", "edit",
+    "new", "next", "no", "ok", "open", "print", "save", "search", "send", "share", "submit", "yes",
+];
 /// Other texts for this time: by the name of the box, or by the text that was shown.
 fn filled(steps: &[V], values: &V) -> Result<Vec<V>> {
     let mut steps = steps.to_vec();
@@ -534,10 +590,22 @@ fn filled(steps: &[V], values: &V) -> Result<Vec<V>> {
                 .join(", ")
         );
         if !hit {
+            // "Save" can be a word that is typed, and the button all the same.
+            let button = BUTTONS.contains(&plain(name).as_str());
             for s in &mut steps {
-                for (_, v) in s["args"].as_object_mut().into_iter().flatten() {
-                    if v.as_str() == Some(name) {
-                        *v = json!(new);
+                let said: &[&str] = match string(&s["tool"]) {
+                    "type_text" | "wait_for" => &["text"],
+                    "change_text" => &["old", "new"],
+                    "select_option" => &["option"],
+                    "open_app" => &["name"],
+                    "open_website" => &["url"],
+                    "click" if !button => &["control"],
+                    "drag" => &["from", "to"],
+                    _ => &[],
+                };
+                for k in said {
+                    if s["args"][*k].as_str() == Some(name) {
+                        s["args"][*k] = json!(new);
                         hit = true;
                     }
                 }
@@ -650,19 +718,27 @@ impl Doer {
         let (text, _, failed) = desk.call_sent(Instant::now(), tool, args).await;
         (text, failed)
     }
-    fn stopped(&self) -> Result<()> {
+    fn stopped(&self, tool: &str) -> Result<()> {
         ensure!(
             !self.stop.load(Ordering::Acquire),
             "The user pressed Stop. Go on only when they say so. (STOPPED_THERE)"
         );
         if let Some(g) = &self.guest {
-            links::still(&self.app, g, &["apps"])?;
+            let keys: &[&str] = match tool {
+                "files" => &["apps", "files"],
+                _ => &["apps"],
+            };
+            for key in keys {
+                g.need(key)?;
+            }
+            links::still(&self.app, g, keys)?;
         }
         Ok(())
     }
     /// One step. What is not there yet can still come: a page loads, a window opens.
     async fn step(&mut self, s: &V) -> Result<String> {
         let (tool, args) = (string(&s["tool"]), &s["args"]);
+        self.stopped(tool)?;
         match tool {
             "user" => bail!(
                 "This step is for the user: {}. Ask them to do it, or do it yourself if it is not private.",
@@ -678,7 +754,7 @@ impl Doer {
         let until = Instant::now() + Duration::from_secs(12);
         let mut looked = 0;
         loop {
-            self.stopped()?;
+            self.stopped(tool)?;
             let (text, failed) = self.call(tool, args).await;
             if !failed {
                 return Ok(text);
@@ -726,6 +802,12 @@ fn not_yet(text: &str) -> bool {
 /// Does the routine. Steps before `from` are done already.
 async fn run(app: &App, name: &str, v: &V, guest: Option<&Guest>, rule: bool) -> Result<V> {
     let routine = meant(name, guest)?;
+    ensure!(
+        guest.is_none() || string(&v["on"]).is_empty(),
+        "A routine that another computer starts here stays on this computer. Nothing was done. (NOT_ALLOWED)"
+    );
+    let guest = maker(&routine, guest)?;
+    let guest = guest.as_ref();
     let name = string(&routine["name"]).to_owned();
     let steps = filled(&rows(&routine, "steps"), &v["values"])?;
     let from = v["from"].as_u64().unwrap_or(1).max(1) as usize;
@@ -942,45 +1024,8 @@ pub async fn command(app: &App, v: &V, guest: Option<&Guest>) -> Result<V> {
         }
         "save" => save(app, v, guest),
         "change" => {
-            let r = meant(name, guest)?;
-            let at = v["step"].as_u64().unwrap_or(0) as usize;
-            let mut steps = rows(&r, "steps");
-            ensure!(
-                (1..=steps.len()).contains(&at),
-                "Give step, a number from 1 to {}. Nothing was changed.",
-                steps.len()
-            );
-            if v["remove"] == true {
-                ensure!(
-                    steps.len() > 1,
-                    "It is the only step. Use delete for the whole routine."
-                );
-                steps.remove(at - 1);
-            } else {
-                let mut new = steps[at - 1].clone();
-                if let Some(tool) = v["tool"].as_str() {
-                    new = step(tool, json!({}));
-                }
-                let args = v["args"].as_object().context(
-                    "Give args, e.g. {\"text\":\"Hello\"}, or remove true. Nothing was changed.",
-                )?;
-                for (k, a) in args {
-                    new["args"][k] = a.clone();
-                }
-                let new = checked(&json!([new]), guest)?.remove(0);
-                match v["insert"] == true {
-                    true => steps.insert(at - 1, new),
-                    false => steps[at - 1] = new,
-                }
-            }
-            put(
-                app,
-                string(&r["name"]),
-                &steps,
-                r["on"].as_str(),
-                by.as_deref(),
-            )?;
-            Ok(json!({"ok":true,"name":r["name"],"does":numbered(&steps)}))
+            let (name, steps) = changed(app, |all| edit(all, name, v, guest))?;
+            Ok(json!({"ok":true,"name":name,"does":numbered(&steps)}))
         }
         "run" | "do" => run(app, name, v, guest, false).await,
         "delete" => {
@@ -1000,7 +1045,10 @@ pub async fn command(app: &App, v: &V, guest: Option<&Guest>) -> Result<V> {
             };
             let r = meant(what, guest)?;
             let wish = Wish::of(said, string(&v["app"]))?;
-            if let Some(g) = guest {
+            // The one that saved the routine can change it. So the rule may do what that one may.
+            let guest = maker(&r, guest)?;
+            let by = guest.as_ref().map(|g| g.id.clone());
+            if let Some(g) = &guest {
                 g.need("see")?;
                 ensure!(
                     g.lets["ask"] != true,
@@ -1056,11 +1104,52 @@ pub async fn command(app: &App, v: &V, guest: Option<&Guest>) -> Result<V> {
         _ => bail!("Use list, show, save, change, run, delete, when or rule."),
     }
 }
+/// One step is another, goes, or comes in before it. Two agents can do that at the same moment.
+fn edit(all: &mut V, name: &str, v: &V, guest: Option<&Guest>) -> Result<(String, Vec<V>)> {
+    let mut r = meant_in(all, name, guest)?;
+    let at = v["step"].as_u64().unwrap_or(0) as usize;
+    let mut steps = rows(&r, "steps");
+    ensure!(
+        (1..=steps.len()).contains(&at),
+        "Give step, a number from 1 to {}. Nothing was changed.",
+        steps.len()
+    );
+    if v["remove"] == true {
+        ensure!(
+            steps.len() > 1,
+            "It is the only step. Use delete for the whole routine."
+        );
+        steps.remove(at - 1);
+    } else {
+        let mut new = steps[at - 1].clone();
+        if let Some(tool) = v["tool"].as_str() {
+            new = step(tool, json!({}));
+        }
+        let args = v["args"].as_object().context(
+            "Give args, e.g. {\"text\":\"Hello\"}, or remove true. Nothing was changed.",
+        )?;
+        for (k, a) in args {
+            new["args"][k] = a.clone();
+        }
+        let new = checked(&json!([new]), r["by"].is_string())?.remove(0);
+        match v["insert"] == true {
+            true => steps.insert(at - 1, new),
+            false => steps[at - 1] = new,
+        }
+    }
+    r["steps"] = json!(steps);
+    if guest.is_some() {
+        maker(&r, guest)?;
+    }
+    let name = string(&r["name"]).to_owned();
+    put(all, r)?;
+    Ok((name, steps))
+}
 fn save(app: &App, v: &V, guest: Option<&Guest>) -> Result<V> {
     let name = a_name(string(&v["name"]))?;
     let given = !v["steps"].is_null();
     let steps = if given {
-        checked(&v["steps"], guest)?
+        checked(&v["steps"], guest.is_some())?
     } else {
         let who = match guest {
             Some(_) => string(&v["agent"]).to_owned(),
@@ -1085,13 +1174,10 @@ fn save(app: &App, v: &V, guest: Option<&Guest>) -> Result<V> {
         (_, Some(_)) => bail!("A routine that another computer saves here stays on this computer."),
         (at, None) => links::one_of(at)?,
     };
-    put(
-        app,
-        &name,
-        &steps,
-        on.as_deref(),
-        guest.map(|g| g.id.as_str()),
-    )?;
+    let by = guest.map(|g| &g.id);
+    let new = json!({"name":name,"steps":steps,"on":on,"by":by,"made":now()});
+    maker(&new, guest)?;
+    changed(app, |all| put(all, new))?;
     let open = steps.iter().filter(|s| s["tool"] == "user").count();
     let next = match open {
         0 => {
@@ -1103,37 +1189,43 @@ fn save(app: &App, v: &V, guest: Option<&Guest>) -> Result<V> {
     };
     Ok(json!({"ok":true,"name":name,"does":numbered(&steps),"boxes":blanks(&steps),"next":next}))
 }
-fn put(app: &App, name: &str, steps: &[V], on: Option<&str>, by: Option<&str>) -> Result<()> {
-    let new = json!({"name":name,"steps":steps,"on":on,"by":by,"made":now()});
-    changed(app, |all| {
-        let list = all["routines"].as_array_mut().context("No routines")?;
-        let same = |r: &V| plain(string(&r["name"])) == plain(name);
-        // The user and each computer have names of their own, but a rule knows only the name.
-        ensure!(
-            !list.iter().any(|r| same(r) && r["by"].as_str() != by),
-            "There is another routine with this name on this computer. Take another name."
-        );
-        match list.iter_mut().find(|r| same(r)) {
-            Some(old) => *old = new,
-            None => {
-                ensure!(
-                    list.len() < MOST,
-                    "There are too many routines. Delete one first."
-                );
-                list.push(new);
-            }
+fn put(all: &mut V, new: V) -> Result<()> {
+    let name = string(&new["name"]).to_owned();
+    let list = all["routines"].as_array_mut().context("No routines")?;
+    let same = |s: &V| plain(string(s)) == plain(&name);
+    // The user and each computer have names of their own, but a rule knows only the name.
+    ensure!(
+        !list
+            .iter()
+            .any(|r| same(&r["name"]) && r["by"] != new["by"]),
+        "There is another routine with this name on this computer. Take another name."
+    );
+    match list.iter_mut().find(|r| same(&r["name"])) {
+        Some(old) => *old = new,
+        None => {
+            ensure!(
+                list.len() < MOST,
+                "There are too many routines. Delete one first."
+            );
+            list.push(new);
         }
-        Ok(())
-    })
+    }
+    // "Report" can be "REPORT" now, and its rules say so too.
+    let rules = all["rules"].as_array_mut().into_iter().flatten();
+    for r in rules.filter(|r| same(&r["do"])) {
+        r["do"] = json!(name);
+    }
+    Ok(())
 }
 fn remove(app: &App, name: &str, by: Option<&str>) -> Result<usize> {
     changed(app, |all| {
         let mine = |r: &V| by.is_none() || r["by"].as_str() == by;
         let list = all["routines"].as_array_mut().context("No routines")?;
-        list.retain(|r| r["name"] != name || !mine(r));
+        let same = |s: &V| plain(string(s)) == plain(name);
+        list.retain(|r| !same(&r["name"]) || !mine(r));
         let rules = all["rules"].as_array_mut().context("No rules")?;
         let had = rules.len();
-        rules.retain(|r| r["do"] != name || !mine(r));
+        rules.retain(|r| !same(&r["do"]) || !mine(r));
         Ok(had - rules.len())
     })
 }
@@ -1332,6 +1424,90 @@ mod tests {
         );
     }
     #[test]
+    fn a_box_is_emptied_by_its_name() {
+        let shown = [
+            typed("Ana", "Client", "Notes", 1),
+            did("click", "text box", "Amount", "Notes"),
+            typed("", "Amount", "Notes", 2),
+            typed("", "", "Notes", 3),
+            did("double-press", "", "cmd+j", "Notes"),
+        ];
+        assert_eq!(
+            lines(&shown),
+            [
+                "Open \"Notes\"",
+                "Type \"Ana\" in \"Client\"",
+                "Empty \"Amount\"",
+                "You do this yourself: emptying a text box without a name in Notes",
+                "Press cmd+j",
+                "Press cmd+j",
+            ]
+        );
+    }
+    #[test]
+    fn a_new_spelling_and_two_changes_at_once() -> Result<()> {
+        let click = |c: &str| step("click", json!({"control":c}));
+        let new = |name: &str, by: V| json!({"name":name,"steps":[click("A"),click("B")],"by":by});
+        let mut all = json!({"routines":[],"rules":[{"id":"1","do":"Report"}]});
+        put(&mut all, new("Report", V::Null))?;
+        put(&mut all, new("REPORT", V::Null))?;
+        assert_eq!(rows(&all, "routines").len(), 1);
+        assert_eq!(all["rules"][0]["do"], "REPORT");
+        assert!(put(&mut all, new("report", json!("pc"))).is_err());
+        for (at, c) in [(1, "One"), (2, "Two")] {
+            edit(
+                &mut all,
+                "report",
+                &json!({"step":at,"args":{"control":c}}),
+                None,
+            )?;
+        }
+        let steps = rows(&all["routines"][0], "steps");
+        assert_eq!(numbered(&steps), "1. Click \"One\"\n2. Click \"Two\"");
+        // What another computer saved stays within what that one may do, whoever changes it.
+        put(&mut all, new("Theirs", json!("pc")))?;
+        let away = json!({"step":1,"tool":"use_computer","args":{"name":"Mac"}});
+        assert!(edit(&mut all, "Theirs", &away, None).is_err());
+        assert!(edit(&mut all, "REPORT", &away, None).is_ok());
+        Ok(())
+    }
+    #[test]
+    fn a_file_that_cannot_be_read_is_not_written_over() -> Result<()> {
+        let at = file()?;
+        fs::create_dir_all(at.parent().unwrap())?;
+        assert_eq!(load()?["rules"], json!([]));
+        fs::write(&at, r#"{"routines":[{"name":"A"}]}"#)?;
+        assert_eq!(load()?, json!({"routines":[{"name":"A"}],"rules":[]}));
+        // A damaged one is kept beside the new one.
+        fs::write(&at, "{\"routines\":[")?;
+        assert_eq!(load()?["routines"], json!([]));
+        let kept = fs::read_dir(at.parent().unwrap())?.flatten();
+        assert!(!at.exists());
+        assert!(
+            kept.into_iter()
+                .any(|f| f.file_name().to_string_lossy().contains("damaged"))
+        );
+        // Something is there and does not open.
+        fs::create_dir(&at)?;
+        assert!(load().is_err());
+        fs::remove_dir(&at)?;
+        Ok(())
+    }
+    #[test]
+    fn a_guest_needs_what_its_steps_need() {
+        let guest = |files| Guest {
+            id: "x".into(),
+            name: "PC".into(),
+            lets: json!({"see":true,"apps":true,"files":files}),
+        };
+        let r = json!({"steps":[step("files", json!({"action":"list"}))]});
+        assert!(maker(&r, Some(&guest(true))).is_ok());
+        assert!(maker(&r, Some(&guest(false))).is_err());
+        assert!(maker(&r, None).is_ok_and(|g| g.is_none()));
+        // Its computer is not linked any more.
+        assert!(maker(&json!({"by":"gone","steps":[]}), None).is_err());
+    }
+    #[test]
     fn other_texts_for_one_time() -> Result<()> {
         let steps = [
             step("type_text", json!({"control":"Name","text":"Ana"})),
@@ -1344,26 +1520,29 @@ mod tests {
         assert_eq!(now[1]["args"]["text"], "20");
         assert_eq!(now[2]["args"]["control"], "Ben");
         assert!(filled(&steps, &json!({"Street":"x"})).is_err());
+        // The word that was typed, not the button.
+        let steps = [
+            step("type_text", json!({"control":"Title","text":"Save"})),
+            step("click", json!({"control":"Save"})),
+        ];
+        let now = filled(&steps, &json!({"Save":"Cancel"}))?;
+        assert_eq!(now[0]["args"]["text"], "Cancel");
+        assert_eq!(now[1]["args"]["control"], "Save");
         Ok(())
     }
     #[test]
     fn steps_from_an_agent_are_checked() {
         let good = json!([{"tool":"click","args":{"control":"Save"}},{"name":"press_key","arguments":{"key":"cmd+s"}}]);
-        assert_eq!(checked(&good, None).unwrap().len(), 2);
+        assert_eq!(checked(&good, false).unwrap().len(), 2);
         for bad in [
             json!([]),
             json!([{"tool":"terminal","args":{"command":"rm"}}]),
             json!([{"tool":"click"}]),
         ] {
-            assert!(checked(&bad, None).is_err(), "{bad}");
+            assert!(checked(&bad, false).is_err(), "{bad}");
         }
-        let guest = Guest {
-            id: "x".into(),
-            name: "PC".into(),
-            lets: json!({}),
-        };
         let away = json!([{"tool":"use_computer","args":{"name":"Mac"}}]);
-        assert!(checked(&away, None).is_ok() && checked(&away, Some(&guest)).is_err());
+        assert!(checked(&away, false).is_ok() && checked(&away, true).is_err());
     }
     /// A second call can be a yes, for example to replace a file. So only what is not there yet is
     /// tried again.

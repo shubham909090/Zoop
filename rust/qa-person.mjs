@@ -43,7 +43,7 @@ static NSString *run(NSArray<NSString *> *a, NSString *rest) {
   else if ([c isEqual:@"wheel"]) post(CGEventCreateScrollWheelEvent(src, kCGScrollEventUnitLine, 1, (int)x));
   else if ([c isEqual:@"text"]) { for (NSUInteger i = 0; i < rest.length; i++) { UniChar u = [rest characterAtIndex:i]; for (int d = 1; d >= 0; d--) { CGEventRef e = CGEventCreateKeyboardEvent(src, 0, d); CGEventSetFlags(e, 0); CGEventKeyboardSetUnicodeString(e, 1, &u); post(e); } } }
   else if ([c isEqual:@"key"]) {
-    NSDictionary *codes = @{@"a":@0,@"s":@1,@"c":@8,@"v":@9,@"z":@6,@"n":@45,@"return":@36,@"escape":@53,@"tab":@48,@"left":@123,@"right":@124,@"down":@125,@"up":@126,@"end":@119,@"home":@115};
+    NSDictionary *codes = @{@"a":@0,@"s":@1,@"c":@8,@"v":@9,@"z":@6,@"n":@45,@"j":@38,@"return":@36,@"escape":@53,@"tab":@48,@"left":@123,@"right":@124,@"down":@125,@"up":@126,@"end":@119,@"home":@115};
     CGEventFlags f = 0; NSArray *p = [a[1] componentsSeparatedByString:@"+"];
     for (NSString *m in p) f |= [m isEqual:@"cmd"] ? kCGEventFlagMaskCommand : [m isEqual:@"shift"] ? kCGEventFlagMaskShift : [m isEqual:@"alt"] ? kCGEventFlagMaskAlternate : [m isEqual:@"ctrl"] ? kCGEventFlagMaskControl : 0;
     key([codes[p.lastObject] intValue], f);
@@ -111,7 +111,7 @@ public static class P {
   public static void Wheel(int n) { M(0x800, 0, 0, n * 120); }
   public static void Text(string s) { foreach (char c in s) { K(0, c, 4); K(0, c, 6); } }
   static ushort Code(string k) {
-    switch (k) { case "return": return 13; case "escape": return 27; case "tab": return 9; case "left": return 37; case "up": return 38; case "right": return 39; case "down": return 40; case "end": return 35; case "home": return 36; case "ctrl": return 17; case "shift": return 16; case "alt": return 18; default: return (ushort)char.ToUpper(k[0]); }
+    switch (k) { case "return": return 13; case "escape": return 27; case "tab": return 9; case "left": return 37; case "up": return 38; case "right": return 39; case "down": return 40; case "end": return 35; case "home": return 36; case "f8": return 119; case "ctrl": return 17; case "shift": return 16; case "alt": return 18; default: return (ushort)char.ToUpper(k[0]); }
   }
   public static void Key(string s) {
     var p = s.Split('+');

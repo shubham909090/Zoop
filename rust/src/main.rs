@@ -1738,6 +1738,12 @@ async fn dispatch(window: tauri::WebviewWindow, ch: &str, a: &V) -> Result<V> {
                     c.end(app);
                     emit(app, "host:forceEnd", V::Null)
                 }
+                if a[0] == false {
+                    follow::forget(|who| who.starts_with("here."));
+                    routines::stop();
+                }
+                drop(c);
+                routines::arm(app);
             }
             return Ok(json!(local_trusted()));
         }
@@ -1981,6 +1987,8 @@ async fn dispatch(window: tauri::WebviewWindow, ch: &str, a: &V) -> Result<V> {
             }
             c.reset(app);
             c.s.role = Role::Host;
+            // What they do in a help session is for nobody else.
+            follow::forget(|_| true);
             system::presence(app, true);
             c.s.name = peer_name(
                 c.s.saved["name"].as_str().unwrap_or(string(&a[1])),
@@ -2724,7 +2732,7 @@ fn start() -> Result<()> {
         .on_window_event(|w, event| {
             if live::is_window(w.label()) {
                 if let tauri::WindowEvent::Destroyed = event {
-                    live::dock(w.app_handle());
+                    live::gone(w.app_handle(), w.label());
                 }
                 return;
             }

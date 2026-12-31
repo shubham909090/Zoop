@@ -93,6 +93,21 @@ await job('it waits for one thing, and says so at once', async () => {
   need(/Same again/.test(out) && !/not yet/i.test(out), 'it did not notice');
   need(out.at - t < 3000, 'it took too long');
 });
+await job('a shortcut pressed twice starts it, one press does not', async () => {
+  const keys = win ? 'f8' : 'ctrl+alt+j';
+  const until = meanwhile('local', 'follow', '--until', `I double-press ${keys}`, '--wait', '40');
+  await pause(1500);
+  await person('key', keys);
+  await pause(1500);
+  const t = Date.now();
+  await person('key', keys);
+  await pause(120);
+  await person('key', keys);
+  const out = await until;
+  console.log(`  it answered ${out.at - t} ms after the keys`);
+  need(/twice/.test(out) && !/not yet/i.test(out), 'it did not notice');
+  need(out.at > t && out.at - t < 3000, 'it answered at the wrong moment');
+});
 await job('a password is not told', async () => {
   await person.press('Password');
   await pause(400);

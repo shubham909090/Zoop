@@ -363,7 +363,9 @@ $('stage').addEventListener('mousedown', (e) => {
   hand.add(['d', ...spot, down, Math.max(1, e.detail), right(e) ? 0 : held(e, here, there)]);
 });
 addEventListener('mouseup', (e) => {
-  if (where(e)) lift(e);
+  // Also when the picture is gone for a moment: then it comes up where the mouse was last.
+  where(e);
+  lift(e);
 });
 // Nothing stays held there when this window is not in front any more.
 addEventListener('blur', () => lift());

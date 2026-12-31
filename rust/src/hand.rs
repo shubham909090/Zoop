@@ -63,6 +63,11 @@ fn act(now: &mut Now, a: &V, spot: &impl Fn(f64, f64) -> Result<(f64, f64)>) -> 
             }
             native::mouse(0, x, y, 0, held, 0, 0)
         }
+        // Without a picture the place is not known, and the button comes up where it is.
+        "u" if at().is_err() => {
+            now.let_go();
+            Ok(())
+        }
         kind @ ("d" | "u") => {
             let (x, y) = at()?;
             let (button, clicks, flags) = (whole(3), whole(4).clamp(1, 3), whole(5));
@@ -186,6 +191,7 @@ pub async fn work(
         ok()?;
         {
             let mut now = hand.now.lock().unwrap();
+            ensure!(!v["run"].is_null(), "Which window");
             if n == 0 && now.run != v["run"] {
                 now.let_go();
                 *now = Now {
@@ -260,6 +266,16 @@ fn watch(hand: &Shared) {
             }
         }
     });
+}
+/// The window there gave the mouse back, or was closed. What of it is still on the way comes too late.
+pub fn over(hand: &Hand, run: &V) {
+    let mut now = hand.now.lock().unwrap();
+    if !run.is_null() && now.run == *run {
+        now.let_go();
+        now.run = V::Null;
+        drop(now);
+        hand.turn.notify_waiters();
+    }
 }
 /// It is over: nothing stays held here.
 pub fn end(hand: &Hand) {
@@ -392,5 +408,11 @@ mod tests {
         let no = json!({"run":8,"n":1,"do":[["m",0.5,0.5]]});
         let done = work(hand.clone(), Default::default(), &no, || Ok(())).await;
         assert!(done.unwrap_err().to_string().contains("(WAIT)")); // No picture yet.
+        // The window gives it back. Only that one can, and what comes after it is too late.
+        over(&hand, &json!(7));
+        assert!(go(2, 8).await.is_ok());
+        over(&hand, &json!(8));
+        assert!(go(3, 8).await.is_err());
+        assert!(go(0, 9).await.is_ok());
     }
 }

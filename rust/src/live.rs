@@ -611,6 +611,27 @@ pub fn close(app: &App, id: Option<&str>) -> bool {
     let w = app.get_webview_window(&label);
     w.is_some_and(|w| w.destroy().is_ok())
 }
+/// The windows that have the mouse and keyboard of the other computer now, each with its number.
+static HELD: std::sync::Mutex<Vec<(String, V)>> = std::sync::Mutex::new(vec![]);
+/// This window was closed. Nothing stays held there.
+pub fn gone(app: &App, label: &str) {
+    dock(app);
+    let runs: Vec<V> = {
+        let mut held = HELD.lock().unwrap();
+        let its = held.extract_if(.., |(l, _)| l == label);
+        its.map(|(_, run)| run).collect()
+    };
+    for run in runs {
+        let (app, label) = (app.clone(), label.to_owned());
+        tauri::async_runtime::spawn(async move {
+            let v = json!({"run":run,"end":true});
+            match label.strip_prefix("live-") {
+                Some(id) if label != SESSION => drop(links::hand(&app, id, &v).await),
+                _ => drop(in_session(&app, json!({"hand":v})).await),
+            }
+        });
+    }
+}
 /// Windows that open with the mouse and keyboard of the other computer in hand.
 static WANTED: std::sync::Mutex<std::collections::BTreeSet<String>> =
     std::sync::Mutex::new(std::collections::BTreeSet::new());
@@ -683,8 +704,16 @@ pub async fn window(w: &tauri::WebviewWindow, ch: &str, a: &V) -> Result<V> {
         "control" => links::hand_ready(app, id).await.map(|()| V::Null),
         "hand" => {
             let mut v = json!({});
-            for k in ["run", "n", "do"] {
+            for k in ["run", "n", "do", "end"] {
                 v[k] = a[0][k].clone();
+            }
+            {
+                let mut held = HELD.lock().unwrap();
+                match v["end"] == true {
+                    true => held.retain(|(l, run)| l != w.label() || *run != v["run"]),
+                    false if held.iter().any(|(_, run)| *run == v["run"]) => {}
+                    false => held.push((w.label().to_owned(), v["run"].clone())),
+                }
             }
             let mut done = if session {
                 may_control(app)?;

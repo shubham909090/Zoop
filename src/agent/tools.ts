@@ -151,7 +151,7 @@ export const TOOLS: ToolSpec[] = [
     inputSchema: {
       type: 'object',
       properties: {
-        until: s('Wait for this one thing, e.g. clicks Save, opens Excel, types invoice, presses cmd+s'),
+        until: s('Wait for this one thing, e.g. clicks Save, opens Excel, types invoice, presses cmd+s, double-presses cmd+j'),
         wait: { type: 'integer', minimum: 1, maximum: 50, description: 'Seconds, default 20. met false: call again to go on waiting.' },
         app: s('Only what they do in this app'),
         all: b('Everything since you began, not only what is new'),

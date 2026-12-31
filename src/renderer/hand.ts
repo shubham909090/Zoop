@@ -82,7 +82,7 @@ export class Hand {
   private timer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(
-    private send: (message: { run: number; n: number; do: Act[] }) => Promise<Answer>,
+    private send: (message: { run: number; n: number; do: Act[]; end?: true }) => Promise<Answer>,
     /** Something was not done there. */
     private failed: (error: unknown) => void,
     private copied: () => void = () => undefined,
@@ -106,7 +106,9 @@ export class Hand {
     this.beat = setInterval(() => this.down && !this.acts.length && this.flush(true), BEAT);
     return platform;
   }
+  /** Gives the mouse and keyboard back. What is held there comes up at once. */
   stop(): void {
+    if (this.n) void this.send({ run: this.run, n: this.n, do: [], end: true }).catch(() => undefined);
     clearInterval(this.beat);
     clearTimeout(this.timer);
     this.timer = undefined;

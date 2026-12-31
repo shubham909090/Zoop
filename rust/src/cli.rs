@@ -1234,7 +1234,7 @@ fn shown_tools() -> [V; 2] {
     let text = |d: &str| json!({"type":"string","description":d});
     [
         json!({"name":"watch_user","description":"Wait, and see what the user does with their own mouse and keyboard, as short text. Use it when the user wants to show you something, wants help while they work, or says \"when I do this, you do that\".",
-            "inputSchema":{"type":"object","properties":{"until":text("Wait for this one thing, e.g. clicks Save, opens Excel, types invoice. Leave out to see all they do."),"stop":{"type":"boolean","description":"true when you are done watching"}}}}),
+            "inputSchema":{"type":"object","properties":{"until":text("Wait for this one thing, e.g. clicks Save, opens Excel, types invoice, double-presses cmd+j. Leave out to see all they do."),"stop":{"type":"boolean","description":"true when you are done watching"}}}}),
         json!({"name":"routine","description":"Something the user showed once, to do it again. save: after watch_user, keeps what the user did. do: does all of it again. when: does it by itself each time the user does something.",
             "inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["save","do","when","list","show","delete"]},"name":text("Name of the routine, e.g. Daily report"),"when":text("For when: what the user does, e.g. clicks Save in Notes"),"values":text("For do: other texts this time, e.g. Amount=500; Name=Ben")},"required":["action"]}}),
     ]

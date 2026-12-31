@@ -25,13 +25,22 @@ static NSArray *person_kids(AXUIElementRef e) {
     id kids = person_attr(e, kAXChildrenAttribute);
     return [kids isKindOfClass:NSArray.class] ? kids : @[];
 }
+static BOOL person_own_name(AXUIElementRef e) {
+    for (NSString *name in @[(id)kAXTitleAttribute, (id)kAXDescriptionAttribute, (id)kAXPlaceholderValueAttribute, @"AXDOMIdentifier"])
+        if (person_words(e, (__bridge CFStringRef)name).length) return YES;
+    return person_is(person_attr(e, kAXTitleUIElementAttribute)) || [person_words(e, kAXSubroleAttribute) isEqual:@"AXSecureTextField"];
+}
 static void person_inside(AXUIElementRef e, int depth, int *left, NSMutableArray *found) {
     if (depth > 5 || found.count >= 8 || --*left < 0) return;
     for (id kid in person_kids(e)) {
         if (!person_is(kid)) continue;
         AXUIElementRef k = (__bridge AXUIElementRef)kid;
         NSString *role = person_words(k, kAXRoleAttribute), *text = @"";
-        if ([role isEqual:@"AXStaticText"] || [role isEqual:@"AXTextField"]) text = person_words(k, kAXValueAttribute);
+        if ([role isEqual:@"AXStaticText"]) text = person_words(k, kAXValueAttribute);
+        else if ([role isEqual:@"AXTextField"]) {
+            // The name of a file in a list. A box with a name of its own is one to write in, and what is in it is nobody's business.
+            if (!person_own_name(k)) text = person_words(k, kAXValueAttribute);
+        }
         else if ([role isEqual:@"AXImage"]) text = person_words(k, kAXDescriptionAttribute);
         if (text.length && ![found containsObject:text]) [found addObject:text];
         else person_inside(k, depth + 1, left, found);

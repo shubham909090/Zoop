@@ -80,8 +80,15 @@ unsafe fn event(raw: &RAWINPUT) {
             tell(Event::Right(x, y));
         }
     } else if raw.header.dwType == RIM_TYPEKEYBOARD.0 {
+        /// The key that is down.
+        static DOWN: AtomicU32 = AtomicU32::new(0);
         let k = unsafe { &raw.data.keyboard };
         let up = u32::from(k.Flags) & RI_KEY_BREAK != 0;
+        let code = u32::from(k.VKey);
+        let still = !up && DOWN.swap(code, Relaxed) == code;
+        if up && DOWN.load(Relaxed) == code {
+            DOWN.store(0, Relaxed);
+        }
         if up || !real && k.ExtraInformation as usize != HAND {
             return;
         }
@@ -95,7 +102,10 @@ unsafe fn event(raw: &RAWINPUT) {
         // AltGr is ctrl and alt together. It writes a sign.
         let writes = ctrl && alt;
         if let Some(key) = key_name(k.VKey, (ctrl && !writes, alt && !writes, shift, win)) {
-            tell(Event::Key(key));
+            // A shortcut that is held down is one.
+            if !(still && key.contains('+')) {
+                tell(Event::Key(key));
+            }
         }
     }
 }

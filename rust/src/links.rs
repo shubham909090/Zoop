@@ -270,8 +270,8 @@ struct Work {
     /// The mouse and keyboard of the person there, and when they used them here last.
     hand: hand::Shared,
     by_hand: Option<Instant>,
-    /// The agent there that follows what the person here does.
-    follows: Option<String>,
+    /// The agents there that follow what the person here does.
+    follows: Vec<String>,
 }
 type Desk = (Arc<AsyncMutex<Simple>>, Instant);
 #[derive(Default)]
@@ -834,7 +834,10 @@ async fn followed(app: &App, guest: &Guest, label: &str, r: &V) -> Result<V> {
         );
         Ok(())
     };
-    with_work(app, &guest.id, |w| w.follows = Some(label.to_owned()));
+    with_work(app, &guest.id, |w| {
+        w.follows.retain(|l| l != label && follow::on(l));
+        w.follows.push(label.to_owned());
+    });
     let done = follow::ask(r, label, &guest.name, ok).await;
     if done.as_ref().is_ok_and(|v| v["new"] == true) {
         let r = json!({"op":"follow","agent":label});
@@ -890,6 +893,13 @@ fn open_for(app: &App, guest: &Guest, keys: &[&str]) -> Result<()> {
 /// The person at a linked computer uses the mouse and keyboard of this one.
 const HAND: [&str; 2] = ["see", "apps"];
 async fn by_hand(app: &App, guest: Guest, v: &V) -> Result<V> {
+    if v["end"] == true {
+        // To let go is always allowed.
+        if let Some(w) = links(app).work.lock().unwrap().get(&guest.id) {
+            hand::over(&w.hand, &v["run"]);
+        }
+        return Ok(json!({}));
+    }
     for key in HAND {
         guest.need(key)?;
     }
@@ -927,7 +937,7 @@ fn activity_of(op: &str, r: &V) -> &'static str {
 }
 impl Work {
     fn followed(&self) -> bool {
-        self.follows.as_deref().is_some_and(follow::on)
+        self.follows.iter().any(|l| follow::on(l))
     }
     /// It does something here now, or did a moment ago.
     fn on(&self, lately: Duration) -> bool {
@@ -979,7 +989,7 @@ fn with_work<T>(app: &App, id: &str, f: impl FnOnce(&mut Work) -> T) -> T {
         watched: None,
         hand: Default::default(),
         by_hand: None,
-        follows: None,
+        follows: vec![],
     }))
 }
 /// With "Ask each time" the person at this computer says yes first.
@@ -1107,12 +1117,15 @@ fn cut_off(app: &App, id: &str) {
     if let Some(w) = links.work.lock().unwrap().remove(id) {
         w.engine.revoke();
         hand::end(&w.hand);
+        follow::forget(|who| w.follows.iter().any(|l| l == who));
     }
     links
         .desks
         .lock()
         .unwrap()
         .retain(|(guest, _), _| guest != id);
+    // Its rules end with it.
+    routines::arm(app);
 }
 /// Is another computer using this one now?
 pub fn at_work(app: &App) -> bool {

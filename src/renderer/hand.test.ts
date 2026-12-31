@@ -41,7 +41,7 @@ test('what is held during a click', () => {
 
 const soon = (ms = 0) => new Promise((resolve) => setTimeout(resolve, ms));
 test('everything goes in order, and only idle moves are left out', async () => {
-  const sent: Array<{ n: number; do: Act[] }> = [];
+  const sent: Array<{ run: number; n: number; do: Act[]; end?: true }> = [];
   const answers: Array<(a: Answer) => void> = [];
   const hand = new Hand(
     (m) => {
@@ -68,8 +68,11 @@ test('everything goes in order, and only idle moves are left out', async () => {
   assert.deepEqual(sent[5].do, [['t', 'ab'], ['w', 0, 0, 0, 30, 0]]);
   assert.deepEqual(sent.map((m) => m.n), [0, 1, 2, 3, 4, 5]);
   hand.stop();
+  // What is held there comes up at once.
+  assert.equal(sent[6].end, true);
+  assert.equal(sent[6].run, sent[0].run);
   hand.add(['t', 'c']);
-  assert.equal(sent.length, 6);
+  assert.equal(sent.length, 7);
 });
 test('an older Zoop there does not know this, and an error does not stop the rest', async () => {
   const old = new Hand(async () => ({}), (e) => assert.fail(String(e)));

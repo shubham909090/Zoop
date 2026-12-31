@@ -400,6 +400,11 @@ async fn by_hand(app: &App, v: &V) -> Result<V> {
     };
     #[cfg(target_os = "macos")]
     ensure!(accessible(), "(PERMISSION_NEEDED)");
+    if v["end"] == true {
+        // To let go is always allowed.
+        hand::over(&state.lock().unwrap().capture.hand, &v["run"]);
+        return Ok(json!({}));
+    }
     let (key, view, hand) = {
         let c = state.lock().unwrap();
         may(&c)?;
