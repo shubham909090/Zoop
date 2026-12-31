@@ -192,7 +192,8 @@ await job(`one click is one click${named}`, async () => {
     need(done.slice(before).join() === does, `a click on ${name} did: ${done.slice(before).join() || 'nothing'}`);
   }
 });
-// How often a click is lost: ONLY='many clicks'. Takes too long for every time.
+// How often a click is lost: ONLY='many clicks'. Takes too long for every time, and differs from one
+// cloud Mac to the next: compare two ways of clicking turn by turn on the same one.
 if (process.env.ONLY === 'many clicks') await job(`many clicks${named}`, async () => {
   await call('open_website', { url: `${site}/many`, ...own });
   let lost = 0, slow = 0;

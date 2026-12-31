@@ -10,8 +10,9 @@ Zoop includes the following third-party software.
 
 Zoop includes the native executables. `agent-desktop-macos-helper` (macOS) is the one of the npm package
 `agent-desktop@1.4.1`, verified against the package checksums. `agent-desktop` is built from the source of
-the same version with one change, `rust/engine.patch`: a window may have eight times as many controls, so
-long web pages are read whole, and fewer earlier reads are kept.
+the same version with small changes, `rust/engine.patch`: a window may have eight times as many controls, so
+long web pages are read whole, fewer earlier reads are kept, and after a mouse click on a Mac it waits 40 ms
+before it ends, so that the click is not lost.
 
 Licensed under the Apache License, Version 2.0 (the "License"); you may not use these files except in
 compliance with the License. Unless required by applicable law or agreed to in writing, software distributed

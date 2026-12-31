@@ -181,6 +181,14 @@ func safeField(_ owner: pid_t) -> Bool {
     return true
 }
 
+// One click, held as shortly as a hand holds it. macOS loses events of a program that ends right
+// after it posted them: up to 1 click in 16, and the page saw neither the press nor the release.
+func tap(_ down: CGEvent, _ up: CGEvent) {
+    down.post(tap:.cghidEventTap)
+    usleep(40000)
+    up.post(tap:.cghidEventTap)
+    usleep(60000)
+}
 // Read only public window metadata. The requested point must belong to the
 // foremost, originally selected application, including when screens overlap.
 func click() -> Bool {
@@ -231,6 +239,7 @@ func click() -> Bool {
         guard let move = CGEvent(mouseEventSource:nil,mouseType:.mouseMoved,mouseCursorPosition:point,mouseButton:.left) else {return false}
         move.flags = []
         move.post(tap:.cghidEventTap)
+        usleep(60000)
         return true
     }
     if mode == "right" {
@@ -238,8 +247,7 @@ func click() -> Bool {
               let release = CGEvent(mouseEventSource:nil,mouseType:.rightMouseUp,mouseCursorPosition:point,mouseButton:.right) else {return false}
         press.flags = []
         release.flags = []
-        press.post(tap:.cghidEventTap)
-        release.post(tap:.cghidEventTap)
+        tap(press,release)
         return true
     }
     if mode == "drag" || mode == "take" || mode == "drop" {
@@ -298,7 +306,7 @@ func click() -> Bool {
                 for _ in 0..<(mode == "drag" ? 0 : 8) { events[i-1].post(tap:.cghidEventTap); usleep(20000) }
             }
             event.post(tap:.cghidEventTap)
-            usleep(i == 0 ? 90000 : 12000)
+            usleep(i == 0 ? 90000 : i == events.count-1 ? 60000 : 12000)
         }
         return true
     }
@@ -313,8 +321,7 @@ func click() -> Bool {
         }
         return true
     }
-    down.post(tap:.cghidEventTap)
-    up.post(tap:.cghidEventTap)
+    tap(down,up)
     if !units.isEmpty {
         Thread.sleep(forTimeInterval:0.10)
         var offset = 0

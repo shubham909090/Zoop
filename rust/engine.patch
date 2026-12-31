@@ -1,6 +1,8 @@
+diff --git a/crates/core/src/refs/mod.rs b/crates/core/src/refs/mod.rs
+index f751d8d..cf719d3 100644
 --- a/crates/core/src/refs/mod.rs
 +++ b/crates/core/src/refs/mod.rs
-@@ -10,7 +10,7 @@
+@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
  use std::time::{SystemTime, UNIX_EPOCH};
  
  pub type RefPath = SmallVec<[usize; 8]>;
@@ -9,9 +11,11 @@
  static SNAPSHOT_COUNTER: AtomicU64 = AtomicU64::new(0);
  
  thread_local! {
+diff --git a/crates/core/src/refs/refs_store.rs b/crates/core/src/refs/refs_store.rs
+index 8ab0665..d98896a 100644
 --- a/crates/core/src/refs/refs_store.rs
 +++ b/crates/core/src/refs/refs_store.rs
-@@ -15,8 +15,8 @@
+@@ -15,8 +15,8 @@ const LATEST_READ_ATTEMPTS: usize = 4;
  /// the handful of snapshots an agent drills through within one interaction.
  /// Pruning to a low-water mark keeps the sort-and-stat pass off the common
  /// save, which otherwise paid it on every snapshot once the cap was reached.
@@ -22,3 +26,20 @@
  pub(crate) const STALE_TMP_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(60);
  
  #[derive(Debug, Clone)]
+diff --git a/crates/macos/src/input/mouse/mod.rs b/crates/macos/src/input/mouse/mod.rs
+index a9acc8e..9f60d2e 100644
+--- a/crates/macos/src/input/mouse/mod.rs
++++ b/crates/macos/src/input/mouse/mod.rs
+@@ -164,10 +164,8 @@ mod imp {
+                 })
+                 .map_err(|error| delivery.annotate(error))?;
+             up.post(CGEventTapLocation::HID);
+-            ensure_budget(deadline, delivery)?;
+-            if i < spec.count {
+-                sleep_bounded(deadline, std::time::Duration::from_millis(30), delivery)?;
+-            }
++            // Also after the last one: when a program ends at once, macOS can lose what it posted.
++            sleep_bounded(deadline, std::time::Duration::from_millis(40), delivery)?;
+         }
+         Ok(())
+     }
