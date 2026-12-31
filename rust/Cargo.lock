@@ -7909,7 +7909,7 @@ dependencies = [
 
 [[package]]
 name = "zoop-client"
-version = "0.11.0"
+version = "0.11.1"
 dependencies = [
  "anyhow",
  "dirs 6.0.0",
