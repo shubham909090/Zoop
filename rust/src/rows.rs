@@ -601,6 +601,28 @@ pub fn shown_sheet(tree: &V) -> Vec<String> {
     let all = all.into_iter().filter(open);
     all.map(|n| string(&n["name"]).to_owned()).collect()
 }
+/// Whether the window that says `read`, as in "Sheet Prices", shows the sheet `name`. The word before it
+/// is in the language of the person, so of all the sheets it is the one whose name fits best: where
+/// "Sheet10" was read, "Sheet1" is another one.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn sheet_is(read: &str, name: &str, all: &[String]) -> bool {
+    let fits = |n: &str| (read.ends_with(n), read.contains(n), n.len());
+    read.contains(name) && all.iter().all(|other| fits(other) <= fits(name))
+}
+#[test]
+fn another_sheet_is_not_the_one_that_was_read() {
+    let all = ["Sheet1", "Sheet10", "My Sheet1", "Sheet"].map(str::to_owned);
+    for (read, is) in [
+        ("Sheet Sheet1", "Sheet1"),
+        ("Blatt Sheet10", "Sheet10"),
+        ("Sheet My Sheet1", "My Sheet1"),
+        ("Sheet Sheet", "Sheet"),
+    ] {
+        for name in &all {
+            assert_eq!(sheet_is(read, name, &all), name == is, "{read}: {name}");
+        }
+    }
+}
 /// The items of a list that are chosen already. To choose one again does nothing, and a person who
 /// clicks it means something: Office opens what its start screen has there.
 ///

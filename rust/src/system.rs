@@ -921,6 +921,78 @@ pub async fn answer<T: Send + 'static>(
     let answer = tokio::time::timeout(most, answer).await;
     Ok(answer.map_err(|_| anyhow::anyhow!(NO_ANSWER))??)
 }
+/// How many questions a step has asked, and whether nobody waits for it any more.
+#[cfg(any(windows, test))]
+#[derive(Default)]
+struct Step {
+    asked: std::sync::atomic::AtomicU32,
+    left: std::sync::atomic::AtomicBool,
+}
+#[cfg(any(windows, test))]
+thread_local!(static STEP: std::cell::RefCell<Option<std::sync::Arc<Step>>> = const { std::cell::RefCell::new(None) });
+/// Does a step that changes something in an app, however long it takes, for as long as the app
+/// answers. When it is silent nobody waits, nothing stays locked, and nothing more of the step is done,
+/// also not later: it asks `still_wanted` before each part.
+#[cfg(any(windows, test))]
+pub async fn step<T: Send + 'static>(
+    f: impl FnOnce() -> anyhow::Result<T> + Send + 'static,
+) -> anyhow::Result<T> {
+    use std::sync::atomic::Ordering::Relaxed;
+    let most = std::time::Duration::from_millis(if cfg!(test) { 300 } else { 10_000 });
+    let step = std::sync::Arc::<Step>::default();
+    let its = step.clone();
+    let mut done = tokio::task::spawn_blocking(move || {
+        STEP.set(Some(its));
+        let done = f();
+        STEP.set(None);
+        done
+    });
+    loop {
+        let before = step.asked.load(Relaxed);
+        if let Ok(done) = tokio::time::timeout(most, &mut done).await {
+            return done?;
+        }
+        if step.asked.load(Relaxed) == before {
+            step.left.store(true, Relaxed);
+            anyhow::bail!("{NO_ANSWER} The last thing that was asked can still happen there.")
+        }
+    }
+}
+#[cfg(any(windows, test))]
+pub fn still_wanted() -> anyhow::Result<()> {
+    use std::sync::atomic::Ordering::Relaxed;
+    let left = STEP.with_borrow(|step| {
+        step.as_ref().is_some_and(|step| {
+            step.asked.fetch_add(1, Relaxed);
+            step.left.load(Relaxed)
+        })
+    });
+    anyhow::ensure!(!left, "Nobody waits for this any more");
+    Ok(())
+}
+#[tokio::test]
+async fn a_silent_app_gets_nothing_more_to_do() {
+    let wait = |ms| std::thread::sleep(std::time::Duration::from_millis(ms));
+    let long = step(move || {
+        for _ in 0..8 {
+            still_wanted()?;
+            wait(100);
+        }
+        Ok(8)
+    });
+    assert_eq!(long.await.unwrap(), 8);
+    let (tell, told) = tokio::sync::oneshot::channel();
+    let silent = step(move || {
+        still_wanted()?;
+        wait(1000);
+        let _ = tell.send(still_wanted().is_err());
+        Ok(())
+    });
+    assert!(silent.await.unwrap_err().to_string().starts_with(NO_ANSWER));
+    assert!(told.await.unwrap());
+    // The next step in that thread is another one.
+    assert!(step(still_wanted).await.is_ok());
+}
 pub const NO_ANSWER: &str = "An app on this computer gives no answer now. Read its window again. If a menu or a box is open there, close it with escape first.";
 pub fn keyboard_refusal() -> String {
     #[cfg(target_os = "macos")]

@@ -442,6 +442,10 @@ pub fn canvas(app: &str) -> bool {
 pub fn excel(app: &str) -> bool {
     cfg!(windows) && app.eq_ignore_ascii_case("excel.exe")
 }
+/// Word on Windows. In a table of it a tab goes on to the next cell, see `office::word_tabs`.
+pub fn word(app: &str) -> bool {
+    app.eq_ignore_ascii_case("winword.exe")
+}
 /// They have a ribbon of buttons over what they show.
 pub fn office(app: &str) -> bool {
     ["excel.exe", "winword.exe", "powerpnt.exe"].contains(&app.to_lowercase().as_str())

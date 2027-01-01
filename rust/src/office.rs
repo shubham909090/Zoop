@@ -49,6 +49,10 @@ impl Office {
         Ok(Self(unsafe { IDispatch::from_raw(at) }, app))
     }
     fn ask(&self, name: &str, flags: DISPATCH_FLAGS, with: &[VARIANT]) -> Result<VARIANT> {
+        system::still_wanted()?;
+        self.ask_anyway(name, flags, with)
+    }
+    fn ask_anyway(&self, name: &str, flags: DISPATCH_FLAGS, with: &[VARIANT]) -> Result<VARIANT> {
         // The language of the person, and English where Office has no other.
         const LANGUAGES: [u32; 2] = [0x400, 0x409];
         const NO_SUCH_LANGUAGE: u32 = 0x8002_8018;
@@ -150,8 +154,15 @@ fn sheet(wid: usize, read: &[String]) -> Result<Office> {
     let grid = windows::inside(wid, "EXCEL7").context("No sheet is open in this window")?;
     let sheet = Office::shown_by(grid, "Excel")?.at("ActiveSheet")?;
     let name = sheet.says("Name")?;
+    let mut all = vec![];
+    if read.iter().any(|r| r.contains(&name)) {
+        let sheets = sheet.at("Parent.Sheets")?;
+        for n in 1..=sheets.number("Count")? {
+            all.push(sheets.item(n)?.says("Name")?);
+        }
+    }
     ensure!(
-        read.is_empty() || read.iter().any(|r| r.contains(&name)),
+        read.is_empty() || read.iter().any(|r| rows::sheet_is(r, &name, &all)),
         "The sheet \"{name}\" is open now, not the one that was read. Read the window again"
     );
     Ok(sheet)
@@ -220,7 +231,8 @@ pub fn excel_fill(
         && excel.is("ScreenUpdating")
     {
         for on in [false, true] {
-            let _ = excel.put("ScreenUpdating", on);
+            // Never left switched off, whoever still waits.
+            let _ = excel.ask_anyway("ScreenUpdating", DISPATCH_PROPERTYPUT, &[on.into()]);
         }
     }
     filled?;
@@ -255,15 +267,30 @@ pub fn word_tables(wid: usize) -> Result<Vec<(usize, usize)>> {
 }
 /// A text with tabs, where the cursor is in a document of Word. In a table they lead from cell to
 /// cell and new lines to the next row, which is added when there is none. Gives how many cells were
-/// filled, and none for a text that is in no table.
-pub fn word_tabs(wid: usize, text: &str, go: &dyn Fn() -> bool) -> Result<Option<usize>> {
+/// filled, and none for a text that is in no table. With `end` it goes behind all that is there.
+pub fn word_tabs(
+    wid: usize,
+    text: &str,
+    end: bool,
+    go: &dyn Fn() -> bool,
+) -> Result<Option<usize>> {
     const IN_TABLE: i32 = 12;
+    const STORY: i32 = 6;
     let _com = Com::new()?;
     let part = windows::inside(wid, "_WwG").context("No document is open there")?;
     let window = Office::shown_by(part, "Word")?;
     let cursor = window.at("Selection")?;
+    if end {
+        cursor.act("EndKey", &[STORY.into()])?;
+    }
     let inside = i32::try_from(&cursor.ask("Information", GET, &[IN_TABLE.into()])?)?;
-    if inside == 0 {
+    // All of a document can be chosen with a table in it: that is replaced, and no table is filled.
+    let in_one = || -> Result<bool> {
+        let table = cursor.at("Tables")?.item(1)?.at("Range")?;
+        Ok(cursor.number("Start")? >= table.number("Start")?
+            && cursor.number("End")? <= table.number("End")?)
+    };
+    if inside == 0 || !in_one()? {
         let text = text.replace('\n', "\r");
         return cursor.act("TypeText", &[text[..].into()]).map(|()| None);
     }
@@ -283,6 +310,7 @@ pub fn word_tabs(wid: usize, text: &str, go: &dyn Fn() -> bool) -> Result<Option
     let rows = table.at("Rows")?;
     let (mut done, mut last) = (0, None);
     for (at, line) in (row..).zip(&lines) {
+        ensure!(go(), "Stopped after {done} cells");
         while rows.number("Count")? < at {
             rows.act("Add", &[])?;
         }
@@ -504,8 +532,15 @@ fn go_to(window: &Office, [slide, id, ..]: Spot) -> Result<(Office, Option<Offic
     };
     Ok((slide, shape))
 }
-/// Writes into a box of a slide, instead of what is in it, or after that.
-pub fn slide_fill(wid: usize, spot: Spot, text: &str, after: bool) -> Result<()> {
+/// Where a text goes in a box of a slide.
+pub enum Goes {
+    Instead,
+    After,
+    /// In the place of these words, which the box has once. The rest stays, with how it looks.
+    For(String),
+}
+/// Writes into a box of a slide.
+pub fn slide_fill(wid: usize, spot: Spot, text: &str, goes: &Goes) -> Result<()> {
     let _com = Com::new()?;
     let put = || -> Result<()> {
         let (slide, shape) = go_to(&deck(wid)?, spot)?;
@@ -517,11 +552,50 @@ pub fn slide_fill(wid: usize, spot: Spot, text: &str, after: bool) -> Result<()>
         };
         let had = lines(&range.says("Text")?);
         let new = text.replace("\r\n", "\n");
-        let is = if after { had + &new } else { new.clone() };
-        match after {
-            true => range.act("InsertAfter", &[new.replace('\n', "\r")[..].into()])?,
-            false => range.put("Text", &new.replace('\n', "\r")[..])?,
-        }
+        let put = &new.replace('\n', "\r")[..];
+        let is = match goes {
+            Goes::Instead => {
+                range.put("Text", put)?;
+                new
+            }
+            Goes::After => {
+                range.act("InsertAfter", &[put.into()])?;
+                had + &new
+            }
+            Goes::For(words) => {
+                let at = match system::only_place(&had, words) {
+                    Ok(at) => at,
+                    Err(system::Part::Several) => bail!("The box has these words more than once"),
+                    Err(_) => bail!("The box does not have these words now"),
+                };
+                let (mut from, mut to) = (at, at + words.len());
+                // A line that goes leaves no empty one behind.
+                let (first, last) = (from == 0, to == had.len());
+                if new.is_empty() && (first || had[..from].ends_with('\n')) {
+                    if had[to..].starts_with('\n') {
+                        to += 1;
+                    } else if last && !first {
+                        from -= 1;
+                    }
+                }
+                let long = |s: &str| i32::try_from(s.encode_utf16().count());
+                let place = [
+                    (long(&had[..from])? + 1).into(),
+                    long(&had[from..to])?.into(),
+                ];
+                let place = range.with("Characters", &place)?;
+                ensure!(
+                    lines(&place.says("Text")?) == had[from..to],
+                    "PowerPoint did not find these words"
+                );
+                // An empty text keeps the end of a line, and this takes a space beside some words.
+                match new.is_empty() && had[from..to].contains('\n') {
+                    true => place.act("Delete", &[])?,
+                    false => place.put("Text", put)?,
+                }
+                format!("{}{new}{}", &had[..from], &had[to..])
+            }
+        };
         ensure!(
             lines(&range.says("Text")?) == is,
             "PowerPoint did not keep it as it was given. Read the slide again"

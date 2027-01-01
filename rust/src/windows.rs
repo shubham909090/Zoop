@@ -272,6 +272,13 @@ fn keys_go_to() -> Option<(::windows::Win32::Foundation::HWND, String)> {
 }
 /// The class of a text in Word, and of a mail in Outlook.
 const WORD: &str = "_WwG";
+/// The cursor is in the text of this window of Word, and not in a box beside it, such as the search.
+pub fn in_word(wid: usize) -> bool {
+    use ::windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor};
+    keys_go_to().is_some_and(|(to, class)| {
+        class == WORD && unsafe { GetAncestor(to, GA_ROOT) }.0 as usize == wid
+    })
+}
 /// Begins a new line where the cursor is in such a text. None when it is somewhere else.
 pub fn new_line() -> Option<bool> {
     let (to, _) = keys_go_to().filter(|(_, class)| class == WORD)?;

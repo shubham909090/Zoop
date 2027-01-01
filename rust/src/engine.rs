@@ -3538,7 +3538,7 @@ impl Engine {
                     rows::excel(&mut d["tree"]);
                 }
                 #[cfg(windows)]
-                if owner.1.eq_ignore_ascii_case("winword.exe") && rows::has_document(&d["tree"]) {
+                if crate::validation::word(&owner.1) && rows::has_document(&d["tree"]) {
                     let (pid, wid) = (owner.0 as u32, window_number(&id).unwrap_or(0));
                     let text = tokio::task::spawn_blocking(move || {
                         let text = crate::tidy::native::page_text(pid, wid)?;
@@ -4029,25 +4029,34 @@ impl Engine {
             _ if w.slide.contains_key(if by_ref { reference } else { into }) => {
                 let spot = w.slide[if by_ref { reference } else { into }];
                 let wid = window_number(&id).context("Invalid window")?;
-                let text = r["text"]
-                    .as_str()
-                    .or(r["block"].as_str())
-                    .map(str::to_owned);
-                let after = op == "press" && r["over"] != true;
+                let (key, part) = (string(&r["key"]), r["part"].as_str());
+                let text = match op {
+                    "setValue" | "press" if key.is_empty() => {
+                        r["text"].as_str().or(r["block"].as_str())
+                    }
+                    // These words go away.
+                    "press" if part.is_some() && matches!(key, "backspace" | "delete") => Some(""),
+                    _ => None,
+                };
+                let text = text.map(str::to_owned);
+                let goes = match part {
+                    Some(words) => crate::office::Goes::For(words.to_owned()),
+                    None if op == "press" && r["over"] != true => crate::office::Goes::After,
+                    None => crate::office::Goes::Instead,
+                };
                 ensure!(
-                    op == "click" && r["double"] != true
-                        || matches!(op, "setValue" | "press") && text.is_some(),
+                    op == "click" && r["double"] != true || text.is_some(),
                     "What is on a slide can be clicked, and its text can be set. Nothing was done. For anything else click it, then use the buttons above it or a key."
                 );
                 self.check()?;
-                system::answer(move || match text {
+                system::step(move || match text {
                     Some(text) => {
                         ensure!(text.len() <= 131072 && !text.contains('\0'), "Invalid text");
-                        crate::office::slide_fill(wid, spot, &text, after)
+                        crate::office::slide_fill(wid, spot, &text, &goes)
                     }
                     None => crate::office::slide_pick(wid, spot),
                 })
-                .await??;
+                .await?;
                 json!({
                     "steps": [{"mechanism":"semantic_api","outcome":"succeeded","label":"PowerPoint"}],
                     "disposition": {"delivery":"delivered_verified"},
@@ -4142,9 +4151,10 @@ impl Engine {
             // Tabs lead from cell to cell in a table of Word, and the document is one single text box.
             #[cfg(windows)]
             "press"
-                if owner.1.eq_ignore_ascii_case("winword.exe")
+                if crate::validation::word(&owner.1)
                     && (into.is_empty() || w.drawn.get(into) == Some(&true))
                     && r["over"] != true
+                    && r["part"].is_null()
                     && ["text", "block"]
                         .iter()
                         .any(|k| string(&r[*k]).contains('\t')) =>
@@ -4162,12 +4172,30 @@ impl Engine {
                     windows::modal(wid).is_none(),
                     "A box is open over the document, so nothing was typed. Answer it first."
                 );
+                // Without a box it is for the cursor, and that can be in the box that searches.
+                if into.is_empty() {
+                    if !focused(&wins, win) {
+                        ensure!(
+                            !wins.iter().any(|v| v["focused"] == true && protected(v)),
+                            "Foreground ambiguous or protected. Nothing typed."
+                        );
+                        Box::pin(self.to_front(&home, &selector, &id, &owner, &wins)).await?;
+                    }
+                    ensure!(
+                        windows::in_word(wid),
+                        "The cursor is not in the text of the document, so nothing was typed. Name the document as the box for this text."
+                    );
+                }
                 let cancel = self.cancel.subscribe();
                 let go = move || system::safe() && !*cancel.borrow();
+                let end = r["end"] == true;
                 self.check()?;
                 w.refs.clear();
-                let typed = system::work(0, move || crate::office::word_tabs(wid, &text, &go));
-                let cells = typed.await?.map_err(|e| anyhow::anyhow!("{e}."))?;
+                let typed = system::step(move || {
+                    let typed = crate::office::word_tabs(wid, &text, end, &go);
+                    typed.map_err(|e| anyhow::anyhow!("{e}."))
+                });
+                let cells = typed.await?;
                 let mut done = json!({
                     "steps": [{"mechanism":"semantic_api","outcome":"succeeded","label":"Word"}],
                     "disposition": {"delivery":"delivered_verified"},
@@ -4864,7 +4892,7 @@ impl Engine {
                 let wid = window_number(&id).context("Invalid window")?;
                 let (read, cell) = (w.shown_sheet.clone(), rows::cell_name(w.cells[reference]));
                 self.check()?;
-                system::answer(move || crate::office::excel_pick(wid, &read, &cell)).await??;
+                system::step(move || crate::office::excel_pick(wid, &read, &cell)).await?;
                 json!({
                     "steps": [{"mechanism":"semantic_api","outcome":"succeeded","label":"Excel"}],
                     "disposition": {"delivery":"delivered_verified"},
@@ -4877,7 +4905,7 @@ impl Engine {
                 let wid = window_number(&id).context("Invalid window")?;
                 let (read, cell) = (w.shown_sheet.clone(), w.filters[reference].clone());
                 self.check()?;
-                system::answer(move || crate::office::excel_pick(wid, &read, &cell)).await??;
+                system::step(move || crate::office::excel_pick(wid, &read, &cell)).await?;
                 return Ok(json!({"thenKey":"alt+down","windowId":id}));
             }
             "click"
@@ -4981,7 +5009,7 @@ impl Engine {
                         anyhow::anyhow!("{e} Name cells of the sheet that is shown, like A1:C10.")
                     })
                 };
-                system::answer(pick).await??;
+                system::step(pick).await?;
                 json!({
                     "steps": [{"mechanism":"semantic_api","outcome":"succeeded","label":"Excel"}],
                     "disposition": {"delivery":"delivered_verified"},
@@ -5005,10 +5033,10 @@ impl Engine {
                 let go = move || system::safe() && !*cancel.borrow();
                 self.check()?;
                 let (read, then) = (w.shown_sheet.clone(), next.clone());
-                let moved = tokio::task::spawn_blocking(move || {
+                let moved = system::step(move || {
                     crate::office::excel_fill(wid, &read, &all, then.as_deref(), &go)
                 })
-                .await??;
+                .await?;
                 json!({
                     "steps": [{"mechanism":"semantic_api","outcome":"succeeded","label":"Excel"}],
                     "disposition": {"delivery":"delivered_verified"},

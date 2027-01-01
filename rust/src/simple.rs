@@ -6633,7 +6633,7 @@ impl Simple {
             };
             let cursor = |c: &&Control| c.window == window && is_field(&c.role) && c.is("focused");
             let at = into.as_ref().or(self.controls.iter().find(cursor));
-            form = at.is_some_and(boxed);
+            form = at.is_some_and(boxed) && !crate::validation::word(&self.app);
             let drawn = self.pictures.often.contains(&window);
             let web = crate::validation::browser(&self.app);
             if web && !form && (whole.contains('\t') || drawn) {
@@ -6996,7 +6996,7 @@ impl Simple {
                     if e.to_string().contains("did not take a direct write")
                         && is_field(&c.role) =>
                 {
-                    let sheet = whole.contains('\t');
+                    let sheet = whole.contains('\t') && !crate::validation::word(&self.app);
                     if !sheet || !form {
                         return self
                             .type_block(&c.window.clone(), Some(&c), &whole, sheet)
@@ -7054,7 +7054,7 @@ impl Simple {
                 self.which_box(&window)
             );
             if whole.contains(['\n', '\t']) {
-                let sheet = whole.contains('\t');
+                let sheet = whole.contains('\t') && !crate::validation::word(&self.app);
                 ensure!(!sheet || !form, ONE_BOX);
                 return self.type_more(&window, again, &whole, sheet).await;
             }
@@ -7462,7 +7462,11 @@ impl Simple {
         });
         self.act(c, press).await?;
         if new.is_empty() && line {
+            // What the agent saw last is what the window is compared with at the end.
+            let was = (self.seen.clone(), self.full.clone(), self.told(&c.window));
             self.read(&c.window, "", 1).await?;
+            (self.seen, self.full) = (was.0, was.1);
+            self.tell(&c.window, &was.2);
             let on = |o: &&Control| o.window == c.window && o.is("focused");
             let on = self.controls.iter().find(on);
             if let Some(on) = on.filter(|o| o.role == c.role && o.called() == c.called()) {
@@ -9401,6 +9405,20 @@ mod tests {
         let (text, _, failed) = s.call("type_text", &json!({"text":"Item\tPrice"})).await;
         assert!(failed && text.contains("Fill one box at a time"), "{text}");
         assert_eq!(log.lock().unwrap().len(), before);
+    }
+    #[tokio::test(start_paused = true)]
+    async fn a_tab_is_fine_in_a_document_of_word() {
+        let list = json!([{"role":"textarea","name":"Document1","ref":"@a:1","value":"","states":["focused"]}]);
+        let (mut s, _, wins, log) = scene(list);
+        wins.lock().unwrap()[0]["app"] = json!("WINWORD.EXE");
+        s.call("read_window", &json!({})).await;
+        let ask = json!({"text":"Item\tPrice\nTent\t120"});
+        let (text, _, failed) = s.call("type_text", &ask).await;
+        assert!(!failed, "{text}");
+        let log = log.lock().unwrap();
+        let sent = log.iter().rfind(|r| r["op"] != "snapshot").unwrap();
+        let all = sent["block"].as_str().or(sent["text"].as_str());
+        assert_eq!(all, ask["text"].as_str(), "{sent}");
     }
     #[tokio::test]
     async fn a_text_of_someone_is_not_replaced_unasked() {
