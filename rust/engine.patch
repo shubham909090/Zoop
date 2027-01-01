@@ -43,3 +43,76 @@ index a9acc8e..9f60d2e 100644
          }
          Ok(())
      }
+diff --git a/crates/windows/src/system/window/window_activate.rs b/crates/windows/src/system/window/window_activate.rs
+index 9e67354..b6d0a94 100644
+--- a/crates/windows/src/system/window/window_activate.rs
++++ b/crates/windows/src/system/window/window_activate.rs
+@@ -73,10 +73,36 @@ pub(crate) fn focus_window(
+             DeliverySemantics::not_delivered()
+         });
+     }
++    if dialog_has_foreground(handle) {
++        return Ok(DeliverySemantics::not_delivered());
++    }
+     let strictly_higher = activation_target_is_strictly_higher(win.pid);
+     raise_with_budget(handle, &evidence, lease, strictly_higher)
+ }
+ 
++/// Whether the target waits for its own dialog and that dialog has the
++/// foreground. A disabled owner takes no input; raising it over the dialog
++/// would only take the keyboard away from both.
++#[cfg(target_os = "windows")]
++fn dialog_has_foreground(handle: super::window_enum::WindowHandle) -> bool {
++    use windows_sys::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
++    use windows_sys::Win32::UI::WindowsAndMessaging::{
++        GA_ROOTOWNER, GetAncestor, GetForegroundWindow,
++    };
++    unsafe {
++        let front = GetForegroundWindow();
++        IsWindowEnabled(handle) == 0
++            && !front.is_null()
++            && IsWindowEnabled(front) != 0
++            && GetAncestor(front, GA_ROOTOWNER) == handle
++    }
++}
++
++#[cfg(not(target_os = "windows"))]
++fn dialog_has_foreground(_handle: super::window_enum::WindowHandle) -> bool {
++    false
++}
++
+ fn before_activation(error: AdapterError) -> AdapterError {
+     error.with_disposition(DeliverySemantics::not_delivered())
+ }
+diff --git a/crates/windows/src/tree/minimized.rs b/crates/windows/src/tree/minimized.rs
+index 2441902..421cde9 100644
+--- a/crates/windows/src/tree/minimized.rs
++++ b/crates/windows/src/tree/minimized.rs
+@@ -62,7 +62,7 @@ pub(crate) fn outside_scroll_viewports(
+         if let Some(viewport) = viewport_bounds(&current)? {
+             match crate::tree::hit_test::intersect_rects(visible, viewport) {
+                 Some(intersection) => visible = intersection,
+-                None => return Ok(true),
++                None => return Ok(!in_another_window(element, &current, &walker, deadline)),
+             }
+         }
+     }
+@@ -72,6 +72,18 @@ pub(crate) fn outside_scroll_viewports(
+     ))
+ }
+ 
++/// What is in a window of its own is not clipped by what that window hangs from:
++/// Office lists an open menu inside the scrolling ribbon.
++fn in_another_window(
++    element: &UIAElement,
++    ancestor: &UIAElement,
++    walker: &uiautomation::UITreeWalker,
++    deadline: Deadline,
++) -> bool {
++    let root = |of| element_root_hwnd(of, walker, deadline).ok().flatten();
++    matches!((root(element), root(ancestor)), (Some(own), Some(other)) if own != other)
++}
++
+ /// Reports a minimized owner's whole subtree offscreen in the read set.
+ ///
+ /// A minimized top-level window keeps reporting usable rectangles and a

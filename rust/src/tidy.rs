@@ -333,6 +333,8 @@ static UNSURE: LazyLock<Mutex<Unsure>> = LazyLock::new(Default::default);
 struct Tabs {
     pid: u32,
     browser: bool,
+    /// Its tabs are those of its ribbon. No document is in one, so nobody has to count them.
+    ribbon: bool,
     /// It shows its tabs also when there is only one.
     strip: bool,
     /// A window of the user, in which an agent opened a page.
@@ -372,6 +374,7 @@ impl Tabs {
         Self {
             pid,
             browser: validation::browser(app),
+            ribbon: validation::office(app),
             strip: validation::browser(app) && !matches!(app, "Safari" | "Arc"),
             theirs: false,
             seen: vec![],
@@ -1207,9 +1210,7 @@ pub fn made_since(before: &[V], newest: usize, w: &V) -> bool {
     };
     !before.iter().any(old)
 }
-async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Result<T> {
-    Ok(tokio::task::spawn_blocking(f).await?)
-}
+use crate::system::answer as blocking;
 
 impl Engine {
     /// Waits until the person is not in the middle of a word or a click. True when it had to.
@@ -1600,7 +1601,13 @@ impl Engine {
             return Ok(false);
         };
         let (pid, wid) = (t.pid, number(id));
-        let now = blocking(move || native::tab_ids(pid, wid)).await?;
+        // An app that gives no answer does not hold a step up. Its tabs were not seen then.
+        let now = match t.ribbon {
+            true => Some(vec![]),
+            false => blocking(move || native::tab_ids(pid, wid))
+                .await
+                .unwrap_or(None),
+        };
         let front =
             blocking(move || native::front_app().0 == pid && native::main_window(pid) == wid)
                 .await?;

@@ -151,6 +151,11 @@ export function navigation(r: Record<string, unknown>): Navigation {
           throw new Error('Give words that are in the text box.');
         inBox.part=r.part;
       }
+      // Several lines or tabs are a block, whatever it was called.
+      if(typeof r.text==='string' && /[\t\n]/.test(r.text) && r.key===undefined && r.block===undefined){
+        const {text,...rest}=r;
+        return navigation({...rest,block:(text as string).replace(/\r\n/g,'\n'),as:'lines'});
+      }
       // Text goes to the proven keyboard focus; Return and Tab stay explicit keys.
       if(r.text!==undefined){
         const text=r.text;

@@ -381,7 +381,11 @@ test('CLI options', () => {
     engine({ op: 'setValue', ref: 'r', text: '--verify me', expect: 'ok' }),
   );
   assert.deepEqual(parseCliArgs(['type', 'w-1', 'Trip', 'Plan']), engine({ op: 'press', windowId: 'w-1', text: 'Trip Plan' }));
-  assert.throws(() => parseEngineRequest({ op: 'press', windowId: 'w-1', text: 'a\nb' }), /one line/);
+  // Several lines and tabs are typed as such, and never as keys that could send something.
+  const lines = (block: string) => ({ op: 'press', windowId: 'w-1', block, as: 'lines' });
+  assert.deepEqual(parseEngineRequest({ op: 'press', windowId: 'w-1', text: 'a\r\nb' }), lines('a\nb'));
+  assert.deepEqual(parseEngineRequest({ op: 'press', windowId: 'w-1', text: 'Mon\tFish' }), lines('Mon\tFish'));
+  assert.throws(() => parseEngineRequest({ op: 'press', windowId: 'w-1', text: 'a\u0007b' }), /one line/);
   // A file is pasted only while nothing else was copied since.
   const paste = { op: 'press', windowId: 'w-1', key: 'cmd+v', copies: 7 };
   assert.deepEqual(parseEngineRequest(paste), paste);

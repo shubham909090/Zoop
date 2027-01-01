@@ -281,11 +281,21 @@ pub fn words_in(item: &V) -> Option<(String, Option<(i64, i64)>)> {
     let own = own.filter(|t| word(t) && size(t) <= 60).max_by_key(size);
     let any = all.iter().find(word);
     let any = any.filter(|_| name.is_empty() || item["role"] != "row");
-    let bare = item["children"].as_array().is_none_or(Vec::is_empty);
-    let itself = (bare && !name.is_empty()).then_some(item);
+    let bounds =
+        |n: &V| ["x", "y", "width", "height"].map(|k| n["bounds"][k].as_f64().unwrap_or(0.));
+    // An item of a list can have a star or a pin at its edge, and is the item beside that.
+    let beside = |c: &V| {
+        let ([x, y, wide, high], [left, top, w, h]) = (bounds(item), bounds(c));
+        let (x, y) = (x + wide / 2., y + high / 2.);
+        w > 0. && !((left..=left + w).contains(&x) && (top..=top + h).contains(&y))
+    };
+    let free = match item["children"].as_array() {
+        Some(all) if item["role"] == "option" => all.iter().all(beside),
+        all => all.is_none_or(Vec::is_empty),
+    };
+    let itself = (free && !name.is_empty()).then_some(item);
     let words = own.or(any).copied().or(itself)?;
-    let at = ["x", "y", "width", "height"].map(|k| words["bounds"][k].as_f64().unwrap_or(0.));
-    let [x, y, wide, high] = at;
+    let [x, y, wide, high] = bounds(words);
     // What is outside gets a place at the edge, with no size.
     let place = (
         (x + wide / 2.).round() as i64,
@@ -424,10 +434,44 @@ pub fn cells(tree: &V) -> HashMap<String, Cell> {
     look(tree, &mut (0, 0), &mut out);
     out
 }
+/// The box over the sheet in Excel that says which cell is chosen, and its text field. It is known
+/// by its numbers, as its name is in the language of the person.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn name_box(n: &V) -> Vec<String> {
+    let children = || n["children"].as_array().into_iter().flatten();
+    let is = |n: &V, kind: &str, id: &str| role(n) == kind && n["native_id"]["value"] == id;
+    if is(n, "combobox", "13") && children().any(|c| is(c, "textfield", "1001")) {
+        let fields = children().filter(|c| is(c, "textfield", "1001"));
+        let all = std::iter::once(n).chain(fields);
+        return all
+            .filter_map(|n| n["ref_id"].as_str().map(str::to_owned))
+            .collect();
+    }
+    children().flat_map(name_box).collect()
+}
+/// The buttons of a filter in Excel, by ref, each with the cell it is in.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn filters(n: &V) -> HashMap<String, String> {
+    let mut all = HashMap::new();
+    if let (Some(r), Some(cell)) = (n["ref_id"].as_str(), n["in_cell"].as_str())
+        && role(n) == "menuitem"
+    {
+        all.insert(r.to_owned(), cell.to_owned());
+    }
+    for c in n["children"].as_array().into_iter().flatten() {
+        all.extend(filters(c));
+    }
+    all
+}
 /// Excel names a cell by its place and has what is in it as the value. Then the same as in Numbers.
 pub fn excel(n: &mut V) {
     if n["role"] == "cell" && address(string(&n["name"])).is_some() {
-        n["native_id"] = json!({"kind":"grid_cell","value":n["name"].take()});
+        // The button of a filter says only whether there is one, and each column has its own.
+        let place = n["name"].take();
+        for c in n["children"].as_array_mut().into_iter().flatten() {
+            c["in_cell"] = place.clone();
+        }
+        n["native_id"] = json!({"kind":"grid_cell","value":place});
         n["name"] = json!("");
     }
     for c in n["children"].as_array_mut().into_iter().flatten() {
@@ -437,7 +481,7 @@ pub fn excel(n: &mut V) {
 /// Word says of a document only that it has pages, and each of them looks like an empty box. With
 /// its text it is a text box like that of any other editor. When it cannot be read, it is none.
 #[cfg_attr(not(windows), allow(dead_code))]
-pub fn word(n: &mut V, text: Option<String>) -> bool {
+pub fn word(n: &mut V, text: Option<String>, tables: &[(usize, usize)]) -> bool {
     if role(n) == "document" {
         n["children"] = json!([]);
         if let Some(text) = text {
@@ -445,14 +489,106 @@ pub fn word(n: &mut V, text: Option<String>) -> bool {
             let text = text
                 .replace("\r\n", "\n")
                 .replace(['\r', '\u{b}', '\u{c}'], "\n");
-            let text = text.replace('\u{7}', "\t");
+            let text = cells_as_lines(&text, tables);
             n["role"] = json!("textarea");
             n["value"] = json!(text.strip_suffix('\n').unwrap_or(&text));
+            // It takes its text from the keyboard, and not as one value.
+            n["keys"] = json!(true);
         }
         return true;
     }
     let mut inside = n["children"].as_array_mut().into_iter().flatten();
-    inside.any(|c| word(c, text.clone()))
+    inside.any(|c| word(c, text.clone(), tables))
+}
+/// Word marks the end of each cell, and the end of each row once more. Here a row is a line, and
+/// tabs are between its cells. `tables` are the rows and columns of each table.
+fn cells_as_lines(text: &str, tables: &[(usize, usize)]) -> String {
+    let mut ends = tables.iter().flat_map(|&(rows, columns)| {
+        (0..rows).flat_map(move |_| {
+            (1..=columns + 1).map(move |n| match n {
+                n if n < columns => "\t",
+                n if n == columns => "",
+                _ => "\n",
+            })
+        })
+    });
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '\u{7}' => out.push_str(ends.next().unwrap_or("\t")),
+            c => out.push(c),
+        }
+    }
+    out
+}
+/// The text box that `word` made of a document, by its ref.
+pub fn by_keys(n: &V) -> Option<&str> {
+    if n["keys"] == true {
+        return n["ref_id"].as_str();
+    }
+    n["children"].as_array()?.iter().find_map(by_keys)
+}
+/// What can be seen on a slide comes first in its window, with refs of its own that follow those of
+/// the others. Gives what each of them stands for.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn slides(tree: &mut V, sid: &str, mut parts: V) -> HashMap<String, [i32; 4]> {
+    fn last(n: &V) -> u64 {
+        let own = string(&n["ref_id"]).rsplit_once(":e");
+        let own = own.and_then(|(_, e)| e.parse().ok()).unwrap_or(0);
+        let inside = n["children"].as_array().into_iter().flatten().map(last);
+        inside.max().unwrap_or(0).max(own)
+    }
+    fn each(n: &mut V, name: &mut dyn FnMut() -> String, all: &mut HashMap<String, [i32; 4]>) {
+        if let Ok(spot) = serde_json::from_value::<[i32; 4]>(n["spot"].take())
+            && spot[0] != 0
+        {
+            let name = name();
+            n["ref_id"] = json!(name);
+            all.insert(name, spot);
+        }
+        for c in n["children"].as_array_mut().into_iter().flatten() {
+            each(c, name, all);
+        }
+    }
+    let (mut at, mut all) = (last(tree), HashMap::new());
+    let mut name = || {
+        at += 1;
+        format!("@{sid}:e{at}")
+    };
+    // A window that plays a presentation has nothing else in it.
+    if !tree["children"].is_array() {
+        tree["children"] = json!([]);
+    }
+    for part in parts.as_array_mut().into_iter().flatten().rev() {
+        each(part, &mut name, &mut all);
+        if let Some(inside) = tree["children"].as_array_mut() {
+            inside.insert(0, part.take());
+        }
+    }
+    all
+}
+#[test]
+fn a_slide_comes_first_and_keeps_its_places() {
+    let mut tree = json!({"role":"window","ref_id":"@s:e1","children":[
+        {"role":"toolbar","children":[{"role":"button","name":"New Slide","ref_id":"@s:e12"}]}]});
+    let parts = json!([{"role":"list","children":[{"role":"option","name":"Slide 1","spot":[256,0,0,0]}]},
+        {"role":"group","name":"Slide 1 of 1","children":[{"role":"textarea","name":"Title 1","spot":[256,2,0,0]},
+            {"role":"textarea","name":"Only to be read","spot":[0,3,0,0]}]}]);
+    let all = slides(&mut tree, "s", parts);
+    assert_eq!(tree["children"][0]["role"], "list");
+    let title = &tree["children"][1]["children"][0];
+    assert!(title["name"] == "Title 1" && title["spot"].is_null());
+    assert_eq!(all[string(&title["ref_id"])], [256, 2, 0, 0]);
+    let only_read = &tree["children"][1]["children"][1];
+    assert!(only_read["ref_id"].is_null() && only_read["spot"].is_null());
+    assert!(all.len() == 2 && !all.contains_key("@s:e12") && all.contains_key("@s:e13"));
+    let mut show = json!({"role":"window"});
+    slides(
+        &mut show,
+        "s",
+        json!([{"role":"group","name":"Showing slide 1 of 2"}]),
+    );
+    assert_eq!(show["children"][0]["name"], "Showing slide 1 of 2");
 }
 /// Excel calls what the cells of the open sheet are in "Sheet Prices", in the words of the person.
 pub fn shown_sheet(tree: &V) -> Vec<String> {
@@ -467,13 +603,16 @@ pub fn shown_sheet(tree: &V) -> Vec<String> {
 }
 /// The items of a list that are chosen already. To choose one again does nothing, and a person who
 /// clicks it means something: Office opens what its start screen has there.
+///
+/// With `each`, all of them: on the pages of Office that open files, one that is not chosen yet is
+/// only chosen as well, and no file opens.
 #[cfg_attr(not(windows), allow(dead_code))]
-pub fn chosen_items(tree: &V) -> std::collections::HashSet<String> {
+pub fn chosen_items(tree: &V, each: bool) -> std::collections::HashSet<String> {
     let mut all = vec![];
     all_in(tree, &mut all);
     let chosen = |n: &&V| {
         let states = n["states"].as_array();
-        n["role"] == "option" && states.is_some_and(|s| s.iter().any(|s| s == "selected"))
+        n["role"] == "option" && (each || states.is_some_and(|s| s.iter().any(|s| s == "selected")))
     };
     let all = all.into_iter().filter(chosen);
     all.filter_map(|n| n["ref_id"].as_str().map(str::to_owned))
@@ -917,7 +1056,7 @@ mod tests {
             {"role":"button","name":"Save"}]});
         let read = |text: Option<&str>| {
             let mut tree = tree.clone();
-            assert!(word(&mut tree, text.map(str::to_owned)));
+            assert!(word(&mut tree, text.map(str::to_owned), &[]));
             assert_eq!(tree["children"][1]["name"], "Save");
             tree["children"][0]["children"][0].take()
         };
@@ -986,7 +1125,8 @@ mod tests {
         let tree = json!({"role":"window","children":[
             item("option", "@1", json!(["focused", "selected"])), item("option", "@2", V::Null),
             item("tab", "@3", json!(["selected"]))]});
-        assert_eq!(chosen_items(&tree), ["@1".to_owned()].into());
+        assert_eq!(chosen_items(&tree, false), ["@1".to_owned()].into());
+        assert!(chosen_items(&tree, true).len() > 1);
     }
     #[test]
     fn text_for_a_combo_box_goes_to_the_field_in_it() {
@@ -1166,6 +1306,53 @@ mod tests {
                 .iter()
                 .all(|c| address(c).is_none())
         );
+    }
+    #[test]
+    fn the_button_of_a_filter_says_which_column_it_is_for() {
+        let filter = json!({"role":"menuitem","name":"No filter applied","ref_id":"@2"});
+        let mut sheet = json!({"role":"grid","children":[
+            {"role":"cell","name":"B1","value":"Price","ref_id":"@1","children":[filter]}]});
+        excel(&mut sheet);
+        let cell = &sheet["children"][0];
+        assert!(cell["name"] == "" && cell["native_id"]["value"] == "B1");
+        assert_eq!(cell["children"][0]["in_cell"], "B1");
+        assert_eq!(cells(&sheet).len(), 1);
+        assert_eq!(filters(&sheet), HashMap::from([("@2".into(), "B1".into())]));
+    }
+    #[test]
+    fn the_box_that_names_the_chosen_cells_is_found_in_any_language() {
+        let part = |role: &str, id: &str, r: &str| json!({"role":role,"name":"Namenfeld","native_id":{"kind":"automation_id","value":id},"ref_id":r});
+        let mut name = part("combobox", "13", "@1");
+        name["children"] = json!([
+            part("textfield", "1001", "@2"),
+            part("button", "DropDown", "@3")
+        ]);
+        let font = part("combobox", "13", "@4");
+        let tree = json!({"role":"window","children":[font,{"role":"group","children":[name]}]});
+        assert_eq!(name_box(&tree), ["@1", "@2"]);
+    }
+    #[test]
+    fn a_file_with_a_star_at_its_edge_is_clicked_beside_it() {
+        let at = |x: i32| json!({"x":x,"y":100,"width":40,"height":40});
+        let star = |x: i32| json!({"role":"switch","name":"Favorite","bounds":at(x)});
+        let file = |x: i32| {
+            json!({"role":"option","name":"book","children":[star(x)],
+            "bounds":{"x":0,"y":80,"width":1000,"height":80}})
+        };
+        assert_eq!(
+            words_in(&file(900)),
+            Some(("book".into(), Some((500, 120))))
+        );
+        assert_eq!(words_in(&file(480)), None);
+    }
+    #[test]
+    fn a_table_in_a_document_reads_line_by_line() {
+        let text = "Food\nDay\u{7}Dish\u{7}\u{7}Mon\u{7}\u{7}\u{7}End\u{7}";
+        assert_eq!(
+            cells_as_lines(text, &[(2, 2)]),
+            "Food\nDay\tDish\nMon\t\nEnd\t"
+        );
+        assert_eq!(cells_as_lines("a\u{7}b", &[]), "a\tb");
     }
     #[test]
     fn files_are_clicked_with_the_pointer_and_a_sidebar_is_not() {

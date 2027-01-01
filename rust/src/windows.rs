@@ -247,7 +247,7 @@ pub fn open(target: &str, argument: &str) -> Result<()> {
     unsafe { ShellExecuteExW(&mut what) }.context("Windows did not open it")
 }
 
-fn class(w: ::windows::Win32::Foundation::HWND) -> String {
+pub fn class(w: ::windows::Win32::Foundation::HWND) -> String {
     let mut class = [0u16; 32];
     let n = unsafe { ::windows::Win32::UI::WindowsAndMessaging::GetClassNameW(w, &mut class) };
     String::from_utf16_lossy(&class[..n.max(0) as usize])
@@ -270,6 +270,13 @@ fn keys_go_to() -> Option<(::windows::Win32::Foundation::HWND, String)> {
         Some((gui.hwndFocus, class(gui.hwndFocus)))
     }
 }
+/// The class of a text in Word, and of a mail in Outlook.
+const WORD: &str = "_WwG";
+/// Begins a new line where the cursor is in such a text. None when it is somewhere else.
+pub fn new_line() -> Option<bool> {
+    let (to, _) = keys_go_to().filter(|(_, class)| class == WORD)?;
+    crate::office::word_type(to, "\n").ok().map(|()| true)
+}
 /// The text box of the new Notepad mixes up keys that were not typed by hand, also slow ones:
 /// "Milk, eggs" became "Milk,ssss". It takes the text itself, at the cursor.
 fn insert(text: &str) -> Option<bool> {
@@ -282,6 +289,10 @@ fn insert(text: &str) -> Option<bool> {
     const EM_REPLACESEL: u32 = 0xC2;
     const ES_READONLY: i32 = 0x800;
     let (to, class) = keys_go_to()?;
+    // Word makes lists and other words of what is typed. When it is busy, keys are the way.
+    if class == WORD {
+        return crate::office::word_type(to, text).ok().map(|()| true);
+    }
     unsafe {
         if !class.starts_with("RichEditD2D") {
             return None;
@@ -303,7 +314,7 @@ fn insert(text: &str) -> Option<bool> {
     }
 }
 /// The first part inside a window, however deep, that is of this class and can be seen.
-fn inside(wid: usize, of: &str) -> Option<::windows::Win32::Foundation::HWND> {
+pub fn inside(wid: usize, of: &str) -> Option<::windows::Win32::Foundation::HWND> {
     use ::windows::Win32::{
         Foundation::{HWND, LPARAM},
         UI::WindowsAndMessaging::{EnumChildWindows, IsWindowVisible},
@@ -323,145 +334,6 @@ fn inside(wid: usize, of: &str) -> Option<::windows::Win32::Foundation::HWND> {
 /// It lists files: File Explorer, and the windows that open and save.
 pub fn shows_files(wid: usize) -> bool {
     inside(wid, "SHELLDLL_DefView").is_some()
-}
-
-/// Writes into cells of the sheet that an Excel window shows, as if they were typed there. A write
-/// through accessibility is no way: Excel takes it, says the new value, and the sheet stays empty.
-/// So this goes through Excel's own objects, those of this very window. `read` is what the sheet was
-/// called when its cells were read. Then the cell `next` is chosen, as return does: true if it is.
-pub fn excel_fill(
-    wid: usize,
-    read: &[String],
-    cells: &[(String, String)],
-    next: Option<&str>,
-    go: &dyn Fn() -> bool,
-) -> Result<bool> {
-    use std::mem::ManuallyDrop;
-
-    use ::windows::{
-        Win32::{
-            System::{
-                Com::{
-                    COINIT_MULTITHREADED, CoInitializeEx, DISPATCH_FLAGS, DISPATCH_PROPERTYPUT,
-                    DISPPARAMS, EXCEPINFO, IDispatch,
-                },
-                Ole::DISPID_PROPERTYPUT,
-                Variant::VARIANT,
-            },
-            UI::{Accessibility::AccessibleObjectFromWindow, WindowsAndMessaging::OBJID_NATIVEOM},
-        },
-        core::{BSTR, GUID, HSTRING, Interface, PCWSTR},
-    };
-    const GET: DISPATCH_FLAGS = DISPATCH_FLAGS(3);
-    // The language of the person, and English where Office has no other.
-    const LANGUAGES: [u32; 2] = [0x400, 0x409];
-    const NO_SUCH_LANGUAGE: u32 = 0x8002_8018;
-    /// A cell is being typed into, or a question is open.
-    const BUSY: [u32; 3] = [0x800A_C472, 0x8001_0001, 0x8001_010A];
-    fn ask(of: &IDispatch, name: &str, flags: DISPATCH_FLAGS, with: &str) -> Result<VARIANT> {
-        let (wide, none) = (HSTRING::from(name), GUID::zeroed());
-        let mut last = anyhow!("Excel gave no answer");
-        for language in LANGUAGES {
-            let mut id = 0;
-            unsafe { of.GetIDsOfNames(&none, &PCWSTR(wide.as_ptr()), 1, language, &mut id) }?;
-            let (mut value, mut put) = ([VARIANT::from(with)], DISPID_PROPERTYPUT);
-            let puts = flags == DISPATCH_PROPERTYPUT;
-            let params = DISPPARAMS {
-                rgvarg: value.as_mut_ptr(),
-                rgdispidNamedArgs: if puts { &mut put } else { std::ptr::null_mut() },
-                cArgs: u32::from(puts || !with.is_empty()),
-                cNamedArgs: u32::from(puts),
-            };
-            let (mut out, mut why) = (VARIANT::default(), EXCEPINFO::default());
-            let done = unsafe {
-                let (out, why) = (Some(&raw mut out), Some(&raw mut why));
-                of.Invoke(id, &none, language, flags, &params, out, why, None)
-            };
-            let Err(e) = done else { return Ok(out) };
-            let code = [e.code().0.cast_unsigned(), why.scode.cast_unsigned()];
-            // They are ours to free.
-            let [said, ..] = unsafe {
-                [
-                    ManuallyDrop::take(&mut why.bstrDescription),
-                    ManuallyDrop::take(&mut why.bstrSource),
-                    ManuallyDrop::take(&mut why.bstrHelpFile),
-                ]
-            }
-            .map(|s| s.to_string());
-            last = if code.iter().any(|c| BUSY.contains(c)) {
-                anyhow!(
-                    "A cell is being typed into or Excel asks something. Press return or escape first"
-                )
-            } else if said.trim().is_empty() {
-                anyhow!("Excel refused it ({:#x})", code[0])
-            } else {
-                anyhow!("Excel says: {}", said.trim())
-            };
-            if code[0] != NO_SUCH_LANGUAGE {
-                break;
-            }
-        }
-        Err(last)
-    }
-    fn object(of: &IDispatch, name: &str, with: &str) -> Result<IDispatch> {
-        IDispatch::try_from(&ask(of, name, GET, with)?).context("Excel gave no answer")
-    }
-    fn says(of: &IDispatch, name: &str) -> Result<String> {
-        Ok(BSTR::try_from(&ask(of, name, GET, "")?)
-            .map(|s| s.to_string())
-            .unwrap_or_default())
-    }
-    unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.ok()?;
-    let _com = Apartment;
-    let sheet = || -> Result<IDispatch> {
-        let grid = inside(wid, "EXCEL7").context("No sheet is open in this window")?;
-        let mut at = std::ptr::null_mut();
-        let kind = OBJID_NATIVEOM.0.cast_unsigned();
-        unsafe { AccessibleObjectFromWindow(grid, kind, &IDispatch::IID, &mut at) }
-            .context("This sheet cannot be changed now. If it says Enable Editing, click that")?;
-        object(&unsafe { IDispatch::from_raw(at) }, "ActiveSheet", "")
-    };
-    let sheet = sheet().map_err(|e| anyhow!("{e}. Nothing was typed."))?;
-    let name = says(&sheet, "Name")?;
-    ensure!(
-        read.is_empty() || read.iter().any(|r| r.contains(&name)),
-        "The sheet \"{name}\" is open now, not the one that was read. Nothing was typed. Read the window again."
-    );
-    let one = |name: &str, text: &str| -> Result<()> {
-        let cell = object(&sheet, "Range", name)?;
-        // A formula is given in English, as everywhere on the web, and else as it is typed here. An
-        // older Excel has no Formula2, which fills the cells below with what a formula gives.
-        let ways: &[&str] = match text.starts_with('=') {
-            true => &["Formula2", "Formula", "Formula2Local", "FormulaLocal"],
-            false => &["FormulaLocal"],
-        };
-        let mut done = Ok(VARIANT::default());
-        for way in ways {
-            done = ask(&cell, way, DISPATCH_PROPERTYPUT, text);
-            if done.is_ok() {
-                break;
-            }
-        }
-        if let Err(e) = done {
-            ensure!(!text.starts_with('='), "{e}. Look at the formula again");
-            return Err(e);
-        }
-        ensure!(
-            text.trim().is_empty() || !says(&cell, "FormulaLocal")?.is_empty(),
-            "Excel did not keep it"
-        );
-        Ok(())
-    };
-    for (n, (name, text)) in cells.iter().enumerate() {
-        let before = match n {
-            0 => "Nothing was typed.".into(),
-            _ => format!("The {n} cells before it are filled."),
-        };
-        ensure!(go(), "Access paused or ended. {before}");
-        one(name, text).map_err(|e| anyhow!("{name} was not filled. {e}. {before}"))?;
-    }
-    let choose = |name| ask(&object(&sheet, "Range", name)?, "Select", GET, "");
-    Ok(next.is_some_and(|name| choose(name).is_ok()))
 }
 
 /// Unicode keyboard input to the foreground focus (proven by keyboard_target).
@@ -858,6 +730,8 @@ pub fn come(wid: usize) -> bool {
             },
         },
     };
+    // Behind its own dialog a window takes nothing, and in front of it it takes the keys away.
+    let wid = modal(wid).unwrap_or(wid);
     let w = HWND(wid as *mut _);
     let small = || unsafe { IsIconic(w) }.as_bool();
     let there = || unsafe { GetForegroundWindow() } == w && !small();
@@ -936,13 +810,8 @@ fn leave_start() -> bool {
 fn into_the_files(front: usize) {
     use ::windows::Win32::{
         Foundation::HWND,
-        System::Com::{
-            CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
-        },
-        UI::{
-            Accessibility::{CUIAutomation, IUIAutomation},
-            WindowsAndMessaging::FindWindowExW,
-        },
+        System::Com::{COINIT_MULTITHREADED, CoInitializeEx},
+        UI::WindowsAndMessaging::FindWindowExW,
     };
     if class(HWND(front as *mut _)) != "CabinetWClass" {
         return;
@@ -958,9 +827,7 @@ fn into_the_files(front: usize) {
         let _com = Apartment;
         let list = ::windows::core::w!("DirectUIHWND");
         let list = FindWindowExW(Some(files), None, list, None).unwrap_or(files);
-        let ui: ::windows::core::Result<IUIAutomation> =
-            CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER);
-        if let Ok(e) = ui.and_then(|ui| ui.ElementFromHandle(list)) {
+        if let Ok(e) = eyes().and_then(|ui| ui.ElementFromHandle(list)) {
             let _ = e.SetFocus();
         }
     }
@@ -1053,6 +920,22 @@ fn shortcuts_as_keys() {
     }
 }
 
+/// What reads the windows of other apps. Left alone it waits 20 seconds for each answer.
+fn eyes() -> ::windows::core::Result<::windows::Win32::UI::Accessibility::IUIAutomation> {
+    use ::windows::{
+        Win32::{
+            System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance},
+            UI::Accessibility::{CUIAutomation8, IUIAutomation2},
+        },
+        core::Interface,
+    };
+    unsafe {
+        let ui: IUIAutomation2 = CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)?;
+        ui.SetConnectionTimeout(2000)?;
+        ui.SetTransactionTimeout(4000)?;
+        ui.cast()
+    }
+}
 /// COM for this thread, as long as it lives.
 struct Apartment;
 impl Apartment {
@@ -1109,14 +992,12 @@ impl Focus {
 /// Name and automation id of the focused text input (never its value); None
 /// when focus is not an edit, document or combo box.
 pub fn focused_input() -> Result<Option<String>> {
-    use ::windows::Win32::System::Com::{
-        CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
-    };
-    use ::windows::Win32::UI::Accessibility::{CUIAutomation, IUIAutomation};
+    use ::windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+
     unsafe {
         CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
         let _com = Apartment;
-        let ui: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
+        let ui = eyes()?;
         let focused = ui.GetFocusedElement()?;
         if focused.CurrentIsPassword()?.as_bool() {
             return Ok(Some("password".into()));
@@ -1141,17 +1022,14 @@ pub fn focused_input() -> Result<Option<String>> {
 
 /// The box with the cursor: its text and what is selected in it. Never of a private one.
 fn focused_text() -> Result<(Option<String>, String)> {
-    use ::windows::Win32::System::Com::{
-        CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
-    };
+    use ::windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
     use ::windows::Win32::UI::Accessibility::{
-        CUIAutomation, IUIAutomation, IUIAutomationTextPattern, IUIAutomationValuePattern,
-        UIA_TextPatternId, UIA_ValuePatternId,
+        IUIAutomationTextPattern, IUIAutomationValuePattern, UIA_TextPatternId, UIA_ValuePatternId,
     };
     unsafe {
         CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
         let _com = Apartment;
-        let ui: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
+        let ui = eyes()?;
         let focused = ui.GetFocusedElement()?;
         ensure!(!focused.CurrentIsPassword()?.as_bool(), "A private field");
         let value = focused
@@ -1218,7 +1096,7 @@ pub fn act_on_twin(
     use ::windows::Win32::{
         Foundation::HWND,
         System::{
-            Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx},
+            Com::{COINIT_MULTITHREADED, CoInitializeEx},
             Variant::VARIANT,
         },
         UI::Accessibility::*,
@@ -1240,7 +1118,7 @@ pub fn act_on_twin(
     unsafe {
         CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
         let _com = Apartment;
-        let ui: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
+        let ui = eyes()?;
         let root = ui.ElementFromHandle(HWND(wid as *mut _))?;
         let is = |property, value: VARIANT| ui.CreatePropertyCondition(property, &value);
         let mut kind = is(UIA_ControlTypePropertyId, VARIANT::from(kinds[0].0))?;
@@ -1384,7 +1262,7 @@ pub fn chosen(wid: usize) -> Result<Vec<(String, String)>> {
     use ::windows::Win32::{
         Foundation::HWND,
         System::{
-            Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx},
+            Com::{COINIT_MULTITHREADED, CoInitializeEx},
             Variant::VARIANT,
         },
         UI::Accessibility::*,
@@ -1392,7 +1270,7 @@ pub fn chosen(wid: usize) -> Result<Vec<(String, String)>> {
     unsafe {
         CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
         let _com = Apartment;
-        let ui: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
+        let ui = eyes()?;
         let root = ui.ElementFromHandle(HWND(wid as *mut _))?;
         let kind = VARIANT::from(UIA_ComboBoxControlTypeId.0);
         let kind = ui.CreatePropertyCondition(UIA_ControlTypePropertyId, &kind)?;
@@ -1420,7 +1298,7 @@ pub fn choose(wid: usize, option: &str, go: &dyn Fn() -> bool) -> Result<Choice>
     use ::windows::Win32::{
         Foundation::HWND,
         System::{
-            Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx},
+            Com::{COINIT_MULTITHREADED, CoInitializeEx},
             Variant::VARIANT,
         },
         UI::Accessibility::*,
@@ -1431,7 +1309,7 @@ pub fn choose(wid: usize, option: &str, go: &dyn Fn() -> bool) -> Result<Choice>
     unsafe {
         CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
         let _com = Apartment;
-        let ui: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
+        let ui = eyes()?;
         let root = ui.ElementFromHandle(HWND(wid as *mut _))?;
         let is = |property, value: i32| ui.CreatePropertyCondition(property, &VARIANT::from(value));
         let open = ui.CreateAndCondition(
@@ -1520,20 +1398,15 @@ pub fn choose(wid: usize, option: &str, go: &dyn Fn() -> bool) -> Result<Choice>
 
 pub fn keyboard_target(pid: u32, wid: usize) -> Result<bool> {
     use ::windows::Win32::{
-        System::Com::{
-            CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
-        },
-        UI::{
-            Accessibility::{CUIAutomation, IUIAutomation},
-            WindowsAndMessaging::{
-                GA_ROOTOWNER, GetAncestor, GetForegroundWindow, GetWindowThreadProcessId,
-            },
+        System::Com::{COINIT_MULTITHREADED, CoInitializeEx},
+        UI::WindowsAndMessaging::{
+            GA_ROOTOWNER, GetAncestor, GetForegroundWindow, GetWindowThreadProcessId,
         },
     };
     unsafe {
         CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
         let _com = Apartment;
-        let ui: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
+        let ui = eyes()?;
         let focused = ui.GetFocusedElement()?;
         if focused.CurrentIsPassword()?.as_bool() || focused.CurrentProcessId()? as u32 != pid {
             return Ok(false);
@@ -1552,12 +1425,52 @@ pub fn keyboard_target(pid: u32, wid: usize) -> Result<bool> {
     }
 }
 
+/// The dialog of its own that this window waits for. Until that is closed the window takes no keys and
+/// no clicks.
+pub fn modal(wid: usize) -> Option<usize> {
+    use ::windows::Win32::{
+        Foundation::HWND,
+        UI::{
+            Input::KeyboardAndMouse::IsWindowEnabled,
+            WindowsAndMessaging::{
+                GW_ENABLEDPOPUP, GetLastActivePopup, GetWindow, IsWindowVisible,
+            },
+        },
+    };
+    let w = HWND(wid as *mut _);
+    unsafe {
+        if wid == 0 || IsWindowEnabled(w).as_bool() {
+            return None;
+        }
+        let all = [
+            GetWindow(w, GW_ENABLEDPOPUP).ok(),
+            Some(GetLastActivePopup(w)),
+        ];
+        let up =
+            |d: &HWND| *d != w && IsWindowVisible(*d).as_bool() && IsWindowEnabled(*d).as_bool();
+        all.into_iter().flatten().find(up).map(|d| d.0 as usize)
+    }
+}
+/// Whether this window is in front, or something of its own that is open over it. Asks Windows and
+/// not the app, which can be silent.
+pub fn holds_front(pid: u32, wid: usize) -> bool {
+    use ::windows::Win32::{
+        Foundation::HWND,
+        UI::WindowsAndMessaging::{GA_ROOTOWNER, GetAncestor},
+    };
+    let (front, by) = front();
+    let owner = unsafe { GetAncestor(HWND(front as *mut _), GA_ROOTOWNER) }.0 as usize;
+    by == pid && (front == wid || owner == wid)
+}
+pub fn title(w: ::windows::Win32::Foundation::HWND) -> String {
+    let mut title = [0u16; 256];
+    let n = unsafe { ::windows::Win32::UI::WindowsAndMessaging::GetWindowTextW(w, &mut title) };
+    String::from_utf16_lossy(&title[..n.max(0) as usize])
+}
 /// What is in front, for when keys cannot go to the window they are meant for.
 pub fn in_front() -> String {
-    use ::windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowTextW};
-    let mut title = [0u16; 128];
-    let n = unsafe { GetWindowTextW(GetForegroundWindow(), &mut title) };
-    match String::from_utf16_lossy(&title[..n.max(0) as usize]).trim() {
+    use ::windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    match title(unsafe { GetForegroundWindow() }).trim() {
         "" => "another window is in front".into(),
         title => format!("\"{title}\" is in front"),
     }
@@ -1632,7 +1545,7 @@ pub mod beside {
     use ::windows::Win32::{
         Foundation::{CloseHandle, FILETIME, HWND, LPARAM, POINT, WPARAM},
         System::{
-            Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx},
+            Com::{COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx},
             Ole::{SafeArrayAccessData, SafeArrayGetUBound, SafeArrayUnaccessData},
             SystemInformation::GetTickCount,
             Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
@@ -1993,8 +1906,7 @@ pub mod beside {
         unsafe {
             CoInitializeEx(None, COINIT_MULTITHREADED).ok().ok()?;
             let _com = Apartment;
-            let ui: IUIAutomation =
-                CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
+            let ui = super::eyes().ok()?;
             f(&ui)
         }
     }
@@ -2076,7 +1988,7 @@ pub mod beside {
         let found = found.into_iter().map(|(_, tab)| tab).collect();
         (found, whole && known)
     }
-    fn windows_of(pid: u32) -> Vec<usize> {
+    pub fn windows_of(pid: u32) -> Vec<usize> {
         unsafe extern "system" fn each(w: HWND, all: LPARAM) -> ::windows::core::BOOL {
             let all = unsafe { &mut *(all.0 as *mut (u32, Vec<usize>)) };
             let mut pid = 0;
@@ -2774,30 +2686,4 @@ pub mod awake {
             say(EVENT_OBJECT_HIDE);
         }
     }
-}
-
-#[cfg(test)]
-#[test]
-#[ignore = "needs a new sheet in Excel, the number of its window in ZOOP_WINDOW"]
-fn excel_keeps_what_it_is_given() -> Result<()> {
-    let wid = std::env::var("ZOOP_WINDOW")?.parse()?;
-    let table = "Book\tPrice\nTent, small\t45.17\nStove\t36.94\nTotal\t=SUM(B2:B3)";
-    let all: Vec<_> = crate::rows::grid((1, 1, 1), table, 1000)?
-        .into_iter()
-        .map(|(at, text)| (crate::rows::cell_name(at), text.to_owned()))
-        .collect();
-    let sheet = ["Sheet Sheet1".to_owned()];
-    ensure!(excel_fill(wid, &sheet, &all, Some("D1"), &|| true)?);
-    let one = |cell: &str, text: &str| [(cell.to_owned(), text.to_owned())];
-    // A formula that gives several, one that is emptied again, and one that cannot be.
-    excel_fill(wid, &sheet, &one("C1", "=SQRT(B2:B3)"), None, &|| true)?;
-    excel_fill(wid, &sheet, &one("A3", ""), None, &|| true)?;
-    let no = excel_fill(wid, &sheet, &one("B1", "=SUM("), None, &|| true).unwrap_err();
-    println!("{no}");
-    ensure!(no.to_string().starts_with("B1 was not filled."));
-    let other = ["Sheet Prices".to_owned()];
-    let no = excel_fill(wid, &other, &one("A1", "x"), None, &|| true).unwrap_err();
-    println!("{no}");
-    ensure!(no.to_string().contains("not the one that was read"));
-    Ok(())
 }

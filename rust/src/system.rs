@@ -524,7 +524,56 @@ fn next_key(pid: u32, front: usize, key: &str) -> bool {
 #[derive(Clone, Copy, PartialEq)]
 pub enum Block {
     Cells,
-    Lines { over: bool },
+    /// On `paper` each line is a paragraph, see `paper`.
+    Lines {
+        over: bool,
+        paper: bool,
+    },
+}
+/// What is written there is a text on paper: return begins a new paragraph, and sends nothing. With
+/// shift it would be one long paragraph, and a heading would be all of it.
+pub fn paper(app: &str) -> bool {
+    matches!(
+        app.to_lowercase().trim_end_matches(".exe"),
+        "winword"
+            | "powerpnt"
+            | "microsoft word"
+            | "microsoft powerpoint"
+            | "pages"
+            | "keynote"
+            | "textedit"
+            | "notes"
+            | "mail"
+            | "outlook"
+            | "microsoft outlook"
+            | "notepad"
+            | "wordpad"
+            | "onenote"
+            | "microsoft onenote"
+    )
+}
+/// The app makes a list of such a line at return, and begins the next one with a sign of its own.
+fn begins_list(line: &str) -> bool {
+    let line = line.trim_start();
+    let number = line.trim_start_matches(|c: char| c.is_ascii_digit());
+    line.starts_with(['-', '*', '•', '–', '·', '['])
+        || number.len() < line.len() && number.starts_with(['.', ')'])
+}
+#[test]
+fn a_list_is_known_by_its_sign() {
+    for line in [
+        "- milk",
+        "* milk",
+        " • milk",
+        "1. milk",
+        "12) milk",
+        "[ ] milk",
+    ] {
+        assert!(begins_list(line), "{line}");
+    }
+    for line in ["", "Dear Ana,", "2027 was good", "3 eggs", "a. milk"] {
+        assert!(!begins_list(line), "{line}");
+    }
 }
 /// `ready` has to say yes before every part: the first time, and after that. Returns how many
 /// parts went in, and why it stopped early.
@@ -544,7 +593,8 @@ pub fn type_block(
     let still = |first: bool| ready(first) && (sheet || start.same(|| ready(first)));
     let here = |first: bool| surely(|| !go() || still(first)) && go();
     let all = if cfg!(windows) { "ctrl+a" } else { "cmd+a" };
-    if how == (Block::Lines { over: true }) {
+    let paper = matches!(how, Block::Lines { paper: true, .. });
+    if matches!(how, Block::Lines { over: true, .. }) {
         for key in [all, "delete"] {
             if !here(true) || !next_key(pid, front, key) {
                 return (0, Some(MOVED));
@@ -601,11 +651,17 @@ pub fn type_block(
             break;
         }
         start.next_line();
+        #[cfg(windows)]
+        if !sheet && here(false) && windows::new_line() == Some(true) {
+            continue;
+        }
+        let list = [&rows[i], &rows[i + 1]].iter().any(|r| begins_list(r[0]));
         // Back to the first column, one row down. Return would send what is in a chat.
         let keys = match sheet {
             true => std::iter::once("down")
                 .chain(row.iter().map(|_| "left"))
                 .collect(),
+            false if paper && !list => vec!["return"],
             false => vec!["shift+return"],
         };
         for key in keys {
@@ -839,12 +895,33 @@ pub fn at<T>(behind: u32, f: impl FnOnce() -> T) -> T {
     }
 }
 /// The same, without holding up anything else.
-pub async fn ask<T: Send + 'static>(
+pub async fn work<T: Send + 'static>(
     behind: u32,
     f: impl FnOnce() -> T + Send + 'static,
 ) -> anyhow::Result<T> {
     Ok(tokio::task::spawn_blocking(move || at(behind, f)).await?)
 }
+/// The same for a question, which has an answer soon or never.
+pub async fn ask<T: Send + 'static>(
+    behind: u32,
+    f: impl FnOnce() -> T + Send + 'static,
+) -> anyhow::Result<T> {
+    answer(move || at(behind, f)).await
+}
+/// Asks an app for something. Windows has no end for that: Excel says nothing at all while a menu is
+/// open that another program opened. Nobody waits for it then, and nothing stays locked.
+pub async fn answer<T: Send + 'static>(
+    f: impl FnOnce() -> T + Send + 'static,
+) -> anyhow::Result<T> {
+    let answer = tokio::task::spawn_blocking(f);
+    if cfg!(not(windows)) {
+        return Ok(answer.await?);
+    }
+    let most = std::time::Duration::from_secs(10);
+    let answer = tokio::time::timeout(most, answer).await;
+    Ok(answer.map_err(|_| anyhow::anyhow!(NO_ANSWER))??)
+}
+pub const NO_ANSWER: &str = "An app on this computer gives no answer now. Read its window again. If a menu or a box is open there, close it with escape first.";
 pub fn keyboard_refusal() -> String {
     #[cfg(target_os = "macos")]
     {

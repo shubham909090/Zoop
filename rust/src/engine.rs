@@ -68,10 +68,9 @@ async fn in_its_row(
         return done;
     };
     let go = move || system::safe() && !*cancel.borrow();
-    let acted =
-        tokio::task::spawn_blocking(move || crate::windows::act_on_twin(wid, &twin, &act, &go))
-            .await?;
-    match acted {
+    // What opens a menu can answer when that is closed again.
+    let acted = system::answer(move || crate::windows::act_on_twin(wid, &twin, &act, &go)).await;
+    match acted.unwrap_or(Ok(false)) {
         Ok(sent) => Ok(json!({
             "steps": [{"mechanism":"semantic_api","outcome":"succeeded","label":"Row"}],
             "disposition": {"delivery": if sent { "delivered_unverified" } else { "unknown" }},
@@ -95,8 +94,7 @@ async fn choose(id: &str, option: &str, cancel: watch::Receiver<bool>) -> Result
         option.to_owned(),
     );
     let go = move || system::safe() && !*cancel.borrow();
-    let chosen =
-        tokio::task::spawn_blocking(move || crate::windows::choose(wid, &wanted, &go)).await?;
+    let chosen = system::answer(move || crate::windows::choose(wid, &wanted, &go)).await?;
     let no = |code: &str, message: String| {
         Err(InputRefusal(json!({
             "code": code,
@@ -306,6 +304,20 @@ fn out_of_reach(e: &anyhow::Error) -> bool {
             && (m.contains("live offscreen state") || m.contains("no verified owning window"))
     })
 }
+/// What to do when a field takes no direct write.
+fn unwritten(mut v: V, id: &str) -> V {
+    let first = if v["disposition"]["delivery"] == "not_delivered" {
+        "Click"
+    } else {
+        "Read the field first; only if it is unchanged, click"
+    };
+    let m = format!(
+        "{} This field did not take a direct write. {first} it, then use type {id} <text> (and press {id} return if it commits on Enter).",
+        string(&v["message"])
+    );
+    v["message"] = json!(m);
+    v
+}
 fn input_result(d: &V, id: &str, reference: &str) -> V {
     let methods: Vec<_> = d["steps"]
         .as_array()
@@ -343,6 +355,14 @@ fn input_result(d: &V, id: &str, reference: &str) -> V {
         result["method"] = json!(label);
     }
     result
+}
+
+/// What is on the slides of a window of PowerPoint, when it tells that in time.
+#[cfg(windows)]
+async fn deck(id: &str) -> Option<V> {
+    let wid = window_number(id)?;
+    let all = system::answer(move || crate::office::slides(wid)).await;
+    all.ok()?.ok()
 }
 
 // Keep only timings on a failed sequence. Never retain the controls or text in an error.
@@ -698,6 +718,18 @@ struct Window {
     chosen: HashSet<String>,
     /// The cells of a spreadsheet, by ref.
     cells: HashMap<String, rows::Cell>,
+    /// The buttons of a filter in Excel, by ref, with their cells.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    filters: HashMap<String, String>,
+    /// The box of Excel that says which cells are chosen, by ref.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    name_box: Vec<String>,
+    /// What is on a slide of PowerPoint, by ref: see `office::slides`.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    slide: HashMap<String, [i32; 4]>,
+    /// All of that as it was read.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    deck: Option<V>,
     /// What says the name of the sheet that Excel showed.
     #[cfg_attr(not(windows), allow(dead_code))]
     shown_sheet: Vec<String>,
@@ -983,7 +1015,7 @@ impl Engine {
                     if !asked {
                         let text = text.clone();
                         let bring = move || crate::tidy::native::bring_text(pid, wid, &text);
-                        asked = tokio::task::spawn_blocking(bring).await?;
+                        asked = system::answer(bring).await?;
                     }
                     tokio::time::sleep(Duration::from_millis(wait)).await;
                     seen = self.shown(&id, &owner, true).await?;
@@ -1127,7 +1159,7 @@ impl Engine {
                 continue;
             };
             // A browser answers with a guess, and has the right answer a moment later.
-            let there = tokio::task::spawn_blocking(move || {
+            let there = system::answer(move || {
                 let _ = crate::tidy::native::text_at(pid, x, y);
                 std::thread::sleep(Duration::from_millis(100));
                 crate::tidy::native::text_at(pid, x, y)
@@ -1438,7 +1470,7 @@ impl Engine {
         };
         #[cfg(windows)]
         let field = system::focused_input;
-        let labels = tokio::task::spawn_blocking(field).await?;
+        let labels = system::answer(field).await?;
         ensure!(
             !labels.unwrap_or_default().lines().any(private_search),
             "A private field (password or code) has keyboard focus. Nothing clicked. Hand control to the owner. (OWNER_INPUT_REQUIRED)"
@@ -1475,7 +1507,7 @@ impl Engine {
         if args[0] == "focus-window"
             && let Some(wid) = args.iter().find_map(|a| a.strip_prefix("--window-id=w-"))
             && let Ok(wid) = wid.parse()
-            && tokio::task::spawn_blocking(move || windows::come(wid)).await?
+            && system::answer(move || windows::come(wid)).await?
         {
             return Ok(json!({"focused":true}));
         }
@@ -1767,6 +1799,16 @@ impl Engine {
             if w["title"] == "PopupHost" && flag(["is_focused", "focused"]) != Some(true) {
                 continue;
             }
+            // So are the buttons that Office lets float next to a chart or a picture.
+            let tiny = |k: &str| w["bounds"][k].as_f64().is_some_and(|n| n <= 80.0);
+            if cfg!(windows)
+                && w["title"] == ""
+                && tiny("width")
+                && tiny("height")
+                && flag(["is_focused", "focused"]) != Some(true)
+            {
+                continue;
+            }
             // The Writing Tools button and the word suggestions of a Mac float over the text in
             // windows of their own, named like the app. They are not where an app goes on.
             if cfg!(target_os = "macos")
@@ -1821,9 +1863,7 @@ impl Engine {
                 over
             };
             let page = match page {
-                None if since.elapsed() < Duration::from_secs(3) => {
-                    tokio::task::spawn_blocking(look).await?
-                }
+                None if since.elapsed() < Duration::from_secs(3) => system::answer(look).await?,
                 known => known,
             };
             known.insert(wid, (since, page));
@@ -2003,6 +2043,13 @@ impl Engine {
                 target["pid"] == owner.0 && target["app"] == owner.1 && !protected(target),
                 "Target changed during focus. Nothing was sent."
             );
+            // Its dialog stands for it.
+            #[cfg(windows)]
+            let focused = |all: &[V], target: &V| {
+                let wid = window_number(id).unwrap_or(0);
+                focused(all, target)
+                    || windows::modal(wid).is_some_and(|d| d == system::front_window())
+            };
             if there.is_ok() && focused(&after, target) {
                 return Ok(());
             }
@@ -2272,7 +2319,7 @@ impl Engine {
             && !(cfg!(target_os = "macos") && theirs && crate::tidy::native::full_screen())
         {
             let (pid, who) = (*pid, string(&r["for"]).to_owned());
-            own = tokio::task::spawn_blocking(move || {
+            own = system::answer(move || {
                 let last = crate::tidy::native::main_window(pid);
                 !crate::tidy::owns(&who, &format!("w-{last}"))
             })
@@ -2305,7 +2352,7 @@ impl Engine {
         }
         let of = pids.clone();
         let chromium = system::chromium(&target);
-        tokio::task::spawn_blocking(move || {
+        system::answer(move || {
             for pid in of {
                 crate::tidy::native::tabs_remember(pid);
                 // It describes its pages some seconds after it is asked: the page loads meanwhile.
@@ -2386,7 +2433,7 @@ impl Engine {
                     && (!within.is_empty() || !pids.contains(&pid) || pids.len() == 1)
                 {
                     asked.push(pid);
-                    tokio::task::spawn_blocking(move || system::ax_ask(pid)).await?;
+                    system::answer(move || system::ax_ask(pid)).await?;
                 }
             }
             // Asked for a window of its own, it is no tab in one that was there: that one can be
@@ -2469,7 +2516,25 @@ impl Engine {
         if let Ok(v) = &done
             && let Some(reference) = v["byKeys"].as_str()
         {
-            done = Box::pin(self.by_keys(r, string(&v["windowId"]), reference)).await;
+            let typed = Box::pin(self.by_keys(r, string(&v["windowId"]), reference)).await;
+            // When keys do not go there either, what the write said is what helps.
+            done = match typed {
+                Err(_) if v["why"].is_object() => {
+                    let why = unwritten(v["why"].clone(), string(&v["windowId"]));
+                    Err(InputRefusal(why).into())
+                }
+                typed => typed,
+            };
+        }
+        if let Ok(v) = &done
+            && let Some(key) = v["thenKey"].as_str()
+        {
+            let mut press = r.clone();
+            press.as_object_mut().unwrap().remove("ref");
+            press["op"] = json!("press");
+            press["windowId"] = v["windowId"].clone();
+            press["key"] = json!(key);
+            done = Box::pin(self.one_inner(&press)).await;
         }
         // Finder takes a moment to copy. The paste after it is only for this copy.
         #[cfg(target_os = "macos")]
@@ -2536,7 +2601,7 @@ impl Engine {
             return Ok(None);
         };
         let look = move || crate::windows::beside::message(wid);
-        let message = tokio::task::spawn_blocking(look).await?;
+        let message = system::answer(look).await?;
         if step
             && let Some(said) = &message
             && self.shown.lock().unwrap().get(&wid) != Some(said)
@@ -2552,7 +2617,7 @@ impl Engine {
     #[cfg(any(windows, target_os = "macos"))]
     async fn lead(&self, pid: u32, wid: usize) -> Result<bool> {
         use crate::tidy::{Lead, native};
-        let before = match tokio::task::spawn_blocking(move || native::lead(pid, wid)).await? {
+        let before = match system::answer(move || native::lead(pid, wid)).await? {
             Lead::Not => return Ok(false),
             Lead::Is => None,
             Lead::Was(before) => Some(before),
@@ -2576,7 +2641,7 @@ impl Engine {
                     #[cfg(windows)]
                     let asks = {
                         let look = move || crate::windows::beside::message(wid).is_some();
-                        tokio::task::spawn_blocking(look).await.unwrap_or(false)
+                        system::answer(look).await.unwrap_or(false)
                     };
                     if last >= rest && !(asks && last < most) {
                         break;
@@ -2586,7 +2651,7 @@ impl Engine {
                 }
                 since.lock().unwrap().remove(&pid);
                 let back = move || native::lead_back(pid, wid, before);
-                let _ = tokio::task::spawn_blocking(back).await;
+                let _ = system::answer(back).await;
             });
         } else if !going {
             since.lock().unwrap().remove(&pid);
@@ -3174,7 +3239,10 @@ impl Engine {
             };
             self.menus.lock().unwrap().insert(id.clone(), new);
         }
-        if matches!(op, "click" | "rightClick" | "drag" | "press" | "control") {
+        // Escape opens no tab, and an app with a menu open can be silent until it comes.
+        if matches!(op, "click" | "rightClick" | "drag" | "press" | "control")
+            && r["key"] != "escape"
+        {
             Box::pin(self.tabs_before(&id)).await?;
         }
         let opens = match op {
@@ -3473,10 +3541,15 @@ impl Engine {
                 if owner.1.eq_ignore_ascii_case("winword.exe") && rows::has_document(&d["tree"]) {
                     let (pid, wid) = (owner.0 as u32, window_number(&id).unwrap_or(0));
                     let text = tokio::task::spawn_blocking(move || {
-                        crate::tidy::native::page_text(pid, wid)
+                        let text = crate::tidy::native::page_text(pid, wid)?;
+                        let tables = text
+                            .contains('\u{7}')
+                            .then(|| crate::office::word_tables(wid));
+                        Some((text, tables.and_then(Result::ok).unwrap_or_default()))
                     });
                     let text = tokio::time::timeout(Duration::from_secs(4), text).await;
-                    rows::word(&mut d["tree"], text.ok().and_then(Result::ok).flatten());
+                    let (text, tables) = text.ok().and_then(Result::ok).flatten().unzip();
+                    rows::word(&mut d["tree"], text, &tables.unwrap_or_default());
                 }
                 // The dropdowns of Windows' own apps do not say what is chosen in them.
                 #[cfg(windows)]
@@ -3527,6 +3600,17 @@ impl Engine {
                         crate::tidy::page_now(&id, title, Some(&d["tree"]), whole);
                     }
                 }
+                #[cfg(windows)]
+                if owner.1.eq_ignore_ascii_case("powerpnt.exe") && !menu && panel.is_none() {
+                    let all = deck(&id).await;
+                    let refs = match all.clone() {
+                        Some(all) => rows::slides(&mut d["tree"], sid, all),
+                        None => Default::default(),
+                    };
+                    if !observe {
+                        (w.slide, w.deck) = (refs, all);
+                    }
+                }
                 if !observe {
                     w.page = browser(&owner.1) || rows::has_document(&d["tree"]);
                     w.webkit = cfg!(target_os = "macos")
@@ -3554,6 +3638,9 @@ impl Engine {
                         true => rows::drawn_boxes(&d["tree"]),
                         false => Default::default(),
                     };
+                    if let Some(text) = rows::by_keys(&d["tree"]) {
+                        w.drawn.insert(text.to_owned(), true);
+                    }
                     w.twice = if cfg!(windows) {
                         rows::pressed_twice(&d["tree"])
                     } else {
@@ -3566,7 +3653,11 @@ impl Engine {
                         w.chosen = if w.page || files {
                             Default::default()
                         } else {
-                            rows::chosen_items(&d["tree"])
+                            let start = crate::validation::office(&owner.1)
+                                && window_number(&id)
+                                    .and_then(|w| windows::inside(w, "FullpageUIHost"))
+                                    .is_some();
+                            rows::chosen_items(&d["tree"], start)
                         };
                     }
                     w.shown_sheet = if crate::validation::excel(&owner.1) {
@@ -3576,6 +3667,11 @@ impl Engine {
                     };
                     w.cells = if canvas || crate::validation::excel(&owner.1) {
                         rows::cells(&d["tree"])
+                    } else {
+                        Default::default()
+                    };
+                    (w.filters, w.name_box) = if crate::validation::excel(&owner.1) {
+                        (rows::filters(&d["tree"]), rows::name_box(&d["tree"]))
                     } else {
                         Default::default()
                     };
@@ -3929,6 +4025,34 @@ impl Engine {
         #[cfg_attr(windows, allow(unused_mut))]
         let mut behind = 0u32;
         let d = match op {
+            #[cfg(windows)]
+            _ if w.slide.contains_key(if by_ref { reference } else { into }) => {
+                let spot = w.slide[if by_ref { reference } else { into }];
+                let wid = window_number(&id).context("Invalid window")?;
+                let text = r["text"]
+                    .as_str()
+                    .or(r["block"].as_str())
+                    .map(str::to_owned);
+                let after = op == "press" && r["over"] != true;
+                ensure!(
+                    op == "click" && r["double"] != true
+                        || matches!(op, "setValue" | "press") && text.is_some(),
+                    "What is on a slide can be clicked, and its text can be set. Nothing was done. For anything else click it, then use the buttons above it or a key."
+                );
+                self.check()?;
+                system::answer(move || match text {
+                    Some(text) => {
+                        ensure!(text.len() <= 131072 && !text.contains('\0'), "Invalid text");
+                        crate::office::slide_fill(wid, spot, &text, after)
+                    }
+                    None => crate::office::slide_pick(wid, spot),
+                })
+                .await??;
+                json!({
+                    "steps": [{"mechanism":"semantic_api","outcome":"succeeded","label":"PowerPoint"}],
+                    "disposition": {"delivery":"delivered_verified"},
+                })
+            }
             "click" if alone => {
                 w.refs.clear();
                 json!({
@@ -4015,6 +4139,44 @@ impl Engine {
                 }
                 bail!("Window state unconfirmed. Do not replay.")
             }
+            // Tabs lead from cell to cell in a table of Word, and the document is one single text box.
+            #[cfg(windows)]
+            "press"
+                if owner.1.eq_ignore_ascii_case("winword.exe")
+                    && (into.is_empty() || w.drawn.get(into) == Some(&true))
+                    && r["over"] != true
+                    && ["text", "block"]
+                        .iter()
+                        .any(|k| string(&r[*k]).contains('\t')) =>
+            {
+                let text = r["text"].as_str().or(r["block"].as_str());
+                let text = text.unwrap_or_default().replace("\r\n", "\n");
+                let plain = text.replace(['\n', '\t'], " ");
+                ensure!(
+                    plain.encode_utf16().count() <= 20_000
+                        && plain.chars().all(|c| !c.is_control()),
+                    "This text has characters that cannot be typed. Nothing typed."
+                );
+                let wid = window_number(&id).context("Invalid window")?;
+                ensure!(
+                    windows::modal(wid).is_none(),
+                    "A box is open over the document, so nothing was typed. Answer it first."
+                );
+                let cancel = self.cancel.subscribe();
+                let go = move || system::safe() && !*cancel.borrow();
+                self.check()?;
+                w.refs.clear();
+                let typed = system::work(0, move || crate::office::word_tabs(wid, &text, &go));
+                let cells = typed.await?.map_err(|e| anyhow::anyhow!("{e}."))?;
+                let mut done = json!({
+                    "steps": [{"mechanism":"semantic_api","outcome":"succeeded","label":"Word"}],
+                    "disposition": {"delivery":"delivered_verified"},
+                });
+                if let Some(cells) = cells {
+                    done["filled"] = json!(cells);
+                }
+                return Ok(input_result(&done, &id, ""));
+            }
             "press" => {
                 // `text` types into the keyboard focus; `key` sends one shortcut.
                 // Both need the same proof of where the focus is.
@@ -4027,6 +4189,16 @@ impl Engine {
                         _ => lines.map(|l| vec![l]).collect(),
                     }
                 });
+                ensure!(
+                    r["as"] == "cells" || !text.is_some_and(|t| t.contains('\t')),
+                    "{}",
+                    match crate::validation::sheet(&owner.1) {
+                        true =>
+                            "Nothing typed. Give this table to the cell it begins in, with set-value.",
+                        false =>
+                            "Here a tab goes to the next box, so nothing was typed. Fill one box at a time.",
+                    }
+                );
                 let key = string(&r["key"]);
                 let fine = |t: &str| t.is_empty() || crate::validation::valid_text(t);
                 ensure!(
@@ -4091,7 +4263,7 @@ impl Engine {
                                 false => system::part_in(Some(app), &words, Some(&t)),
                             }
                         };
-                        if found(tokio::task::spawn_blocking(put).await?)?.is_none() {
+                        if found(system::answer(put).await?)?.is_none() {
                             w.refs.clear();
                             crate::tidy::native::event_end(owner.0 as u32);
                             return Ok(input_result(
@@ -4124,7 +4296,20 @@ impl Engine {
                     ensure!(clear, "Foreground ambiguous or protected. No key sent.");
                     self.to_front(&home, &selector, &id, &owner, &wins).await
                 };
-                if !focused(&wins, win) && !popup {
+                // A window that waits for a dialog of its own takes nothing. The keys are for that.
+                #[cfg(windows)]
+                let dialog = window_number(&id).and_then(windows::modal);
+                #[cfg(not(windows))]
+                let dialog: Option<usize> = None;
+                let there = match dialog {
+                    Some(dialog) => dialog == system::front_window(),
+                    None => focused(&wins, win) || popup,
+                };
+                ensure!(
+                    dialog.is_none() || clear,
+                    "Foreground ambiguous or protected. No key sent."
+                );
+                if !there {
                     // The box it is for stays the same one in front. A key changes it, later.
                     if into.is_empty() {
                         w.refs.clear();
@@ -4140,6 +4325,25 @@ impl Engine {
                 }
                 if behind == 0 {
                     Box::pin(self.borrow(&[], &id)).await?;
+                }
+                // An app can answer no question at all while a menu is open in it, and this key is
+                // what closes the menu. So it goes there when the window itself is in front.
+                #[cfg(windows)]
+                if key == "escape" && into.is_empty() && !cfg!(test) {
+                    let (pid, wid) = (u32::try_from(owner.0)?, window_number(&id).unwrap_or(0));
+                    let front = system::front_window();
+                    if system::safe() && crate::windows::holds_front(pid, wid) {
+                        self.check()?;
+                        w.refs.clear();
+                        let sent = system::work(0, move || {
+                            let _own = crate::tidy::Own::new();
+                            system::real_key(pid, front, "escape")
+                        });
+                        if sent.await? == Some(true) {
+                            let done = json!({"disposition":{"delivery":"delivered_unverified"}});
+                            return Ok(input_result(&done, &id, ""));
+                        }
+                    }
                 }
                 // The cursor still has to go behind all that is in the box.
                 let mut to_end = false;
@@ -4303,7 +4507,7 @@ impl Engine {
                     // Closes the tab that is shown, and that has to be this one.
                     let on = move || crate::tidy::native::tab_on(pid, wid, n);
                     ensure!(
-                        tokio::task::spawn_blocking(on).await?,
+                        system::answer(on).await?,
                         "Another tab is shown now. No key sent."
                     );
                 }
@@ -4377,7 +4581,10 @@ impl Engine {
                     let over = r["over"] == true;
                     let how = match cells {
                         true => system::Block::Cells,
-                        false => system::Block::Lines { over },
+                        false => system::Block::Lines {
+                            over,
+                            paper: system::paper(&owner.1),
+                        },
                     };
                     let block: Option<Vec<Vec<String>>> = rows.map(|all| {
                         let own = |row: Vec<&str>| row.into_iter().map(str::to_owned).collect();
@@ -4393,7 +4600,7 @@ impl Engine {
                         let mark = system::ask(behind, move || one.then(|| system::box_mark("")));
                         (line, mark.await?.unwrap_or(0))
                     };
-                    let (typed, why) = system::ask(behind, move || {
+                    let (typed, why) = system::work(behind, move || {
                         let _own = crate::tidy::Own::new();
                         if let Some(block) = block {
                             let rows: Vec<Vec<&str>> = block
@@ -4647,6 +4854,32 @@ impl Engine {
             "rightClick" if cfg!(windows) => bail!(
                 "Menus of the right mouse button cannot be used on Windows, so nothing was clicked. What they do has a key or a button too: copy is ctrl+c, paste ctrl+v, a new name for a file f2, delete is delete."
             ),
+            #[cfg(windows)]
+            "click"
+                if r["double"] != true
+                    && panel.is_none()
+                    && crate::validation::excel(&owner.1)
+                    && w.cells.contains_key(reference) =>
+            {
+                let wid = window_number(&id).context("Invalid window")?;
+                let (read, cell) = (w.shown_sheet.clone(), rows::cell_name(w.cells[reference]));
+                self.check()?;
+                system::answer(move || crate::office::excel_pick(wid, &read, &cell)).await??;
+                json!({
+                    "steps": [{"mechanism":"semantic_api","outcome":"succeeded","label":"Excel"}],
+                    "disposition": {"delivery":"delivered_verified"},
+                })
+            }
+            // Opened through accessibility, this menu silences all of Excel until it closes: nothing
+            // in it can be read or pressed then. Opened with the keyboard it is like any other.
+            #[cfg(windows)]
+            "click" if panel.is_none() && w.filters.contains_key(reference) => {
+                let wid = window_number(&id).context("Invalid window")?;
+                let (read, cell) = (w.shown_sheet.clone(), w.filters[reference].clone());
+                self.check()?;
+                system::answer(move || crate::office::excel_pick(wid, &read, &cell)).await??;
+                return Ok(json!({"thenKey":"alt+down","windowId":id}));
+            }
             "click"
                 if r["double"] != true && w.twice.get(reference).is_some_and(Option::is_none) =>
             {
@@ -4732,6 +4965,28 @@ impl Engine {
                 let cells = rows::block(&w.cells, reference, text)?;
                 Box::pin(self.fill(&home, (&selector, &owner.1), &cells)).await?
             }
+            // Written there, the name of some cells does nothing, and return goes to the sheet.
+            #[cfg(windows)]
+            "setValue" if w.name_box.iter().any(|r| r == reference) => {
+                let cells = string(&r["text"]).trim().to_owned();
+                ensure!(
+                    !cells.is_empty() && crate::validation::valid_text(&cells),
+                    "Name the cells, like A1:C10. Nothing was chosen."
+                );
+                let wid = window_number(&id).context("Invalid window")?;
+                let read = w.shown_sheet.clone();
+                self.check()?;
+                let pick = move || {
+                    crate::office::excel_pick(wid, &read, &cells).map_err(|e| {
+                        anyhow::anyhow!("{e} Name cells of the sheet that is shown, like A1:C10.")
+                    })
+                };
+                system::answer(pick).await??;
+                json!({
+                    "steps": [{"mechanism":"semantic_api","outcome":"succeeded","label":"Excel"}],
+                    "disposition": {"delivery":"delivered_verified"},
+                })
+            }
             #[cfg(windows)]
             "setValue" if crate::validation::excel(&owner.1) && w.cells.contains_key(reference) => {
                 let text = r["text"].as_str().context("Invalid text")?;
@@ -4751,7 +5006,7 @@ impl Engine {
                 self.check()?;
                 let (read, then) = (w.shown_sheet.clone(), next.clone());
                 let moved = tokio::task::spawn_blocking(move || {
-                    crate::windows::excel_fill(wid, &read, &all, then.as_deref(), &go)
+                    crate::office::excel_fill(wid, &read, &all, then.as_deref(), &go)
                 })
                 .await??;
                 json!({
@@ -4801,20 +5056,20 @@ impl Engine {
                     let act = crate::windows::Act::Write(text.into());
                     in_its_row(done, &w.twins, reference, &id, act, self.cancel.subscribe()).await
                 };
+                // A box can take only keys. They replace all that is in it, so a write that was halfway
+                // done does no harm.
+                #[cfg(windows)]
+                if panel.is_none()
+                    && refused(&done)["code"] == "ACTION_FAILED"
+                    && (text.is_empty() || crate::validation::valid_text(text))
+                {
+                    let why = refused(&done).clone();
+                    return Ok(json!({"byKeys":reference,"windowId":id,"why":why}));
+                }
                 done.map_err(|e| match e.downcast::<InputRefusal>() {
                     // Some fields accept keys but not a direct write: say what works instead.
-                    Ok(InputRefusal(mut v)) if v["code"] == "ACTION_FAILED" => {
-                        let first = if v["disposition"]["delivery"] == "not_delivered" {
-                            "Click"
-                        } else {
-                            "Read the field first; only if it is unchanged, click"
-                        };
-                        let m = format!(
-                            "{} This field did not take a direct write. {first} it, then use type {id} <text> (and press {id} return if it commits on Enter).",
-                            string(&v["message"])
-                        );
-                        v["message"] = json!(m);
-                        InputRefusal(v).into()
+                    Ok(InputRefusal(v)) if v["code"] == "ACTION_FAILED" => {
+                        InputRefusal(unwritten(v, &id)).into()
                     }
                     Ok(r) => r.into(),
                     Err(e) => e,
@@ -4924,6 +5179,20 @@ impl Engine {
                 .await?
             }
             _ => bail!("Unsupported action"),
+        };
+        // The window of PowerPoint does not tell what a button or a key did to the slides.
+        #[cfg(windows)]
+        let d = match w.deck.take() {
+            Some(old)
+                if d["disposition"]["delivery"] == "delivered_unverified"
+                    && deck(&id).await.is_some_and(|now| now != old) =>
+            {
+                let mut d = d;
+                d["disposition"]["delivery"] = json!("delivered_verified");
+                d["effect"] = json!("observed");
+                d
+            }
+            _ => d,
         };
         let mut out = input_result(&d, &id, reference);
         if op == "control" {
@@ -5074,10 +5343,7 @@ impl Engine {
     /// Whether the box of Windows that asks for an app is there because of an agent, and gone now.
     #[cfg(windows)]
     pub async fn which_app(&self) -> Result<bool> {
-        if tokio::task::spawn_blocking(windows::which_app)
-            .await?
-            .is_none()
-        {
+        if system::answer(windows::which_app).await?.is_none() {
             return Ok(false);
         }
         let opened = self.file.lock().unwrap().map(|at| at.elapsed());
@@ -5086,7 +5352,7 @@ impl Engine {
             !theirs,
             "Windows asks the user which app should open a file, and no other window gets any keys while that box is there. Nothing was done. Ask the user to answer it, then go on."
         );
-        Ok(tokio::task::spawn_blocking(windows::which_app_away).await?)
+        system::answer(windows::which_app_away).await
     }
     /// Before a step: the box can have come up late.
     #[cfg(windows)]
@@ -5398,7 +5664,7 @@ async fn page_area(app: &str, pid: u64, id: &str) -> Option<[f64; 4]> {
     }
     let wid = id[2..].parse::<usize>().ok()?;
     let find = move || crate::tidy::native::page_frame(pid as u32, wid);
-    tokio::task::spawn_blocking(find).await.ok()?
+    system::answer(find).await.ok()?
 }
 #[cfg(windows)]
 fn last_of(path: &str) -> &str {
@@ -5801,7 +6067,7 @@ fn cell_text(name: &str) -> &str {
 /// These words are what is at this place of the screen.
 async fn reads(pid: u32, (x, y): (i64, i64), words: &str) -> Result<bool> {
     // A browser answers with a guess, and has the right answer a moment later.
-    let there = tokio::task::spawn_blocking(move || {
+    let there = system::answer(move || {
         let _ = crate::tidy::native::text_at(pid, x, y);
         std::thread::sleep(Duration::from_millis(100));
         crate::tidy::native::text_at(pid, x, y)
@@ -5895,6 +6161,8 @@ fn flatten_filtered(
                 "" => drop(c.as_object_mut().and_then(|c| c.remove("name"))),
                 name => c["name"] = json!(excerpt(name, query)),
             }
+        } else if n["in_cell"].is_string() {
+            c["cell"] = n["in_cell"].clone();
         }
         let rf = string(&n["ref_id"]);
         if !sid.is_empty()

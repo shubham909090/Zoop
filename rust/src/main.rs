@@ -25,6 +25,8 @@ mod links;
 mod live;
 mod migration;
 mod movie;
+#[cfg(windows)]
+mod office;
 mod parcel;
 mod recording;
 mod relay;

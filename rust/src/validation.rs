@@ -438,7 +438,7 @@ pub fn flow_steps(r: &V) -> Result<&Vec<V>> {
 pub fn canvas(app: &str) -> bool {
     cfg!(target_os = "macos") && matches!(app, "Numbers" | "Pages" | "Keynote")
 }
-/// Excel on Windows. Its cells take text only through its own objects, see `windows::excel_fill`.
+/// Excel on Windows. Its cells take text only through its own objects, see `office::excel_fill`.
 pub fn excel(app: &str) -> bool {
     cfg!(windows) && app.eq_ignore_ascii_case("excel.exe")
 }
