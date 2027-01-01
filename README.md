@@ -59,6 +59,7 @@ button "Submit"
 `click "Submit"` finds that button, clicks it and shows the window again. No coordinates, and no guessing: five buttons called "Delete" say which row they belong to, and if two have the same name, Zoop asks which one.
 
 - **Pictures become words too.** What an app only draws is read on your computer, and can be clicked by name.
+- **Word, Excel and PowerPoint on Windows.** It fills a table or many cells in one step, changes a few words on a slide, and reads a running slide show.
 - **Every step shows the result.** A mistake explains itself: *There is nothing named New here. Did you mean "New Note"?*
 - **Out of your way.** It works behind the window you are using, and yours stays in front. On a Mac it even types there. When a step does need the front, it waits for a pause and gives it back at once.
 - **Tidy and light.** It closes what it opened, and nothing of yours. At rest it uses about 45 MB on a Mac and 15 to 35 MB on Windows.
