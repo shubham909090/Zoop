@@ -607,7 +607,11 @@ pub fn shown_sheet(tree: &V) -> Vec<String> {
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn sheet_is(read: &str, name: &str, all: &[String]) -> bool {
     let fits = |n: &str| (read.ends_with(n), read.contains(n), n.len());
-    read.contains(name) && all.iter().all(|other| fits(other) <= fits(name))
+    // That other one can be gone by now.
+    let goes_on =
+        |at: usize| read[at + name.len()..].starts_with(|c: char| c.is_ascii_alphanumeric());
+    read.match_indices(name).any(|(at, _)| !goes_on(at))
+        && all.iter().all(|other| fits(other) <= fits(name))
 }
 #[test]
 fn another_sheet_is_not_the_one_that_was_read() {
@@ -622,6 +626,8 @@ fn another_sheet_is_not_the_one_that_was_read() {
             assert_eq!(sheet_is(read, name, &all), name == is, "{read}: {name}");
         }
     }
+    let gone = ["Sheet1".to_owned()];
+    assert!(!sheet_is("Sheet Sheet10", "Sheet1", &gone));
 }
 /// The items of a list that are chosen already. To choose one again does nothing, and a person who
 /// clicks it means something: Office opens what its start screen has there.

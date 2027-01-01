@@ -930,6 +930,17 @@ struct Step {
 }
 #[cfg(any(windows, test))]
 thread_local!(static STEP: std::cell::RefCell<Option<std::sync::Arc<Step>>> = const { std::cell::RefCell::new(None) });
+/// Who waits for a step can also be gone before it is done, as when a flow has no time left.
+#[cfg(any(windows, test))]
+struct Waits(std::sync::Arc<Step>);
+#[cfg(any(windows, test))]
+impl Drop for Waits {
+    fn drop(&mut self) {
+        self.0
+            .left
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
 /// Does a step that changes something in an app, however long it takes, for as long as the app
 /// answers. When it is silent nobody waits, nothing stays locked, and nothing more of the step is done,
 /// also not later: it asks `still_wanted` before each part.
@@ -941,6 +952,7 @@ pub async fn step<T: Send + 'static>(
     let most = std::time::Duration::from_millis(if cfg!(test) { 300 } else { 10_000 });
     let step = std::sync::Arc::<Step>::default();
     let its = step.clone();
+    let _waits = Waits(step.clone());
     let mut done = tokio::task::spawn_blocking(move || {
         STEP.set(Some(its));
         let done = f();
@@ -953,7 +965,6 @@ pub async fn step<T: Send + 'static>(
             return done?;
         }
         if step.asked.load(Relaxed) == before {
-            step.left.store(true, Relaxed);
             anyhow::bail!("{NO_ANSWER} The last thing that was asked can still happen there.")
         }
     }
@@ -990,6 +1001,18 @@ async fn a_silent_app_gets_nothing_more_to_do() {
     });
     assert!(silent.await.unwrap_err().to_string().starts_with(NO_ANSWER));
     assert!(told.await.unwrap());
+    let (tell, told) = tokio::sync::oneshot::channel();
+    let cut = step(move || {
+        let some = (0..50).take_while(|_| {
+            wait(20);
+            still_wanted().is_ok()
+        });
+        let _ = tell.send(some.count());
+        Ok(())
+    });
+    let most = std::time::Duration::from_millis(100);
+    assert!(tokio::time::timeout(most, cut).await.is_err());
+    assert!(told.await.unwrap() < 50);
     // The next step in that thread is another one.
     assert!(step(still_wanted).await.is_ok());
 }

@@ -294,6 +294,10 @@ pub fn word_tabs(
         let text = text.replace('\n', "\r");
         return cursor.act("TypeText", &[text[..].into()]).map(|()| None);
     }
+    ensure!(
+        !text.trim().is_empty(),
+        "There are only tabs in this text, so nothing was typed. To go to the next cell press tab"
+    );
     let (table, first) = (cursor.at("Tables")?.item(1)?, cursor.at("Cells")?.item(1)?);
     let (row, column) = (first.number("RowIndex")?, first.number("ColumnIndex")?);
     let lines: Vec<Vec<&str>> = text

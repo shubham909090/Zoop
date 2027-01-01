@@ -914,7 +914,7 @@ impl Local {
             Ok(text) => (text, None, false),
             Err(e) => (e.to_string(), None, true),
         };
-        if let Some(at) = named(name, args, !linked().is_empty()) {
+        if let Some(at) = named(name, args) {
             let there = match which(at) {
                 Ok(far) if far.as_ref().map(|f| &f.id) == self.now().as_ref() => Ok(String::new()),
                 Ok(_) => self.go(at.to_owned()).await,
@@ -1202,6 +1202,11 @@ impl Local {
 /// The computer a name means. None is this one.
 fn which(name: &str) -> Result<Option<Far>> {
     let want = name.trim().to_lowercase();
+    let all = linked();
+    // The whole name only: a part of it can fit another computer tomorrow.
+    if let Some(one) = all.iter().find(|f| f.name.to_lowercase() == want) {
+        return Ok(Some(one.clone()));
+    }
     let here = [
         "this computer",
         "this one",
@@ -1216,31 +1221,29 @@ fn which(name: &str) -> Result<Option<Far>> {
     if want.is_empty() || here.contains(&want.as_str()) {
         return Ok(None);
     }
-    let all = linked();
-    // The whole name only: a part of it can fit another computer tomorrow.
-    let one = all.iter().find(|f| f.name.to_lowercase() == want);
-    one.cloned().map(Some).with_context(|| {
-        format!(
-            "There is no computer called \"{name}\". There is: this computer, {}. Nothing was done.",
-            names_of(&all)
-        )
-    })
+    let there: Vec<_> = ["this computer"]
+        .into_iter()
+        .chain(all.iter().map(|f| f.name.as_str()))
+        .collect();
+    bail!(
+        "There is no computer called \"{name}\" here. There is: {}. Nothing was done.",
+        there.join(", ")
+    )
 }
 /// The computer that a step names although it has no place for that. It is meant all the same: done
 /// where the agent was before, the step would go to the wrong computer. The steps after it stay there.
-fn named<'a>(tool: &str, args: &'a V, others: bool) -> Option<&'a str> {
+fn named<'a>(tool: &str, args: &'a V) -> Option<&'a str> {
     // These say themselves what the word is for.
     let own = ["use_computer", "show_screen", "copy_file"];
     let at = args["computer"].as_str().map(str::trim)?;
-    (others && !at.is_empty() && !own.contains(&tool)).then_some(at)
+    (!at.is_empty() && !own.contains(&tool)).then_some(at)
 }
 #[test]
 fn a_step_that_names_a_computer_means_it() {
     let at = json!({"computer":" Office PC ","text":"Hello"});
-    assert_eq!(named("type_text", &at, true), Some("Office PC"));
-    assert_eq!(named("type_text", &at, false), None);
-    assert_eq!(named("show_screen", &at, true), None);
-    assert_eq!(named("type_text", &json!({"text":"Hello"}), true), None);
+    assert_eq!(named("type_text", &at), Some("Office PC"));
+    assert_eq!(named("show_screen", &at), None);
+    assert_eq!(named("type_text", &json!({"text":"Hello"})), None);
 }
 /// The tools for what the user shows.
 fn shown_tools() -> [V; 2] {
