@@ -928,7 +928,8 @@ fn shortcuts_as_keys() {
 }
 
 /// What reads the windows of other apps. Left alone it waits 20 seconds for each answer.
-fn eyes() -> ::windows::core::Result<::windows::Win32::UI::Accessibility::IUIAutomation> {
+pub(crate) fn eyes() -> ::windows::core::Result<::windows::Win32::UI::Accessibility::IUIAutomation>
+{
     use ::windows::{
         Win32::{
             System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance},
@@ -944,7 +945,7 @@ fn eyes() -> ::windows::core::Result<::windows::Win32::UI::Accessibility::IUIAut
     }
 }
 /// COM for this thread, as long as it lives.
-struct Apartment;
+pub(crate) struct Apartment;
 impl Apartment {
     fn new() -> Result<Self> {
         use ::windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
@@ -1083,6 +1084,13 @@ pub fn kept_ending() -> Result<Option<String>> {
         .map(str::to_owned))
 }
 
+/// A window of Chrome, Edge or an app that is made from them.
+pub fn chromium(wid: usize) -> bool {
+    use ::windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::GetClassNameW};
+    let mut class = [0u16; 32];
+    let n = unsafe { GetClassNameW(HWND(wid as *mut _), &mut class) }.max(0) as usize;
+    String::from_utf16_lossy(&class[..n]).starts_with("Chrome_WidgetWin_")
+}
 /// What to do with one of several equal controls.
 #[derive(Clone, Debug)]
 pub enum Act {
@@ -1138,11 +1146,12 @@ pub fn act_on_twin(
         let words = ui.CreateCacheRequest()?;
         words.AddProperty(UIA_NamePropertyId)?;
         words.AddProperty(UIA_ValueValuePropertyId)?;
-        let (all, walker) = (ui.CreateTrueCondition()?, ui.ControlViewWalker()?);
+        // The rows of a table without headings are in the raw view only.
+        let (all, walker) = (ui.CreateTrueCondition()?, ui.RawViewWalker()?);
         // The smallest part of the window around it with all these words, and without its twins.
         let in_row = |one: &IUIAutomationElement| -> Result<Option<IUIAutomationElement>> {
             let mut part = one.clone();
-            for _ in 0..12 {
+            for _ in 0..20 {
                 part = walker.GetParentElement(&part)?;
                 if part.FindAll(TreeScope_Subtree, &same)?.Length()? != 1 {
                     return Ok(None);
@@ -1219,6 +1228,17 @@ pub fn act_on_twin(
         }
         anyhow::ensure!(go(), "Control was taken back");
         let sent = match act {
+            // In a page the default action is no click at all on a switch. These two are always one.
+            Act::Click if one.CurrentFrameworkId().is_ok_and(|f| f == "Chrome") => {
+                let press: ::windows::core::Result<IUIAutomationInvokePattern> =
+                    one.GetCurrentPatternAs(UIA_InvokePatternId);
+                match press {
+                    Ok(press) => press.Invoke(),
+                    Err(_) => one
+                        .GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId)?
+                        .Toggle(),
+                }
+            }
             Act::Click => {
                 let old = one
                     .GetCurrentPatternAs::<IUIAutomationLegacyIAccessiblePattern>(
@@ -1260,8 +1280,10 @@ pub fn act_on_twin(
 pub enum Choice {
     /// Chosen; `seen` when the dropdown now shows it.
     Made { seen: bool },
-    /// Not in the list. These are.
-    Missing(Vec<String>),
+    /// Not in the list. These are, and it can still be open.
+    Missing { has: Vec<String>, open: bool },
+    /// Pressed in the list, and the dropdown goes on saying something else.
+    Kept { says: String, name: String },
 }
 pub const CLOSED: &str = "its list did not open";
 /// The dropdowns of a window in their order: the name, and what is chosen in it.
@@ -1298,44 +1320,6 @@ pub fn chosen(wid: usize) -> Result<Vec<(String, String)>> {
         }
         Ok(told)
     }
-}
-/// Whether a dropdown with this name in a page of Chrome or Edge has a list of its own, as a
-/// `select` of the page does. One that the page draws can be typed in or tells what is chosen in it,
-/// and a `select` does neither.
-pub fn own_list(wid: usize, name: &str) -> Result<bool, String> {
-    use ::windows::Win32::{
-        Foundation::HWND,
-        System::{
-            Com::{COINIT_MULTITHREADED, CoInitializeEx},
-            Variant::VARIANT,
-        },
-        UI::Accessibility::*,
-    };
-    use ::windows::core::BSTR;
-    let find = || -> Result<bool> {
-        unsafe {
-            CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
-            let _com = Apartment;
-            let ui = eyes()?;
-            let root = ui.ElementFromHandle(HWND(wid as *mut _))?;
-            let is = |property, value: VARIANT| ui.CreatePropertyCondition(property, &value);
-            let kind = VARIANT::from(UIA_ComboBoxControlTypeId.0);
-            let kind = is(UIA_ControlTypePropertyId, kind)?;
-            let name = is(UIA_NamePropertyId, VARIANT::from(BSTR::from(name)))?;
-            let tells = UIA_IsSelectionPatternAvailablePropertyId;
-            let tells = is(tells, VARIANT::from(false))?;
-            let typed = is(UIA_IsTextPatternAvailablePropertyId, VARIANT::from(false))?;
-            let one = ui.CreateAndCondition(&kind, &name)?;
-            let plain = ui.CreateAndCondition(&tells, &typed)?;
-            let all = ui.CreateAndCondition(&one, &plain)?;
-            let some = |of: &IUIAutomationCondition| -> Result<bool> {
-                Ok(root.FindAll(TreeScope_Descendants, of)?.Length()? > 0)
-            };
-            // Without one of this name nothing is known.
-            Ok(some(&all)? || !some(&one)?)
-        }
-    };
-    find().map_err(|e| e.to_string())
 }
 /// Chooses in the one dropdown of the window that is open, and closes it. An error means that
 /// nothing was chosen.
@@ -1423,9 +1407,10 @@ pub fn choose(wid: usize, option: &str, go: &dyn Fn() -> bool) -> Result<Choice>
         let Some(name) = picked? else {
             let names = (0..items.Length()?).filter_map(|i| items.GetElement(i).ok());
             let names = names.filter_map(|e| Some(e.CurrentName().ok()?.to_string()));
-            return Ok(Choice::Missing(
-                names.filter(|n| !n.trim().is_empty()).collect(),
-            ));
+            return Ok(Choice::Missing {
+                has: names.filter(|n| !n.trim().is_empty()).collect(),
+                open: false,
+            });
         };
         for _ in 0..6 {
             pause();
@@ -1935,7 +1920,7 @@ pub mod beside {
         on: bool,
         element: IUIAutomationElement,
     }
-    fn id_of(e: &IUIAutomationElement) -> Option<Id> {
+    pub(crate) fn id_of(e: &IUIAutomationElement) -> Option<Id> {
         unsafe {
             let raw = e.GetRuntimeId().ok()?;
             let n = SafeArrayGetUBound(raw, 1).ok()? + 1;
@@ -2755,11 +2740,7 @@ pub mod awake {
     }
     /// Before a step in this window. True when it could sleep until now, and needs a moment.
     pub fn window_needed(wid: usize) -> bool {
-        let mut class = [0u16; 32];
-        let w = HWND(wid as *mut _);
-        let n = unsafe { GetClassNameW(w, &mut class) }.max(0) as usize;
-        let name = String::from_utf16_lossy(&class[..n]);
-        name.starts_with("Chrome_WidgetWin_") && unsafe { GetForegroundWindow() } != w && all()
+        super::chromium(wid) && unsafe { GetForegroundWindow() } != HWND(wid as *mut _) && all()
     }
     /// Lets them sleep again when no agent needed them for this long.
     pub fn rest(after: Duration) {

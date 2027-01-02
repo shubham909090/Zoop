@@ -85,6 +85,7 @@ async function until(check, seconds = 8) { for (let i = 0; i < seconds * 5; i++)
 // ---- a small website that remembers what was done on it ----
 const done = [];
 const rows = Array.from({ length: 220 }, (_, i) => `<tr><td>Invoice ${1000 + i}</td><td>${i * 7 + 3}.00</td><td><button onclick="did('open ${1000 + i}')">Open</button></td></tr>`).join('');
+const kinds = { option: 'listbox', menuitem: 'menu', menuitemradio: 'menu', menuitemcheckbox: 'menu', tab: 'tablist', treeitem: 'tree', radio: 'radiogroup', checkbox: 'group', switch: 'group', gridcell: 'row', listitem: 'list', link: 'group', button: 'group' };
 const pages = {
   '/form': `<title>Sign up</title><h1>New customer</h1><form onsubmit="event.preventDefault();did('form '+[...new FormData(this)].map(x=>x.join('=')).join('&'));document.querySelector('#s').textContent='Saved, thank you'">
 <p><label>Full name <input name=name></label><p><label>Email <input name=email type=email></label>
@@ -130,14 +131,21 @@ const pages = {
 <div id=m contenteditable role=textbox aria-multiline=true aria-label="Message Body"><div><br></div></div>
 <p><button id=e role=combobox aria-expanded=false aria-haspopup=listbox aria-label=Expiration>180 Days</button> <button id=r aria-haspopup=menu aria-expanded=false>Role: Viewer</button></p>
 <p><input id=c role=combobox aria-expanded=false aria-autocomplete=list aria-label=City> <label>Years <select id=y aria-label=Years><option>Select an option<option>1 year<option>4 years</select></label></p>
+<div id=kb style="position:relative;width:200px;height:30px;border:1px solid"><input id=k role=combobox aria-expanded=false aria-haspopup=listbox aria-label=Colour style="position:absolute;inset:0;opacity:0"><span id=kt style="position:absolute;inset:5px">Ocean</span></div>
 <div class=d role=dialog aria-label="Apply here">${[1, 2, 3, 4, 5].map((i) => `<fieldset class=q><legend>Question ${i}?</legend><input type=radio name=q${i} id=y${i} value=Yes><label for=y${i}>Yes</label><input type=radio name=q${i} id=n${i} value=No><label for=n${i}>No</label></fieldset>`).join('')}<footer><button onclick="send()">Next</button></footer></div>
-<script>const gone=()=>{document.querySelectorAll('.l').forEach((l)=>l.remove());[e,r,c].forEach((x)=>x.setAttribute('aria-expanded','false'))},open=(x)=>x.getAttribute('aria-expanded')==='true';
-function list(at,role,item,names,then){gone();const l=document.createElement('div'),b=at.getBoundingClientRect();l.className='l';l.setAttribute('role',role);l.innerHTML=names.map((t)=>'<div role='+item+' tabindex=-1>'+t+'</div>').join('');document.body.append(l);l.style.left=b.left+'px';l.style.top=b.bottom+scrollY+'px';at.setAttribute('aria-expanded','true');l.onclick=(v)=>{then(v.target.textContent);gone()}}
+<script>const gone=()=>{document.querySelectorAll('.l').forEach((l)=>l.remove());[e,r,c,k].forEach((x)=>x.setAttribute('aria-expanded','false'))},open=(x)=>x.getAttribute('aria-expanded')==='true';
+function list(at,role,item,names,then){gone();const l=document.createElement('div'),b=at.getBoundingClientRect();l.className='l';l.setAttribute('role',role);l.innerHTML=names.map((t)=>'<div role='+item+' tabindex=-1>'+t+'</div>').join('');document.body.append(l);l.style.left=b.left+'px';l.style.top=b.bottom+scrollY+'px';at.setAttribute('aria-expanded','true');l.onmousedown=(v)=>v.preventDefault();l.onclick=(v)=>{then(v.target.textContent);gone()}}
 e.onclick=()=>open(e)?gone():list(e,'listbox','option',['30 Days','90 Days','180 Days'],(t)=>e.textContent=t);r.onclick=()=>open(r)?gone():list(r,'menu','menuitemradio',['Owner','Editor','Viewer'],(t)=>r.textContent='Role: '+t);
 c.oninput=()=>setTimeout(()=>{gone();const f=['Mumbai, India','Pune, Maharashtra, India','Pune Cantonment, India','Delhi, India'].filter((x)=>x.toLowerCase().includes(c.value.toLowerCase()));if(c.value&&f.length)list(c,'listbox','option',f,(t)=>c.value=t)},250);
 document.onkeydown=(v)=>{if(v.key==='Escape')gone()};let was=0;m.addEventListener('input',()=>{clearTimeout(m.t);m.t=setTimeout(()=>{if(!was&&m.innerText.length>60){was=1;const w=document.createTreeWalker(m,4);for(let n;n=w.nextNode();)if(n.data.startsWith('Hello,')){n.data='Hello'+n.data.slice(6);break}m.append(',')}},30)});
-const send=()=>did('drawn '+[m.innerText.trim().split(/\\n+/).join(' / '),e.textContent,r.textContent,c.value,y.value,[1,2,3,4,5].map((i)=>document.querySelector('input[name=q'+i+']:checked')?.value??'-').join('')].join(' ; '))</script>`,
+c.onblur=k.onblur=()=>gone();kb.onmousedown=(v)=>{v.preventDefault();k.focus();open(k)?gone():list(k,'listbox','option',['Ocean','Purple','Red'],(t)=>kt.textContent=t)};
+const send=()=>did('drawn '+[m.innerText.trim().split(/\\n+/).join(' / '),e.textContent,r.textContent,c.value,y.value,kt.textContent,[1,2,3,4,5].map((i)=>document.querySelector('input[name=q'+i+']:checked')?.value??'-').join('')].join(' ; '))</script>`,
   '/many': `<title>Many clicks</title><h1>Many clicks</h1><input aria-label=Name><table><tr><td onclick="did('hit Graz')">Graz</td><td onclick="did('hit Lima')">Lima</td></tr></table><ul><li onclick="did('hit Ana')">Call Ana</li></ul>`,
+  // Every kind of control, and how often each one was clicked.
+  '/once': `<title>One click each</title><h1>One click each</h1>${Object.entries(kinds).map(([k, around]) => `<div role=${around}><div role=${k} tabindex=0 id="${k}" ${/radio|check|switch/.test(k) ? 'aria-checked=false' : ''}>Drawn ${k}</div></div>`).join('')}
+<button id=switched role=switch aria-checked=false>A switch</button> <button id=held aria-pressed=false>Held down</button> <details><summary id=more>More here</summary>z</details><ul><li id=line onclick="1">A plain line</li></ul>
+<table>${['Ana', 'Ben', 'Cem'].map((w) => `<tr><td>${w}</td><td><button id="open ${w}">Open</button></td><td><a href="#" id="see ${w}">See</a></td></tr>`).join('')}</table>
+<script>const c={};let t;document.querySelectorAll('[id]').forEach((e)=>e.onclick=()=>{c[e.id]=(c[e.id]??0)+1;for(const a of ['aria-checked','aria-pressed'])if(e.hasAttribute(a))e.setAttribute(a,e.getAttribute(a)!=='true');if(/option|treeitem|^tab$/.test(e.id))e.setAttribute('aria-selected','true');clearTimeout(t);t=setTimeout(()=>did('once '+JSON.stringify(c)),300)})</script>`,
   '/theirs': `<title>Of the person</title><h1>Of the person</h1>`,
   '/slow': `<title>Report</title><h1>Report</h1><button onclick="setTimeout(()=>{document.querySelector('p').textContent='Report ready: 42 pages'},2500)">Make report</button><p>Nothing yet</p>`,
 };
@@ -443,7 +451,7 @@ await job('lists and choices that a page draws itself', async () => {
   const named = (name, role = /./) => ref((c) => c.name?.startsWith(name) && role.test(c.role));
   need(await named('Message Body') !== 'nothing', 'the page is not shown');
   await plain('set-value', await named('Message Body'), text);
-  for (const [name, option] of [['Expiration', '90 Days'], ['Role', 'Editor'], ['City', 'Pune, Maharashtra, India'], ['Years', '4 years']]) await plain('control', 'select', await named(name), option);
+  for (const [name, option] of [['Expiration', '90 Days'], ['Role', 'Editor'], ['City', 'Pune, Maharashtra, India'], ['Years', '4 years'], ['Colour', 'Purple']]) await plain('control', 'select', await named(name), option);
   const missing = JSON.stringify(await plain('control', 'select', await named('Expiration'), '7 Days'));
   need(/30 Days/.test(missing) && !/"ok":\s*true/.test(missing), 'a missing option does not get the ones there are');
   await plain('press', opened, 'escape');
@@ -453,7 +461,7 @@ await job('lists and choices that a page draws itself', async () => {
   }
   await plain('click', await named('Next', /button/));
   need(await has('drawn '), 'it was not sent');
-  const sent = done.findLast((d) => d.startsWith('drawn ')), right = 'drawn Hello, / the lamps you asked for are here. Please come before Friday. / Thank you, Ana ; 90 Days ; Role: Editor ; Pune, Maharashtra, India ; 4 years ; Yes-Yes-Yes';
+  const sent = done.findLast((d) => d.startsWith('drawn ')), right = 'drawn Hello, / the lamps you asked for are here. Please come before Friday. / Thank you, Ana ; 90 Days ; Role: Editor ; Pune, Maharashtra, India ; 4 years ; Purple ; Yes-Yes-Yes';
   need(sent === right, `the page knows: ${sent}`);
   // One tab goes somewhere else and back, and a window of somebody else is left alone.
   const title = () => windows().find((w) => w.windowId === opened)?.title ?? '';
@@ -477,6 +485,27 @@ await job('lists and choices that a page draws itself', async () => {
   await plain('--agent', 'qa-two', 'window', 'close', other);
   need(await until(() => !still().includes(other), 4) && still().includes(opened), 'the other window is still there, or too much was closed');
 });
+// A click that arrives twice chooses the wrong thing, and one that never arrives was told as done once.
+await job('every kind of control gets exactly one click', async () => {
+  const id = (await plain('launch', `${site}/once`)).window?.windowId;
+  const want = {};
+  const click = async (key, find) => {
+    const one = ((await plain('snapshot', id)).controls ?? []).find((c) => c.ref && find(c));
+    const r = one ? await plain('click', one.ref) : { none: true };
+    want[key] = (want[key] ?? 0) + 1;
+    if (!await until(() => JSON.parse(done.findLast((d) => d.startsWith('once '))?.slice(5) ?? '{}')[key] === want[key], 3)) bad.push(`${key}: ${JSON.stringify(r).slice(0, 200)}`);
+  };
+  const bad = [], called = (name) => (c) => c.name === name;
+  for (const k of Object.keys(kinds)) await click(k, called(`Drawn ${k}`));
+  for (const [key, name] of [['switched', 'A switch'], ['held', 'Held down'], ['more', 'More here'], ['line', 'A plain line']]) await click(key, called(name));
+  for (const [key, name, who] of [['open Ben', 'Open', 'Ben'], ['see Cem', 'See', 'Cem']]) await click(key, (c) => c.name === name && String(c.row).includes(who));
+  // Chosen already, and clicked all the same.
+  for (const k of ['option', 'treeitem']) await click(k, called(`Drawn ${k}`));
+  await pause(600);
+  const got = JSON.parse(done.findLast((d) => d.startsWith('once '))?.slice(5) ?? '{}');
+  need(!bad.length && Object.keys({ ...got, ...want }).every((k) => got[k] === want[k]), `clicks ${JSON.stringify(got)}; not as it should be: ${bad.join(' ; ')}`);
+  await plain('window', 'close', id);
+});
 // Lists as the best known libraries draw them. Only when asked for: ONLY='websites'. They change, and
 // some are down at times.
 if (process.env.ONLY === 'websites') for (const [name, url, box, option] of [
@@ -491,7 +520,50 @@ if (process.env.ONLY === 'websites') for (const [name, url, box, option] of [
   const r = await plain('control', 'select', (await find())?.ref ?? 'nothing', option);
   need(r.ok, `it says ${JSON.stringify(r).slice(0, 200)}`);
   await pause(500);
-  need(JSON.stringify(await all()).includes(option), 'the page does not show it');
+  const now = await all(), at = now.findIndex((c) => c.ref && c.role === 'combobox' && box.test(c.name ?? ''));
+  const near = now.slice(Math.max(0, at - 4), at + 4).map((c) => `${c.role} ${c.name} ${c.value ?? ''}`).join(' | ');
+  console.log(`   [near] ${near}`);
+  need(near.includes(option), 'the dropdown does not show it');
+});
+// Boxes that are typed in, as the best known libraries make them.
+if (process.env.ONLY === 'websites') await job('websites: boxes that are typed in', async () => {
+  const names = ['Ocean', 'Blue', 'Purple', 'Red', 'Orange'];
+  const log = `<script>const ev=[];let t0=performance.now();for(const k of ['pointerdown','pointerup','mousedown','mouseup','click','focusin','focusout','keydown','input'])addEventListener(k,(e)=>{const el=e.target.closest?.('[role=option],[role=combobox]')??e.target;ev.push(Math.round(performance.now()-t0)+' '+k+' '+(el.textContent??'').slice(0,8)+'/'+(el.getAttribute?.('role')??el.nodeName)+(e.type==='focusout'?' to '+(e.relatedTarget?.getAttribute?.('role')??e.relatedTarget?.nodeName):'')+' '+(e.isTrusted?'real':'made'))},true);
+for(const k of ['blur','focus'])addEventListener(k,(e)=>{if(e.target===window)ev.push(Math.round(performance.now()-t0)+' WINDOW '+k)});
+window.told=(v)=>{out.textContent='Chosen: '+v;did('value '+v)};setInterval(()=>{if(ev.length)did('ev '+ev.splice(0).join(' ; '))},1500);window.onerror=(m)=>did('error '+m)</script>`;
+  const react = "import React from 'https://esm.sh/react@18.3.1';import {createRoot} from 'https://esm.sh/react-dom@18.3.1/client';const h=React.createElement,names=" + JSON.stringify(names) + ",opts=names.map(x=>({value:x,label:x})),show=(x)=>createRoot(document.getElementById('r')).render(x);", deps = '?deps=react@18.3.1,react-dom@18.3.1';
+  const libs = {
+    'react-select': `import Sel from 'https://esm.sh/react-select@5${deps}';show(h(Sel,{options:opts,defaultValue:opts[0],'aria-label':'Colour',onChange:o=>told(o.value)}))`,
+    'mui-auto': `import A from 'https://esm.sh/@mui/material@6/Autocomplete${deps}';import T from 'https://esm.sh/@mui/material@6/TextField${deps}';show(h(A,{options:names,onChange:(e,v)=>told(v),renderInput:p=>h(T,{...p,label:'Colour'})}))`,
+    antd: `import {Select} from 'https://esm.sh/antd@5.21.6${deps}&bundle';show(h(Select,{showSearch:true,style:{width:200},options:opts,defaultValue:'Ocean','aria-label':'Colour',onChange:v=>told(v)}))`,
+    headless: `import {Combobox,ComboboxInput,ComboboxOptions,ComboboxOption,ComboboxButton} from 'https://esm.sh/@headlessui/react@2${deps}';function A(){const [v,set]=React.useState('Ocean'),[q,ask]=React.useState('');return h(Combobox,{value:v,onChange:x=>{set(x);told(x)},onClose:()=>ask('')},h(ComboboxInput,{'aria-label':'Colour',onChange:e=>ask(e.target.value)}),h(ComboboxButton,null,'v'),h(ComboboxOptions,{anchor:'bottom'},names.filter(n=>n.toLowerCase().includes(q.toLowerCase())).map(n=>h(ComboboxOption,{key:n,value:n},n))))}show(h(A))`,
+    downshift: `import {useCombobox} from 'https://esm.sh/downshift@9${deps}';function A(){const [items,set]=React.useState(names);const c=useCombobox({items,onInputValueChange:({inputValue:q})=>set(names.filter(n=>n.toLowerCase().includes((q??'').toLowerCase()))),onSelectedItemChange:({selectedItem:i})=>told(i)});return h('div',null,h('input',{...c.getInputProps(),'aria-label':'Colour'}),h('button',{...c.getToggleButtonProps(),'aria-label':'toggle'},'v'),h('ul',c.getMenuProps(),c.isOpen&&items.map((n,i)=>h('li',{key:n,...c.getItemProps({item:n,index:i})},n))))}show(h(A))`,
+  };
+  const bad = [];
+  for (const [lib, code] of Object.entries(libs)) {
+    pages[`/typed-${lib}`] = `<title>${lib} here</title><h1>${lib} here</h1><p id=out>Nothing chosen</p><div id=r style="width:300px;margin:40px 40px 400px"></div>${log}<script type=module>${react}${code}</script>`;
+    const id = (await plain('launch', `${site}/typed-${lib}`)).window?.windowId; await pause(2500);
+    const box = async () => ((await plain('snapshot', id)).controls ?? []).find((c) => c.ref && c.role === 'combobox');
+    // The library comes from the net, and that can take a while.
+    for (let i = 0; i < 10 && !(await box()); i++) await pause(1000);
+    const value = () => done.findLast((d) => d.startsWith('value '));
+    for (const option of ['Purple', 'Red', 'Blue']) {
+      const one = await box(), r = await plain('control', 'select', one?.ref ?? 'nothing', option);
+      const yes = await until(() => value() === `value ${option}`, 2);
+      console.log(`   [typed ${lib}] select ${option}: ${yes ? 'ok' : `WRONG ${value()}`} ${r.delivery ?? ''} ${JSON.stringify(r).slice(0, 260)}`);
+      if (!yes) bad.push(`${lib} ${option}`);
+      await pause(1700);
+    }
+    // By hand: a click on the box, and one on the option.
+    const one = await box(); await plain('click', one?.ref ?? 'nothing'); await pause(600);
+    const list = ((await plain('snapshot', id)).controls ?? []), option = list.find((c) => c.ref && c.name === 'Orange' && /option|listitem/.test(c.role));
+    if (!option) { console.log(`   [typed ${lib}] its list does not open at a click`); continue; }
+    const r = await plain('click', option.ref), yes = await until(() => value() === 'value Orange', 2);
+    console.log(`   [typed ${lib}] click Orange: ${yes ? 'ok' : `WRONG ${value()}`} ${JSON.stringify(option)} ${JSON.stringify(r).slice(0, 260)}`);
+    if (!yes) bad.push(`${lib} by click`);
+    await pause(1700);
+  }
+  need(!bad.length, bad.join(', '));
 });
 if (win) await job('a box that closes when the person goes on', async () => {
   // Between a shortcut and what is typed after it, the window of the person is in front again. Then

@@ -1,23 +1,30 @@
 diff --git a/crates/core/src/actionability/gates.rs b/crates/core/src/actionability/gates.rs
-index efe99e4..1840bb6 100644
+index efe99e4..2b1c108 100644
 --- a/crates/core/src/actionability/gates.rs
 +++ b/crates/core/src/actionability/gates.rs
-@@ -30,7 +30,14 @@ pub(super) fn visibility(
+@@ -30,7 +30,21 @@ pub(super) fn visibility(
          None => {}
          Some(false) => {}
      }
 +    // A page can draw a choice by its label and leave the control itself without a size. A press
 +    // through its own verb needs no place to aim at, and without a size it is in view nowhere.
-+    let pressed_by_verb = delivered_without_pointer
-+        && evidence
-+            .bounds
-+            .is_some_and(|b| b.width >= 0.0 && b.height >= 0.0 && !bounds_are_visible(Some(b)));
++    // Windows gives it the place of what is around it then, and calls it offscreen.
++    let choice = matches!(
++        evidence.state.role.as_str(),
++        "radiobutton" | "checkbox" | "switch"
++    );
++    let pressed_by_verb = choice
++        && delivered_without_pointer
++        && evidence.bounds.is_some_and(|b| {
++            let stands_in = cfg!(windows) && evidence.state.offscreen == Some(true);
++            b.width >= 0.0 && b.height >= 0.0 && (stands_in || !bounds_are_visible(Some(b)))
++        });
      match evidence.state.offscreen {
 +        _ if pressed_by_verb => {}
          Some(true) => return fail("visible", LIVE_OFFSCREEN_REASON),
          None if !evidence.states_complete => {
              return unknown("visible", "live offscreen state unavailable");
-@@ -64,7 +71,7 @@ pub(super) fn visibility(
+@@ -64,7 +78,7 @@ pub(super) fn visibility(
      let Some(bounds) = evidence.bounds else {
          return unknown("visible", "bounds unavailable");
      };
@@ -71,6 +78,240 @@ index a9acc8e..9f60d2e 100644
          }
          Ok(())
      }
+diff --git a/crates/macos/src/tree/hit_test.rs b/crates/macos/src/tree/hit_test.rs
+index e78e744..4e20d5b 100644
+--- a/crates/macos/src/tree/hit_test.rs
++++ b/crates/macos/src/tree/hit_test.rs
+@@ -65,12 +65,72 @@ mod imp {
+         let Some(classification) = classify_hit(target, &hit, deadline) else {
+             return Ok(HitTestResult::Unknown);
+         };
++        if classification == HitClassification::Unrelated
++            && is_part_of_box(target, bounds, &hit, deadline)
++        {
++            return Ok(HitTestResult::ReachesTarget);
++        }
+         if needs_application_retry(classification) {
+             return Ok(hit_test_in_application(target, &point, deadline));
+         }
+         Ok(classification_result(classification, &hit, deadline))
+     }
+ 
++    /// How much higher than a text box the part of the page around it is that
++    /// has nothing else above or below it.
++    const BOX_MARGIN: f64 = 28.0;
++
++    /// A page can lay words or a picture over its own text box: what is chosen
++    /// in it, or what to type there. A click on these is a click on the box.
++    /// They share a parent with it that is hardly higher than the box itself,
++    /// which a dialog or a menu in front of it never does.
++    fn is_part_of_box(
++        target: &AXElement,
++        bounds: Rect,
++        hit: &AXElement,
++        deadline: agent_desktop_core::Deadline,
++    ) -> bool {
++        let mut usage = crate::tree::observation_usage::ObservationUsage::new(
++            agent_desktop_core::ObservationBudget::default(),
++        );
++        let mut role = |element: &AXElement| {
++            let phase = "hit_test.box_role";
++            read_complete_text(element, kAXRoleAttribute, deadline, &mut usage, phase)
++                .ok()
++                .flatten()
++        };
++        if !matches!(
++            role(target).as_deref(),
++            Some("AXTextField" | "AXTextArea" | "AXComboBox" | "AXPopUpButton")
++        ) || !matches!(
++            role(hit).as_deref(),
++            Some("AXStaticText" | "AXGroup" | "AXImage")
++        ) {
++            return false;
++        }
++        let parents = |start: &AXElement| {
++            let mut all: Vec<AXElement> = Vec::new();
++            let mut current = start.clone();
++            for _ in 0..6 {
++                let Ok(Some(parent)) = crate::tree::resolve::resolve_ax_read::read_element(
++                    &current, "AXParent", deadline,
++                ) else {
++                    break;
++                };
++                all.push(parent.clone());
++                current = parent;
++            }
++            all
++        };
++        let around_hit = parents(hit);
++        let shared = parents(target).into_iter().find(|parent| {
++            same_element(parent, hit) || around_hit.iter().any(|other| same_element(parent, other))
++        });
++        shared
++            .and_then(|parent| read_bounds_with_deadline(&parent, deadline).ok().flatten())
++            .is_some_and(|around| around.height <= bounds.height + BOX_MARGIN)
++    }
++
+     pub(crate) fn hit_at_position(
+         root: &AXElement,
+         point: &Point,
+diff --git a/crates/macos/src/tree/properties/action_list.rs b/crates/macos/src/tree/properties/action_list.rs
+index decb7f8..2f5ca23 100644
+--- a/crates/macos/src/tree/properties/action_list.rs
++++ b/crates/macos/src/tree/properties/action_list.rs
+@@ -113,6 +113,7 @@ pub(crate) fn read_platform_available_actions(
+     }
+     if role_may_insert_text(role)
+         && read_settable(el, "AXSelectedText", deadline, &mut read).unwrap_or(false)
++        && !(role == "combobox" && super::capabilities::only_opens_a_list(el, deadline))
+     {
+         push_unique(&mut read.actions, capability::TYPE_TEXT);
+     }
+diff --git a/crates/macos/src/tree/properties/ax_ipc.rs b/crates/macos/src/tree/properties/ax_ipc.rs
+index 5e6ad77..6079c24 100644
+--- a/crates/macos/src/tree/properties/ax_ipc.rs
++++ b/crates/macos/src/tree/properties/ax_ipc.rs
+@@ -4,12 +4,13 @@ use std::time::Duration;
+ 
+ #[cfg(target_os = "macos")]
+ use accessibility_sys::{
+-    AXUIElementCopyActionNames, AXUIElementCopyAttributeValue, AXUIElementCopyAttributeValues,
+-    AXUIElementCopyElementAtPosition, AXUIElementCopyMultipleAttributeValues,
+-    AXUIElementCopyParameterizedAttributeValue, AXUIElementGetAttributeValueCount,
+-    AXUIElementGetPid, AXUIElementIsAttributeSettable, AXUIElementPerformAction,
+-    AXUIElementSetAttributeValue, AXUIElementSetMessagingTimeout, kAXErrorAPIDisabled,
+-    kAXErrorCannotComplete, kAXErrorFailure, kAXErrorInvalidUIElement, kAXErrorSuccess,
++    AXUIElementCopyActionNames, AXUIElementCopyAttributeNames, AXUIElementCopyAttributeValue,
++    AXUIElementCopyAttributeValues, AXUIElementCopyElementAtPosition,
++    AXUIElementCopyMultipleAttributeValues, AXUIElementCopyParameterizedAttributeValue,
++    AXUIElementGetAttributeValueCount, AXUIElementGetPid, AXUIElementIsAttributeSettable,
++    AXUIElementPerformAction, AXUIElementSetAttributeValue, AXUIElementSetMessagingTimeout,
++    kAXErrorAPIDisabled, kAXErrorCannotComplete, kAXErrorFailure, kAXErrorInvalidUIElement,
++    kAXErrorSuccess,
+ };
+ #[cfg(target_os = "macos")]
+ use core_foundation_sys::{
+@@ -187,6 +188,19 @@ pub(crate) fn copy_action_names(
+     (error, actions)
+ }
+ 
++#[cfg(target_os = "macos")]
++pub(crate) fn copy_attribute_names(
++    element: &crate::tree::AXElement,
++    deadline: Deadline,
++) -> (i32, CFArrayRef) {
++    let mut names = std::ptr::null();
++    let error = match prepare(element, deadline) {
++        Ok(_) => unsafe { AXUIElementCopyAttributeNames(element.0, &mut names) },
++        Err(error) => adapter_error_to_ax(&error),
++    };
++    (error, names)
++}
++
+ #[cfg(target_os = "macos")]
+ pub(crate) fn is_attribute_settable(
+     element: &crate::tree::AXElement,
+diff --git a/crates/macos/src/tree/properties/capabilities.rs b/crates/macos/src/tree/properties/capabilities.rs
+index 4ddc80a..c7aff85 100644
+--- a/crates/macos/src/tree/properties/capabilities.rs
++++ b/crates/macos/src/tree/properties/capabilities.rs
+@@ -109,13 +109,36 @@ mod imp {
+         NativeRead::success(result)
+     }
+ 
++    /// Whether this is a button that opens a list, although a page calls it a
++    /// combo box and the browser says that its text can be set. A Chromium
++    /// browser names the part that is edited for what can be typed in only.
++    pub(crate) fn only_opens_a_list(
++        el: &AXElement,
++        deadline: agent_desktop_core::Deadline,
++    ) -> bool {
++        let (error, names) = crate::tree::properties::ax_ipc::copy_attribute_names(el, deadline);
++        if names.is_null() {
++            return false;
++        }
++        let Some(names) = created_cf_array(names as _) else {
++            return false;
++        };
++        let has = |what: &str| {
++            names
++                .iter()
++                .filter_map(|name| name.downcast::<CFString>())
++                .any(|name| name == what)
++        };
++        error == kAXErrorSuccess && has("ChromeAXNodeId") && !has("AXEditableAncestor")
++    }
++
+     pub fn same_element(a: &AXElement, b: &AXElement) -> bool {
+         unsafe { CFEqual(a.0 as CFTypeRef, b.0 as CFTypeRef) != 0 }
+     }
+ }
+ 
+-pub(crate) use imp::same_element;
+ pub(crate) use imp::{copy_action_names_with_status, is_attr_settable_with_status};
++pub(crate) use imp::{only_opens_a_list, same_element};
+ 
+ #[cfg(test)]
+ mod tests {
+diff --git a/crates/windows/src/actions/click.rs b/crates/windows/src/actions/click.rs
+index 7f600b7..cecce4d 100644
+--- a/crates/windows/src/actions/click.rs
++++ b/crates/windows/src/actions/click.rs
+@@ -14,6 +14,12 @@
+ //! policy runs it. A grid cell with none of those routes, the one the snapshot
+ //! advertises `Click` for, is selected through the item that holds it
+ //! (`click_container`), the last semantic rung.
++//!
++//! Chromium is the exception. Its LegacyIAccessible default action is two
++//! clicks on an option, whose second can land on another one, and none on a
++//! switch or an `aria-pressed` button, and `Select` does nothing to an item
++//! that is selected already. `Invoke` and `Toggle` are exactly one click on
++//! whatever offers them, so an element of a page is pressed through these.
+ 
+ use agent_desktop_core::{ActionStep, AdapterError, Deadline, InteractionPolicy};
+ use std::time::Duration;
+@@ -53,6 +59,7 @@ mod imp {
+         COMBO_SELECT_LABEL, owning_native_combo, select_native_combo,
+     };
+     use crate::actions::select_tab::{TAB_SELECT_LABEL, is_tab_item, select_native_tab};
++    use crate::actions::toggle_state::{ToggleGoal, toggle_steps};
+     use crate::tree::properties::property_ids::TreeProperty;
+     use crate::tree::properties::read_one;
+     use agent_desktop_core::DeliveryOutcome;
+@@ -70,6 +77,17 @@ mod imp {
+         if let Some(want_expanded) = disclosure_goal(element, invokable) {
+             return disclosure_steps(element, want_expanded, policy, deadline);
+         }
++        let in_page = element
++            .0
++            .get_framework_id()
++            .is_ok_and(|framework| framework == "Chrome");
++        if in_page
++            && !invokable
++            && read_one(element, TreeProperty::ToggleAvailable).flag() == Some(true)
++        {
++            return toggle_steps(element, ToggleGoal::Flip, policy, deadline);
++        }
++        let only_invoke = in_page && invokable;
+         let container = if tab_item || item || default_action || invokable {
+             None
+         } else {
+@@ -123,8 +141,13 @@ mod imp {
+             &mut offered([
+                 rung(TAB_SELECT_LABEL, tab_item, false, &mut tab),
+                 rung(COMBO_SELECT_LABEL, owned_by_native_combo, false, &mut combo),
+-                rung(SELECT_ITEM_LABEL, item, false, &mut select),
+-                rung(LEGACY_LABEL, !item && default_action, false, &mut press),
++                rung(SELECT_ITEM_LABEL, item && !only_invoke, false, &mut select),
++                rung(
++                    LEGACY_LABEL,
++                    !item && default_action && !only_invoke,
++                    false,
++                    &mut press,
++                ),
+                 rung(INVOKE_LABEL, invokable, false, &mut invoke),
+                 rung(
+                     SELECTION_ITEM_LABEL,
 diff --git a/crates/windows/src/system/window/window_activate.rs b/crates/windows/src/system/window/window_activate.rs
 index 9e67354..b6d0a94 100644
 --- a/crates/windows/src/system/window/window_activate.rs
@@ -112,6 +353,34 @@ index 9e67354..b6d0a94 100644
  fn before_activation(error: AdapterError) -> AdapterError {
      error.with_disposition(DeliverySemantics::not_delivered())
  }
+diff --git a/crates/windows/src/tree/actions.rs b/crates/windows/src/tree/actions.rs
+index 9218275..bc8a04d 100644
+--- a/crates/windows/src/tree/actions.rs
++++ b/crates/windows/src/tree/actions.rs
+@@ -33,6 +33,10 @@ const AFFORDANCE_AVAILABILITY: [TreeProperty; 11] = [
+ /// selected through its native messages (W-W0-14).
+ const COMBO_BOX_CONTROL_TYPE: i32 = 50_003;
+ 
++/// UIA `TreeItem` control type id. A click on one selects it (`click_steps`),
++/// also where its provider names no default action, as Chromium does.
++const TREE_ITEM_CONTROL_TYPE: i32 = 50_024;
++
+ /// Resolves the available-action list from the read set.
+ ///
+ /// An action is emitted only for a pattern whose availability implies a
+@@ -98,7 +102,11 @@ pub fn resolve_actions(properties: &ElementProperties) -> LocatorField<Vec<Strin
+     if properties.is_true(TreeProperty::ScrollItemAvailable) {
+         push_unique(&mut actions, capability::SCROLL_TO);
+     }
+-    if has_legacy_default_action(properties) {
++    let tree_item =
++        properties.get(TreeProperty::ControlType).number() == Some(TREE_ITEM_CONTROL_TYPE);
++    if has_legacy_default_action(properties)
++        || tree_item && properties.is_true(TreeProperty::SelectionItemAvailable)
++    {
+         push_unique(&mut actions, capability::CLICK);
+     }
+     if properties.is_true(TreeProperty::IsKeyboardFocusable) {
 diff --git a/crates/windows/src/tree/minimized.rs b/crates/windows/src/tree/minimized.rs
 index 2441902..421cde9 100644
 --- a/crates/windows/src/tree/minimized.rs
@@ -144,3 +413,262 @@ index 2441902..421cde9 100644
  /// Reports a minimized owner's whole subtree offscreen in the read set.
  ///
  /// A minimized top-level window keeps reporting usable rectangles and a
+diff --git a/crates/windows/src/tree/walk/cache.rs b/crates/windows/src/tree/walk/cache.rs
+index 9a79cb1..b2faedb 100644
+--- a/crates/windows/src/tree/walk/cache.rs
++++ b/crates/windows/src/tree/walk/cache.rs
+@@ -156,6 +156,23 @@ mod imp {
+         Ok(request)
+     }
+ 
++    /// The same for an element and everything beneath it, in the raw view that
++    /// the walk goes through.
++    pub fn build_subtree_cache_request(
++        client: &UIAutomation,
++        set: &[TreeProperty],
++    ) -> Result<UICacheRequest, AdapterError> {
++        let request = build_walk_cache_request(client, set)?;
++        request
++            .set_tree_scope(TreeScope::Subtree)
++            .map_err(|error| uia_failure_error(failure_of(&error), "set the cache tree scope"))?;
++        client
++            .create_true_condition()
++            .and_then(|all| request.set_tree_filter(all))
++            .map_err(|error| uia_failure_error(failure_of(&error), "set the cache tree filter"))?;
++        Ok(request)
++    }
++
+     /// Reads the root's `ProviderDescription` and its own process id, and
+     /// picks the policy.
+     ///
+@@ -179,7 +196,7 @@ mod imp {
+ }
+ 
+ #[cfg(target_os = "windows")]
+-pub use imp::{build_walk_cache_request, policy_for_root};
++pub use imp::{build_subtree_cache_request, build_walk_cache_request, policy_for_root};
+ 
+ #[cfg(test)]
+ #[path = "cache_tests.rs"]
+diff --git a/crates/windows/src/tree/walk/walker.rs b/crates/windows/src/tree/walk/walker.rs
+index 57f9ce9..ece61fb 100644
+--- a/crates/windows/src/tree/walk/walker.rs
++++ b/crates/windows/src/tree/walk/walker.rs
+@@ -82,6 +82,12 @@ pub trait TreeSource {
+     /// ends the list; anything else is a genuine fault.
+     fn next_sibling(&self, node: &Self::Node) -> Result<Self::Node, UiaFailure>;
+ 
++    /// The child list of a node whose whole subtree was read at one moment.
++    /// `None` when this source asks for one element at a time.
++    fn children(&self, _node: &Self::Node) -> Option<Result<Vec<Self::Node>, UiaFailure>> {
++        None
++    }
++
+     /// Reads `node` again, so its evidence comes from the same moment as the
+     /// child list read right before.
+     ///
+diff --git a/crates/windows/src/tree/walk/walker_enumerate.rs b/crates/windows/src/tree/walk/walker_enumerate.rs
+index bbc5b26..571e553 100644
+--- a/crates/windows/src/tree/walk/walker_enumerate.rs
++++ b/crates/windows/src/tree/walk/walker_enumerate.rs
+@@ -210,6 +210,9 @@ impl<'a, S: TreeSource> TreeWalk<'a, S> {
+         raw_depth: u8,
+         deadline: Deadline,
+     ) -> ChildRead<S::Node> {
++        if let Some(read) = self.source.children(node) {
++            return self.children_at_once(read, raw_depth);
++        }
+         let mut elements = Vec::new();
+         let mut complete = true;
+         match self.source.first_child(node) {
+@@ -253,6 +256,33 @@ impl<'a, S: TreeSource> TreeWalk<'a, S> {
+         ChildRead { elements, complete }
+     }
+ 
++    fn children_at_once(
++        &mut self,
++        read: Result<Vec<S::Node>, UiaFailure>,
++        raw_depth: u8,
++    ) -> ChildRead<S::Node> {
++        match read {
++            Ok(mut elements) => {
++                let complete = elements.len() <= self.budget.max_siblings;
++                if !complete {
++                    elements.truncate(self.budget.max_siblings);
++                    self.stats.traversal.limits.child_hits += 1;
++                }
++                ChildRead { elements, complete }
++            }
++            Err(failure) => {
++                let complete = failure.is_exhaustion();
++                if !complete {
++                    self.record(failure, EnumerationAxis::FirstChild, raw_depth, 0);
++                }
++                ChildRead {
++                    elements: Vec::new(),
++                    complete,
++                }
++            }
++        }
++    }
++
+     fn visit_children(
+         &mut self,
+         read: ChildRead<S::Node>,
+diff --git a/crates/windows/src/tree/walk/walker_source.rs b/crates/windows/src/tree/walk/walker_source.rs
+index 65df04d..ff73a7e 100644
+--- a/crates/windows/src/tree/walk/walker_source.rs
++++ b/crates/windows/src/tree/walk/walker_source.rs
+@@ -10,13 +10,17 @@ mod imp {
+     use crate::tree::name_evidence::read_label;
+     use crate::tree::properties::read_set::ReadSet;
+     use crate::tree::properties::{read_cached, read_live};
+-    use crate::tree::walk::cache::{build_walk_cache_request, policy_for_root};
++    use crate::tree::walk::cache::{
++        build_subtree_cache_request, build_walk_cache_request, policy_for_root,
++    };
+     use crate::tree::walk::walker::{
+         NodeKey, TreeSource, walk_identity_vocabulary, walk_node_evidence,
+     };
+     use agent_desktop_core::{AdapterError, Deadline};
+     use uiautomation::UIAutomation;
+     use uiautomation::core::{UICacheRequest, UITreeWalker};
++    use windows::Win32::UI::Accessibility::{IUIAutomation, IUIAutomation2};
++    use windows::core::Interface;
+ 
+     /// Whether two proxies address the same element.
+     ///
+@@ -44,6 +48,10 @@ mod imp {
+         client: UIAutomation,
+         walker: UITreeWalker,
+         cache: Option<UICacheRequest>,
++        /// Whether the root came with everything beneath it, read in one call.
++        /// One element at a time costs about three calls to the other process
++        /// for each, which takes seconds on a long page.
++        whole: bool,
+         read_set: ReadSet,
+         /// Whether the root is Chromium/Electron provenance (the provenance
+         /// gate): the transparent-wrapper depth skip must only fire under
+@@ -84,6 +92,7 @@ mod imp {
+                 client,
+                 walker,
+                 cache,
++                whole: false,
+                 read_set,
+                 chromium_provenance,
+                 owner_minimized: false,
+@@ -123,9 +132,82 @@ mod imp {
+         }
+     }
+ 
++    impl UiaTreeSource {
++        /// The root with everything beneath it, read in one call. Falls back to
++        /// one element at a time when the page does not answer that in time.
++        pub fn with_everything(
++            mut self,
++            root: &UIAElement,
++            deadline: Deadline,
++        ) -> Result<(Self, UIAElement), AdapterError> {
++            if self.cache.is_some() && answers_at_once(root) {
++                let read = build_subtree_cache_request(&self.client, self.read_set.properties())
++                    .and_then(|request| {
++                        let _limit = TransactionLimit::of(&self.client, deadline);
++                        root.0.build_updated_cache(&request).map_err(|error| {
++                            uia_error(&error, "read everything beneath a root element")
++                        })
++                    });
++                if let Ok(everything) = read {
++                    self.whole = true;
++                    return Ok((self, UIAElement::from(everything)));
++                }
++            }
++            let prepared = self.prepare_root(root)?;
++            Ok((self, prepared))
++        }
++    }
++
++    /// Chromium answers such a call from a tree that it has in memory. The
++    /// Explorer, Settings and Notepad need half the time for it, and say the
++    /// same. Others were not measured: a large sheet or document can be much
++    /// more than what is read of it one by one.
++    fn answers_at_once(root: &UIAElement) -> bool {
++        crate::tree::chromium::is_chromium_root(root)
++            || root.0.get_framework_id().is_ok_and(|id| id == "Chrome")
++            || root.0.get_classname().is_ok_and(|class| {
++                matches!(
++                    class.as_str(),
++                    "CabinetWClass" | "ApplicationFrameWindow" | "Notepad"
++                )
++            })
++    }
++
++    /// A shorter limit for one call than the client usually has, so that there
++    /// is time left for the other way.
++    struct TransactionLimit(Option<IUIAutomation2>);
++    impl TransactionLimit {
++        fn of(client: &UIAutomation, deadline: Deadline) -> Self {
++            let raw: &IUIAutomation = client.as_ref();
++            let Ok(raw) = raw.cast::<IUIAutomation2>() else {
++                return Self(None);
++            };
++            let left = deadline.remaining_ms() * 6 / 10;
++            let left = u32::try_from(left).unwrap_or(u32::MAX).clamp(200, 20_000);
++            let set = unsafe { raw.SetTransactionTimeout(left) };
++            Self(set.is_ok().then_some(raw))
++        }
++    }
++    impl Drop for TransactionLimit {
++        fn drop(&mut self) {
++            if let Some(client) = &self.0 {
++                let usual = crate::tree::automation::TRANSACTION_TIMEOUT_MS;
++                let _ = unsafe { client.SetTransactionTimeout(usual) };
++            }
++        }
++    }
++
+     impl TreeSource for UiaTreeSource {
+         type Node = UIAElement;
+ 
++        fn children(&self, node: &UIAElement) -> Option<Result<Vec<UIAElement>, UiaFailure>> {
++            self.whole.then(|| {
++                let all = node.0.get_cached_children();
++                all.map(|all| all.into_iter().map(UIAElement::from).collect())
++                    .map_err(|error| failure_of(&error))
++            })
++        }
++
+         fn first_child(&self, node: &UIAElement) -> Result<UIAElement, UiaFailure> {
+             match &self.cache {
+                 Some(request) => self.walker.get_first_child_build_cache(&node.0, request),
+@@ -146,6 +228,7 @@ mod imp {
+ 
+         fn refreshed(&self, node: &UIAElement) -> Result<UIAElement, UiaFailure> {
+             match &self.cache {
++                Some(_) if self.whole => Ok(node.clone()),
+                 Some(request) => node
+                     .0
+                     .build_updated_cache(request)
+@@ -230,6 +313,14 @@ mod imp {
+             Ok(root.clone())
+         }
+ 
++        pub fn with_everything(
++            self,
++            root: &UIAElement,
++            _deadline: agent_desktop_core::Deadline,
++        ) -> Result<(Self, UIAElement), AdapterError> {
++            Ok((self, root.clone()))
++        }
++
+         pub fn noting_owner_minimized(
+             self,
+             _root: &UIAElement,
+@@ -310,7 +401,7 @@ pub fn walk_uia_subtree(
+         budget.deadline,
+         identity_only,
+     );
+-    let prepared = source.prepare_root(root)?;
++    let (source, prepared) = source.with_everything(root, budget.deadline)?;
+     walk_from_root(&source, &prepared, root_source, surface, budget)
+ }
+ 

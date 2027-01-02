@@ -15,6 +15,8 @@ mod auth;
 mod capture;
 mod cli;
 mod devices;
+#[cfg(windows)]
+mod dropdown;
 mod engine;
 mod files;
 mod follow;

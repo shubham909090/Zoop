@@ -177,21 +177,54 @@ fn says(n: &V) -> String {
     let own = ["name", "value"].map(|k| words(k).join(" "));
     own.into_iter().find(|s| !s.is_empty()).unwrap_or_default()
 }
+pub fn has(n: &V, all: &str, what: &str) -> bool {
+    let all = n[all].as_array();
+    all.is_some_and(|a| a.iter().any(|a| a == what))
+}
+/// A box that is typed in, and its list is open.
+fn typed_open(n: &V) -> bool {
+    matches!(string(&n["role"]), "combobox" | "textfield")
+        && has(n, "states", "expanded")
+        && has(n, "available_actions", "TypeText")
+}
+/// The items of such a list, by ref. On a Mac they are words that can be clicked, and nothing says
+/// that they belong to the box. Such words elsewhere in the page take a real click just as well.
+pub fn under_box(tree: &V) -> HashSet<String> {
+    let mut all = vec![];
+    all_in(tree, &mut all);
+    if !all.iter().any(|n| typed_open(n)) {
+        return HashSet::new();
+    }
+    let item = |n: &&V| {
+        matches!(string(&n["role"]), "statictext" | "option")
+            && has(n, "available_actions", "Click")
+    };
+    let refs = all.into_iter().filter(item);
+    refs.filter_map(|n| n["ref_id"].as_str().map(str::to_owned))
+        .collect()
+}
 /// An item of a list, a row and a cell, by ref. Windows knows no press for these: it moves the
 /// real mouse to the middle of them and clicks twice, also when another window is over it. With
 /// the link or button in it that says the same, when there is one.
-pub fn pressed_twice(tree: &V) -> HashMap<String, Option<String>> {
+///
+/// A page of Chrome's kind has a press for most of them, and that is one click. A press of its own
+/// is the first thing the desktop tells of a control. Only an item of a tree that is selected
+/// already has none. And it takes the keyboard to what can have it, before the click. Many lists
+/// under a box that is typed in close as soon as the keyboard leaves that, and nothing is clicked.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn pressed_twice(tree: &V, page: bool) -> HashMap<String, Option<String>> {
     let mut all = vec![];
     all_in(tree, &mut all);
+    let typed_in = page && all.iter().any(|n| typed_open(n));
     let mut out = HashMap::new();
     for n in all {
-        let does = |what: &str| {
-            let all = n["available_actions"].as_array();
-            all.is_some_and(|a| a.iter().any(|a| a == what))
-        };
+        let does = |what: &str| has(n, "available_actions", what);
+        let once = page && n["available_actions"][0] == "Click";
+        let closes = typed_in && n["role"] == "option" && does("SetFocus");
         let twice = match string(&n["role"]) {
-            "option" => !does("Select"),
+            "option" => closes || !does("Select"),
             "cell" | "row" => true,
+            "treeitem" => page && !once && has(n, "states", "selected"),
             _ => false,
         };
         let Some(r) = n["ref_id"].as_str().filter(|_| twice && does("Click")) else {
@@ -206,6 +239,9 @@ pub fn pressed_twice(tree: &V) -> HashMap<String, Option<String>> {
             }
             _ => None,
         };
+        if once && same.is_none() && !closes {
+            continue;
+        }
         out.insert(r.to_owned(), same);
     }
     out
@@ -243,6 +279,7 @@ fn a_tab_is_no_table() {
     assert!(role_fits("link", ""));
 }
 /// What a dropdown or a box shows: what is in it, else what it is called.
+#[cfg(target_os = "macos")]
 pub fn shows(n: &V) -> String {
     let words = ["value", "name"].map(|k| string(&n[k]).trim().to_owned());
     words
@@ -258,13 +295,72 @@ pub fn has_options(tree: &V) -> bool {
     all.iter()
         .any(|n| matches!(string(&n["role"]), "menuitem" | "option"))
 }
-/// It can be typed in.
+/// It can be typed in. A button that opens a list only says that it has a value.
+#[cfg(target_os = "macos")]
 pub fn takes_text(n: &V) -> bool {
-    let has = |k: &str, what: &str| {
-        let all = n[k].as_array();
-        all.is_some_and(|a| a.iter().any(|a| a == what))
-    };
-    has("available_actions", "SetValue") && !has("states", "readonly")
+    has(n, "available_actions", "TypeText") && !has(n, "states", "readonly")
+}
+/// A dropdown, or a button that opens a menu, to be found again without reading the page.
+#[derive(Clone, Debug, PartialEq)]
+#[cfg(any(windows, test))]
+pub struct Dropdown {
+    /// A box with a choice in it, and not a button.
+    pub boxed: bool,
+    /// The name it has in the page's own code, and the one that people see.
+    pub id: String,
+    pub name: String,
+    /// How many like it come before it, and how many there are.
+    pub place: usize,
+    pub of: usize,
+}
+#[cfg(any(windows, test))]
+pub fn dropdowns(tree: &V) -> HashMap<String, Dropdown> {
+    let mut all = vec![];
+    all_in(tree, &mut all);
+    let mut like: HashMap<(bool, String, String), Vec<&str>> = HashMap::new();
+    for n in all {
+        let opens = n["available_actions"]
+            .as_array()
+            .is_some_and(|a| a.iter().any(|a| a == "Expand"));
+        let (role, Some(at)) = (role(n), n["ref_id"].as_str()) else {
+            continue;
+        };
+        if role != "combobox" && !(opens && role.ends_with("button")) {
+            continue;
+        }
+        let id = string(&n["native_id"]["value"]).to_owned();
+        let name = string(&n["name"]).split_whitespace();
+        let name = name.collect::<Vec<_>>().join(" ");
+        let kind = (role == "combobox", id, name);
+        like.entry(kind).or_default().push(at);
+    }
+    let mut out = HashMap::new();
+    for ((boxed, id, name), all) in like {
+        for (place, at) in all.iter().enumerate() {
+            let one = Dropdown {
+                boxed,
+                id: id.clone(),
+                name: name.clone(),
+                place,
+                of: all.len(),
+            };
+            out.insert((*at).to_owned(), one);
+        }
+    }
+    out
+}
+#[test]
+fn a_dropdown_is_found_again() {
+    let one = |role: &str, name: &str, id: &str, at: &str| json!({"role":role,"name":name,"ref_id":at,"available_actions":["Expand","Click"],"native_id":{"kind":"automation_id","value":id}});
+    let mut plain = one("button", "Save", "", "@e5");
+    plain["available_actions"] = json!(["Click"]);
+    let tree = json!({"children":[one("combobox","Age","age","@e1"),{"children":[one("combobox","Age","","@e2"),one("combobox"," Age ","","@e3")]},one("menubutton","Role:\u{a0}Viewer","r","@e4"),plain]});
+    let all = dropdowns(&tree);
+    assert_eq!(all.len(), 4);
+    let at = |r: &str| (all[r].place, all[r].of);
+    assert_eq!([at("@e1"), at("@e2"), at("@e3")], [(0, 1), (0, 2), (1, 2)]);
+    assert!(all["@e1"].boxed && all["@e1"].id == "age" && !all["@e4"].boxed);
+    assert_eq!(all["@e4"].name, "Role: Viewer");
 }
 /// Something that came up in a page: what it says, its ref, and whether it is in a menu. A menu
 /// does things, and what it hangs on goes on saying the same.
@@ -277,6 +373,7 @@ pub struct Came {
 /// What can be chosen in the list that came up: what is in a list that was not there before. The
 /// same words can stand in the page as well, so a list counts as a whole. Where the page calls
 /// nothing a list, only what says something that nothing said before.
+#[cfg(any(target_os = "macos", test))]
 pub fn came(before: &V, now: &V) -> Vec<Came> {
     fn kind(n: &V) -> (String, String) {
         (role(n), says(n))
@@ -496,13 +593,54 @@ pub fn like(says: &str, name: &str) -> bool {
     let (says, name) = (low(says), low(name));
     !name.is_empty() && says.contains(&name)
 }
+/// The middle of these words on the screen, when they came up in the page just now. What a page
+/// opens comes after the rest of it, so of several alike the last is the new one.
+///
+/// Some lists are there twice: to be seen, which says nothing of a list, and without a size for
+/// those who cannot see it.
+#[cfg(any(target_os = "macos", test))]
+pub fn words_that_came(before: &V, now: &V, name: &str) -> Option<(i64, i64)> {
+    let place = |n: &V| match ["x", "y", "width", "height"].map(|k| n["bounds"][k].as_f64()) {
+        [Some(x), Some(y), Some(w), Some(h)] if w >= 2. && h >= 2. => {
+            Some(((x + w / 2.) as i64, (y + h / 2.) as i64))
+        }
+        _ => None,
+    };
+    let words = |tree| -> Vec<(i64, i64)> {
+        let mut all = vec![];
+        all_in(tree, &mut all);
+        all.retain(|n| n["role"] == "statictext" && says(n) == name);
+        all.into_iter().filter_map(place).collect()
+    };
+    let (all, old) = (words(now), words(before).len());
+    (all.len() > old).then(|| all[all.len() - 1])
+}
+#[test]
+fn words_of_a_list_that_is_there_twice() {
+    let text = |name: &str, y: i64, size: i64| json!({"role":"statictext","name":name,"bounds":{"x":10,"y":y,"width":size * 5,"height":size}});
+    let page = |all: Vec<V>| json!({"role":"webarea","children":all});
+    let before = page(vec![text("Ocean", 10, 20), text("Purple", 0, 0)]);
+    let now = page(vec![
+        text("Ocean", 10, 20),
+        text("Purple", 0, 0),
+        text("Ocean", 40, 20),
+        text("Purple", 70, 20),
+    ]);
+    let place = |name: &str| words_that_came(&before, &now, name);
+    assert_eq!(place("Purple"), Some((60, 80)));
+    assert_eq!(place("Ocean"), Some((60, 50)));
+    assert_eq!(place("Red"), None);
+    assert_eq!(words_that_came(&before, &before, "Ocean"), None);
+}
 /// How often a page has exactly these words.
+#[cfg(target_os = "macos")]
 pub fn told(tree: &V, name: &str) -> usize {
     let mut all = vec![];
     all_in(tree, &mut all);
     all.iter().filter(|n| says(n) == name).count()
 }
 /// How many boxes and buttons of a page say this.
+#[cfg(target_os = "macos")]
 pub fn dropdown_says(tree: &V, name: &str) -> usize {
     let mut all = vec![];
     all_in(tree, &mut all);
@@ -1611,7 +1749,7 @@ mod tests {
             can("cell", "Report 3", "@7", &press, link()),
             can("treeitem", "Leaf", "@8", &press, vec![]),
         ]});
-        let mut all: Vec<_> = pressed_twice(&tree).into_iter().collect();
+        let mut all: Vec<_> = pressed_twice(&tree, false).into_iter().collect();
         all.sort();
         let link_in = |r: &str| (r.to_owned(), Some("@l".to_owned()));
         let none = |r: &str| (r.to_owned(), None);
@@ -1625,6 +1763,48 @@ mod tests {
                 none("@7")
             ]
         );
+        // A page has one press for what says so first, and none for the selected item of a tree.
+        let once = ["Click", "ScrollTo"];
+        let mut leaf = can("treeitem", "Leaf", "@4", &["Select", "Click"], vec![]);
+        let page = |leaf: &V| {
+            let tree = json!({"role":"window","children":[
+                can("option", "Buy milkx", "@1", &once, milk()),
+                can("option", "Report", "@2", &once, link()),
+                can("row", "Row", "@3", &press, vec![]),
+                leaf,
+            ]});
+            let mut all: Vec<_> = pressed_twice(&tree, true).into_iter().collect();
+            all.sort();
+            all
+        };
+        assert_eq!(page(&leaf), [link_in("@2"), none("@3")]);
+        leaf["states"] = json!(["selected"]);
+        assert_eq!(page(&leaf), [link_in("@2"), none("@3"), none("@4")]);
+        // A press would take the keyboard out of the box, and its list would close before the click.
+        let one = ["Click", "Select", "SetFocus"];
+        let under = |state: &str| {
+            let mut boxed = can(
+                "combobox",
+                "Colour",
+                "@1",
+                &["SetValue", "TypeText"],
+                vec![],
+            );
+            boxed["states"] = json!([state]);
+            let list = vec![boxed, can("option", "Red", "@2", &one, vec![])];
+            pressed_twice(&json!({"role":"window","children":list}), true)
+        };
+        assert_eq!(under("expanded"), HashMap::from([none("@2")]));
+        let on_a_mac = |state: &str| {
+            let mut boxed = can("combobox", "Colour", "@1", &["Click", "TypeText"], vec![]);
+            boxed["states"] = json!([state]);
+            let red = can("statictext", "Red", "@2", &["Click", "RightClick"], vec![]);
+            let list = vec![boxed, can("button", "Send", "@3", &["Click"], vec![]), red];
+            under_box(&json!({"role":"window","children":list}))
+        };
+        assert_eq!(on_a_mac("expanded"), HashSet::from(["@2".to_owned()]));
+        assert!(on_a_mac("collapsed").is_empty());
+        assert_eq!(under("collapsed"), HashMap::new());
         // Not on the box to tick, and not on the button that deletes it.
         let item = &tree["children"][0];
         assert_eq!(
