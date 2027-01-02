@@ -295,6 +295,24 @@ pub fn has_options(tree: &V) -> bool {
     all.iter()
         .any(|n| matches!(string(&n["role"]), "menuitem" | "option"))
 }
+/// These items are from a page. Those of the system have a name, and no value next to it.
+#[cfg(target_os = "macos")]
+pub fn drawn_items(tree: &V) -> bool {
+    let mut all = vec![];
+    all_in(tree, &mut all);
+    all.iter().any(|n| {
+        matches!(string(&n["role"]), "menuitem" | "option")
+            && matches!(string(&n["value"]), "0" | "1")
+            && n["name"] != n["value"]
+    })
+}
+#[cfg(target_os = "macos")]
+#[test]
+fn an_item_with_a_value_is_from_a_page() {
+    let menu = |name: &str, value: V| json!({"role":"menu","children":[{"role":"menuitem","name":name,"value":value}]});
+    assert!(drawn_items(&menu("Editor", json!("0"))) && drawn_items(&menu("", json!("1"))));
+    assert!(!drawn_items(&menu("1", V::Null)) && !drawn_items(&menu("1", json!("1"))));
+}
 /// It can be typed in. A button that opens a list only says that it has a value.
 #[cfg(target_os = "macos")]
 pub fn takes_text(n: &V) -> bool {

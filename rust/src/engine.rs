@@ -2338,6 +2338,9 @@ impl Engine {
                 .map(Some);
         }
         let mut has: Vec<(String, String)> = vec![];
+        // An item of a menu of the system has only its name. One that the page draws says with a
+        // value whether it is chosen, and some Safaris tell of it here as well.
+        let mut drawn = false;
         for _ in 0..10 {
             tokio::time::sleep(Duration::from_millis(120)).await;
             fn items(n: &V, says: &dyn Fn(&V) -> String, out: &mut Vec<(String, String)>) {
@@ -2355,12 +2358,13 @@ impl Engine {
                 continue;
             };
             items(&open, &says, &mut has);
+            drawn = safari && rows::drawn_items(&open);
             // A closed one has only its choice in it.
             if has.len() > 1 {
                 break;
             }
         }
-        if has.is_empty()
+        if (has.is_empty() || drawn)
             && let Some(before) = &before
         {
             return Box::pin(self.choose_drawn(home, selector, one, (before, &closed), &open))
@@ -3265,6 +3269,11 @@ impl Engine {
             };
             if again && !news(app) {
                 done = open().await;
+            }
+            if r["show"] != true
+                && let Ok(d) = &done
+            {
+                self.page_beside(r, d).await?;
             }
             if r["show"] == true || done.as_ref().is_ok_and(|d| d["window"].is_object()) {
                 self.pages_known().await;
@@ -5119,6 +5128,14 @@ impl Engine {
                 // with the owner; only Escape and Tab may move away from it.
                 let leaves = text.is_none() && matches!(key, "escape" | "tab" | "shift+tab");
                 if !leaves {
+                    // The box has the keyboard by now, and some apps tell of it a little later.
+                    let wait = string(&r["as"]) == "lines" && !cfg!(test);
+                    for ms in [100, 200, 300, 400].into_iter().filter(|_| wait) {
+                        if system::ask(behind, system::cursor).await? == system::Place::Lines {
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(ms)).await;
+                    }
                     let mut labels = system::ask(behind, system::focused_input).await?;
                     // A box that a shortcut opened can take a moment on a small computer.
                     for wait in [100, 200, 300, 400] {

@@ -1,5 +1,5 @@
 diff --git a/crates/core/src/actionability/gates.rs b/crates/core/src/actionability/gates.rs
-index efe99e4..2b1c108 100644
+index efe99e4..940444b 100644
 --- a/crates/core/src/actionability/gates.rs
 +++ b/crates/core/src/actionability/gates.rs
 @@ -30,7 +30,21 @@ pub(super) fn visibility(
@@ -8,7 +8,7 @@ index efe99e4..2b1c108 100644
      }
 +    // A page can draw a choice by its label and leave the control itself without a size. A press
 +    // through its own verb needs no place to aim at, and without a size it is in view nowhere.
-+    // Windows gives it the place of what is around it then, and calls it offscreen.
++    // Windows and some Safaris give it the place of what is around it then, and call it offscreen.
 +    let choice = matches!(
 +        evidence.state.role.as_str(),
 +        "radiobutton" | "checkbox" | "switch"
@@ -16,7 +16,7 @@ index efe99e4..2b1c108 100644
 +    let pressed_by_verb = choice
 +        && delivered_without_pointer
 +        && evidence.bounds.is_some_and(|b| {
-+            let stands_in = cfg!(windows) && evidence.state.offscreen == Some(true);
++            let stands_in = evidence.state.offscreen == Some(true);
 +            b.width >= 0.0 && b.height >= 0.0 && (stands_in || !bounds_are_visible(Some(b)))
 +        });
      match evidence.state.offscreen {
@@ -130,15 +130,16 @@ index 8f92c89..5cf7162 100644
  }
  
 diff --git a/crates/macos/src/tree/hit_test.rs b/crates/macos/src/tree/hit_test.rs
-index e78e744..393724c 100644
+index e78e744..de60102 100644
 --- a/crates/macos/src/tree/hit_test.rs
 +++ b/crates/macos/src/tree/hit_test.rs
-@@ -65,12 +65,87 @@ mod imp {
+@@ -65,12 +65,103 @@ mod imp {
          let Some(classification) = classify_hit(target, &hit, deadline) else {
              return Ok(HitTestResult::Unknown);
          };
-+        if classification == HitClassification::Unrelated
-+            && is_part_of_box(target, bounds, &hit, deadline)
++        let around = classification == HitClassification::AncestorOfTarget;
++        if (around || classification == HitClassification::Unrelated)
++            && is_part_of_box(target, bounds, &hit, around, deadline)
 +        {
 +            return Ok(HitTestResult::ReachesTarget);
 +        }
@@ -155,11 +156,13 @@ index e78e744..393724c 100644
 +    /// A page can lay words or a picture over its own text box: what is chosen
 +    /// in it, or what to type there. A click on these is a click on the box.
 +    /// They share a parent with it that is hardly higher than the box itself,
-+    /// which a dialog or a menu in front of it never does.
++    /// which a dialog or a menu in front of it never does. Safari gives the
++    /// frame `around` such a box instead of what lies over it.
 +    fn is_part_of_box(
 +        target: &AXElement,
 +        bounds: Rect,
 +        hit: &AXElement,
++        around: bool,
 +        deadline: agent_desktop_core::Deadline,
 +    ) -> bool {
 +        let mut usage = crate::tree::observation_usage::ObservationUsage::new(
@@ -180,7 +183,8 @@ index e78e744..393724c 100644
 +        ) {
 +            return false;
 +        }
-+        // One that does something of its own, like the cross that empties it.
++        // One that does something of its own, like the cross that empties it. Safari says of all words
++        // in a box that takes a click that they do.
 +        let (error, actions) = crate::tree::properties::ax_ipc::copy_action_names(hit, deadline);
 +        let actions = crate::tree::properties::cf_type::created_cf_array(actions as _).map(|all| {
 +            all.iter()
@@ -190,10 +194,22 @@ index e78e744..393724c 100644
 +                })
 +                .collect::<Vec<_>>()
 +        });
-+        if error != kAXErrorSuccess
-+            || actions.is_none_or(|all| all.iter().any(|name| name == "AXPress"))
-+        {
++        if !around && (error != kAXErrorSuccess || actions.is_none()) {
 +            return false;
++        }
++        if !around && actions.is_some_and(|all| all.iter().any(|name| name == "AXPress")) {
++            let mut usage = crate::tree::observation_usage::ObservationUsage::new(
++                agent_desktop_core::ObservationBudget::default(),
++            );
++            let phase = "hit_test.box_words";
++            let words = role(hit).as_deref() == Some("AXStaticText")
++                && read_complete_text(hit, "AXValue", deadline, &mut usage, phase)
++                    .ok()
++                    .flatten()
++                    .is_some_and(|words| words.chars().any(char::is_alphanumeric));
++            if !words {
++                return false;
++            }
 +        }
 +        let parents = |start: &AXElement| {
 +            let mut all: Vec<AXElement> = Vec::new();

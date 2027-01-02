@@ -2715,10 +2715,13 @@ impl Engine {
                     tokio::time::sleep(Duration::from_millis(200)).await;
                 }
                 self.came_up(r, string(&one["app"]), before, wins, since, sure);
-                if sure {
-                    self.look_at_tabs(&id, false).await?;
-                } else {
-                    self.page_beside(&own, string(&r["app"]), one).await?;
+                self.look_at_tabs(&id, false).await?;
+                if !sure {
+                    // Until its page is loaded. What stays like this is told at the end.
+                    let mut all = UNSURE.lock().unwrap();
+                    let mine = all.entry(own.clone()).or_default();
+                    mine.retain(|(other, _)| *other != id);
+                    mine.push((id, pid));
                 }
             } else {
                 give([string(&one["windowId"]).to_owned()]);
@@ -2801,26 +2804,38 @@ impl Engine {
         Ok(None)
     }
     /// The browser came up with more pages than the one that was opened: its own news, or those of
-    /// the last time. Only the page that was asked for is the agent's.
-    async fn page_beside(&self, own: &str, address: &str, w: &V) -> Result<()> {
-        let id = string(&w["windowId"]).to_owned();
-        let (pid, wid, start) = (pid_of(w), number(&id), Instant::now());
-        while start.elapsed() < Duration::from_secs(3) {
-            let at = blocking(move || native::page(pid, wid)).await?;
-            if at.is_some_and(|(at, _)| same_page(&at, address))
-                && let Some(n) = blocking(move || native::tab_shown(pid, wid)).await?
-            {
-                self.page_in(own, string(&w["app"]), pid, id, n).await;
-                return Ok(());
-            }
-            tokio::time::sleep(Duration::from_millis(200)).await;
+    /// the last time. Only the page that was asked for is the agent's, and it is loaded now.
+    pub async fn page_beside(&self, r: &V, shown: &V) -> Result<()> {
+        let (own, id) = (string(&r["for"]), string(&shown["window"]["windowId"]));
+        let pid = pid_of(&shown["window"]);
+        let here = |(other, _): &(String, u32)| other == id;
+        let unsure = UNSURE
+            .lock()
+            .unwrap()
+            .get(own)
+            .is_some_and(|w| w.iter().any(here));
+        if !unsure || shown["loaded"] != true {
+            return Ok(());
         }
-        self.look_at_tabs(&id, false).await?;
-        // Not known, so it is not closed. The agent is told of it at the end.
-        let mut all = UNSURE.lock().unwrap();
-        let mine = all.entry(own.to_owned()).or_default();
-        if mine.iter().all(|(other, _)| *other != id) {
-            mine.push((id, pid));
+        let (asked, url) = (string(&r["app"]), string(&shown["url"]).to_owned());
+        let host = |a: &str| {
+            let host = a.split("://").nth(1)?.split(['/', '?', '#']).next()?;
+            Some(host.trim_start_matches("www.").to_lowercase())
+        };
+        if !same_page(&url, asked) && host(&url) != host(asked) {
+            return Ok(());
+        }
+        let wid = number(id);
+        let tab = blocking(move || {
+            let (at, _) = native::page(pid, wid)?;
+            same_page(&at, &url).then(|| native::tab_shown(pid, wid))?
+        });
+        if let Some(n) = tab.await? {
+            let app = string(&shown["window"]["app"]);
+            self.page_in(own, app, pid, id.to_owned(), n).await;
+            if let Some(mine) = UNSURE.lock().unwrap().get_mut(own) {
+                mine.retain(|w| !here(w));
+            }
         }
         Ok(())
     }
