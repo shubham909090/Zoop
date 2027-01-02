@@ -496,6 +496,12 @@ pub fn like(says: &str, name: &str) -> bool {
     let (says, name) = (low(says), low(name));
     !name.is_empty() && says.contains(&name)
 }
+/// How often a page has exactly these words.
+pub fn told(tree: &V, name: &str) -> usize {
+    let mut all = vec![];
+    all_in(tree, &mut all);
+    all.iter().filter(|n| says(n) == name).count()
+}
 /// How many boxes and buttons of a page say this.
 pub fn dropdown_says(tree: &V, name: &str) -> usize {
     let mut all = vec![];

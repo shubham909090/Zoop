@@ -2420,25 +2420,43 @@ impl Engine {
             let press = ["click", &item, "--timeout-ms=3000", "--headed"];
             self.desktop(home, &press, "").await?;
         }
-        // The dropdown says it now, or the page drew another one in its place that does.
+        // The dropdown says it now, or the page drew another one in its place that does, or writes it
+        // somewhere beside it.
         let was = rows::shows(closed);
-        let (mut seen, mut last) = (false, None);
-        for _ in 0..8 {
+        let (mut seen, mut same) = (was == name, false);
+        let start = Instant::now();
+        for look in 1.. {
+            if seen || look > 2 && start.elapsed() > Duration::from_millis(2000) {
+                break;
+            }
             tokio::time::sleep(Duration::from_millis(120)).await;
             let args = ["snapshot", selector, root, "--timeout-ms=2500"];
-            if let Ok(mut now) = self.desktop(home, &args, "").await {
-                let says = rows::shows(&now["tree"].take());
+            let now = self.desktop(home, &args, "").await;
+            let says = now.map(|mut n| rows::shows(&n["tree"].take()));
+            let says = says.unwrap_or_default();
+            if !says.is_empty() {
                 seen = says != was && rows::like(&says, &name);
-                last = Some(says);
-            } else if let Ok(now) = all().await {
-                seen = rows::dropdown_says(&now, &name) > rows::dropdown_says(before, &name);
+                same = says == was;
             }
-            if seen || was == name {
-                break;
+            if says.is_empty() || same && look > 2 {
+                let Ok(now) = all().await else {
+                    continue;
+                };
+                let count = |what: &str| {
+                    let of = |tree| (rows::dropdown_says(tree, what), rows::told(tree, what));
+                    (of(&now), of(before))
+                };
+                let (now_says, said) = count(&name);
+                // The option itself has these words too, as long as the list is open.
+                let other = |c: &rows::Came| c.says != name && has.iter().any(|h| h.says == c.says);
+                let shut = has.len() > 1 && !rows::came(before, &now).iter().any(other);
+                seen = now_says.0 > said.0 || shut && now_says.1 > said.1;
+                let (now_says, said) = count(&was);
+                same = !was.is_empty() && now_says.0 >= said.0;
             }
         }
         // A menu does something, and its button goes on saying the same.
-        if !seen && !one.menu && last.as_ref() == Some(&was) {
+        if !seen && !one.menu && same {
             not_chosen(&was, &name)?;
         }
         Ok(json!({
@@ -2959,6 +2977,8 @@ impl Engine {
             Lead::Was(before) => Some(before),
         };
         let since = self.leads.clone();
+        // A step has its window to itself as long as it goes on.
+        let slot = self.slot(&format!("w-{wid}"));
         #[cfg(target_os = "macos")]
         let messages = self.messages.clone();
         let going = since.lock().unwrap().insert(pid, Instant::now()).is_some();
@@ -2967,6 +2987,10 @@ impl Engine {
                 // A page can take a moment to ask, and what it asks can only be read there.
                 let (rest, most) = (Duration::from_millis(1500), Duration::from_secs(120));
                 loop {
+                    // A long step loses what it opened when its window loses the keyboard.
+                    if slot.as_ref().is_some_and(|s| s.try_lock().is_err()) {
+                        since.lock().unwrap().insert(pid, Instant::now());
+                    }
                     let last = since.lock().unwrap().get(&pid).map(Instant::elapsed);
                     let last = last.unwrap_or(most);
                     #[cfg(target_os = "macos")]
