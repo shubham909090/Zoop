@@ -1675,9 +1675,11 @@ pub fn error_json(e: &anyhow::Error) -> String {
                 let text = v["error"]["message"]
                     .as_str()
                     .or(v["observed"].as_str())
+                    .or(v["next"].as_str())
                     .unwrap_or("Stopped")
                     .to_string();
-                let code = trailing_code(&text).unwrap_or("STOPPED").to_string();
+                let code = trailing_code(&text).or(v["code"].as_str());
+                let code = code.unwrap_or("STOPPED").to_string();
                 v["error"] = json!({"code":code,"message":text});
             }
             return serde_json::to_string_pretty(&compact(v)).unwrap_or_default();

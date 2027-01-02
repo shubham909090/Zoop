@@ -2603,7 +2603,9 @@ pub mod beside {
             );
             let (bar, value) = bar?;
             bar.SetFocus().ok()?;
-            value.SetValue(&::windows::core::BSTR::from(address)).ok()?;
+            // Else the browser completes it to a longer address that it knows, and return takes that.
+            let to = format!("{address} ");
+            value.SetValue(&::windows::core::BSTR::from(to)).ok()?;
             for _ in 0..10 {
                 if bar.CurrentHasKeyboardFocus().ok()?.as_bool() {
                     return Some(Went::Written);

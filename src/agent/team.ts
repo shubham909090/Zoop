@@ -73,7 +73,9 @@ export class Team {
     if(l && l.agent!==agent && !first(agent,l))this.busy(this.info('screen',l));
   }
   private busy(owner:ReturnType<Team['info']>):never{
+    const who=owner.agent!=='unlabelled'?`Another agent (${owner.agent})`:'Another agent';
     throw new TeamBusy(JSON.stringify({ok:false,code:'RESOURCE_BUSY',delivered:false,owner,
+      error:{code:'RESOURCE_BUSY',message:`${who} is using ${owner.resource}. Nothing was sent.`},
       next:'Nothing was sent. Work elsewhere or claim with waitMs. Take a fresh snapshot after handoff.'}));
   }
   private reserve(agent:string,keys:string[],manual:boolean,task?:string){

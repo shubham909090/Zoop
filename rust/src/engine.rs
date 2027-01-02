@@ -2470,18 +2470,24 @@ impl Engine {
             }
             Box::pin(self.one_inner(&press)).await?;
         }
-        // The old page is there until the new one answers.
+        // The old page is there until the new one answers. One that is only loaded again keeps its
+        // address, and can be there before anybody looks.
+        let again = to == "reload" || keys.is_empty() && crate::tidy::same_page(&was, to);
+        let most = Duration::from_millis(if again { 700 } else { 4000 });
         let start = Instant::now();
         let mut moved = false;
-        while !moved && start.elapsed() < Duration::from_secs(4) {
+        while !moved && start.elapsed() < most {
             tokio::time::sleep(Duration::from_millis(80)).await;
             self.check()?;
             let (at, loaded) = page().await;
             moved = at != was || !loaded;
         }
-        // To reload, or to go where it is already, can be over before anybody looks.
         ensure!(
-            moved || !keys.is_empty() || crate::tidy::same_page(&was, to),
+            moved || again || keys.is_empty(),
+            "The window still shows {was}. There may be no page to go {to} to. (NOT_MOVED)"
+        );
+        ensure!(
+            moved || again,
             "The window still shows {was}. Read it: it can ask something before it leaves the page. (NOT_MOVED)"
         );
         let mut done = self.page_shown(to, w, false).await?;

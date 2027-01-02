@@ -1357,6 +1357,9 @@ int zoop_go_to(unsigned int pid, unsigned int wid, const char *address) {
         AXUIElementRef bar = (__bridge AXUIElementRef)(other ?: found[0]);
         AXUIElementSetAttributeValue(bar,kAXFocusedAttribute,kCFBooleanTrue);
         NSString *to = [NSString stringWithUTF8String:address ?: ""];
+        // Chrome completes what is the beginning of an address it knows, and return takes that one.
+        // With a space after it, it is what was meant.
+        if (other) to = [to stringByAppendingString:@" "];
         if (AXUIElementSetAttributeValue(bar,kAXValueAttribute,(__bridge CFTypeRef)to)!=kAXErrorSuccess) return 0;
         if (!other) return AXUIElementPerformAction(bar,kAXConfirmAction)==kAXErrorSuccess;
         // Return goes to what has the cursor, and that has to be this bar.
