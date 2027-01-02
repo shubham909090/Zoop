@@ -7,7 +7,7 @@
       "name": "zoop",
       "source": "./plugins/zoop",
       "description": "One AI, all your computers: Claude Code opens, clicks and types in the real apps on this computer and on every Mac or Windows PC you linked.",
-      "version": "0.11.3",
+      "version": "0.12.0",
       "category": "productivity",
       "keywords": ["computer-use", "remote-control", "multiple-computers", "peer-to-peer", "desktop", "automation", "remote-desktop"]
     }
