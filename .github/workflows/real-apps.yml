@@ -24,7 +24,7 @@ on:
         options: [macos-15, macos-26]
         default: macos-15
       only:
-        description: Only the jobs with these words in their name (two computers are always checked)
+        description: Only the jobs with these words in their name ("two computers" for those)
         default: ''
       cost:
         description: Also measure what Zoop costs at rest (12 minutes more)
@@ -108,7 +108,7 @@ jobs:
           Start-Process pwsh -WindowStyle Hidden -ArgumentList '-NoProfile', '-EncodedCommand', ([Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($watch)))
           node rust/qa-real-apps.mjs "$env:LOCALAPPDATA\Programs\Zoop\cli\zoop.exe" --disposable
       - name: Two computers
-        if: always()
+        if: always() && (inputs.only == '' || inputs.only == 'two computers')
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -199,7 +199,7 @@ jobs:
           ONLY: ${{ inputs.only }}
         run: node rust/qa-real-apps.mjs /Applications/Zoop.app/Contents/MacOS/zoop-cli --disposable
       - name: Two computers
-        if: always()
+        if: always() && (inputs.only == '' || inputs.only == 'two computers')
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}
