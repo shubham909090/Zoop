@@ -206,6 +206,13 @@ fn no_page(r: &V, v: &V) -> bool {
 fn window_number(id: &str) -> Option<usize> {
     id.strip_prefix("w-")?.parse().ok()
 }
+/// The same of a single click: whatever was done before it, like bringing it into view, the click
+/// itself was not made.
+fn no_click(e: &anyhow::Error) -> bool {
+    not_begun(e)
+        || e.downcast_ref::<InputRefusal>()
+            .is_some_and(|e| e.0["details"]["physical_delivery_started"] == false)
+}
 fn not_begun(e: &anyhow::Error) -> bool {
     e.downcast_ref::<InputRefusal>().is_some_and(|e| {
         let sent = string(&e.0["disposition"]["delivery"]);
@@ -228,6 +235,11 @@ fn a_click_that_was_refused_after_scrolling_did_not_begin() {
         "Target is not actionable: visible (bounds are zero-sized)"
     ));
     assert!(!refusal("AXPress did not answer"));
+    // The second click of two, or the only one after something was scrolled.
+    let late = json!({"code":"ACTION_FAILED","message":"","details":{"physical_delivery_started":false},
+        "disposition":{"delivery":"delivered_unverified","retry":"unsafe"}});
+    let late = InputRefusal(late).into();
+    assert!(no_click(&late) && !not_begun(&late));
 }
 /// A dropdown that still says something else did not take the choice, whatever the press said.
 fn not_chosen(says: &str, name: &str) -> Result<()> {
@@ -2311,7 +2323,7 @@ impl Engine {
         let mut unsure = None;
         match self.desktop(home, &open, "").await {
             Ok(_) => {}
-            Err(e) if not_begun(&e) => {
+            Err(e) if no_click(&e) => {
                 self.bring_into_view(home, reference, true).await;
                 self.check()?;
                 self.desktop(home, &open, "").await?;
@@ -2462,7 +2474,7 @@ impl Engine {
         let done = Box::pin(self.choose_open(home, selector, one, (before, closed))).await;
         // Many such lists close as soon as another window comes to the front, of the person or of
         // another agent.
-        let again = done.as_ref().is_err_and(not_begun) && !rows::takes_text(closed) && {
+        let again = done.as_ref().is_err_and(no_click) && !rows::takes_text(closed) && {
             let look = ["snapshot", selector, one.1, "--timeout-ms=2500"];
             let now = self.desktop(home, &look, "").await.unwrap_or_default();
             let states = now["tree"]["states"].as_array();
@@ -2574,7 +2586,7 @@ impl Engine {
             true => self.desktop(home, hard, "").await,
             false => self.desktop(home, soft, "").await,
         };
-        if done.as_ref().is_err_and(not_begun) {
+        if done.as_ref().is_err_and(no_click) {
             self.check()?;
             // One without a size, for those who cannot see the list. The one that can be seen comes
             // up a moment later.
@@ -2596,7 +2608,7 @@ impl Engine {
                 self.bring_into_view(home, &item, true).await;
                 self.check()?;
                 done = self.desktop(home, hard, "").await;
-                if boxed && done.as_ref().is_err_and(not_begun) {
+                if boxed && done.as_ref().is_err_and(no_click) {
                     self.check()?;
                     pressed = true;
                     done = self.desktop(home, soft, "").await;
@@ -2625,6 +2637,10 @@ impl Engine {
             // Another one of its options.
             let wrong =
                 says != was && !rows::like(&says, &name) && has.iter().any(|c| c.says == says);
+            // Nothing more will tell: the list is closed, and the box has these words either way.
+            if search && closed_now && rows::like(&says, &name) {
+                break;
+            }
             if !says.is_empty() {
                 seen = says != was && !search && rows::like(&says, &name);
                 same = says == was || wrong;
@@ -5469,7 +5485,7 @@ impl Engine {
                     {
                         let mut open = Box::pin(pointer(expand())).await;
                         // A list that was closed just now does not open at once.
-                        if web && open.as_ref().is_err_and(not_begun) {
+                        if web && open.as_ref().is_err_and(no_click) {
                             tokio::time::sleep(Duration::from_millis(400)).await;
                             open = Box::pin(pointer(expand())).await;
                         }

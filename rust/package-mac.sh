@@ -17,6 +17,8 @@ node rust/frontend.mjs
 bash rust/engine.sh mac
 short=$(sed -n 's/^version="\([0-9.]*\).*/\1/p' rust/Cargo.toml)
 python3 rust/notices.py
+# A file that was put back while a build ran would stay in the program as it was.
+touch rust/*.m rust/*.c
 cargo build --manifest-path rust/Cargo.toml --release --locked ${args[@]+"${args[@]}"}
 out="$PWD/release/zoop-lab"
 mkdir -p "$out"
