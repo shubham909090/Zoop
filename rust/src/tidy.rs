@@ -2715,7 +2715,11 @@ impl Engine {
                     tokio::time::sleep(Duration::from_millis(200)).await;
                 }
                 self.came_up(r, string(&one["app"]), before, wins, since, sure);
-                self.look_at_tabs(&id, false).await?;
+                if sure {
+                    self.look_at_tabs(&id, false).await?;
+                } else {
+                    self.page_beside(&own, string(&r["app"]), one).await?;
+                }
             } else {
                 give([string(&one["windowId"]).to_owned()]);
             }
@@ -2795,6 +2799,30 @@ impl Engine {
             }
         }
         Ok(None)
+    }
+    /// The browser came up with more pages than the one that was opened: its own news, or those of
+    /// the last time. Only the page that was asked for is the agent's.
+    async fn page_beside(&self, own: &str, address: &str, w: &V) -> Result<()> {
+        let id = string(&w["windowId"]).to_owned();
+        let (pid, wid, start) = (pid_of(w), number(&id), Instant::now());
+        while start.elapsed() < Duration::from_secs(3) {
+            let at = blocking(move || native::page(pid, wid)).await?;
+            if at.is_some_and(|(at, _)| same_page(&at, address))
+                && let Some(n) = blocking(move || native::tab_shown(pid, wid)).await?
+            {
+                self.page_in(own, string(&w["app"]), pid, id, n).await;
+                return Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        self.look_at_tabs(&id, false).await?;
+        // Not known, so it is not closed. The agent is told of it at the end.
+        let mut all = UNSURE.lock().unwrap();
+        let mine = all.entry(own.to_owned()).or_default();
+        if mine.iter().all(|(other, _)| *other != id) {
+            mine.push((id, pid));
+        }
+        Ok(())
     }
     /// The new tab of a page that was opened in a window that was there. The window now.
     async fn tab_came(

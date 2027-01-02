@@ -157,13 +157,15 @@ setTimeout(()=>{t.rows[1].before(t.rows[2]);say('swapped')},9000);</script>`,
 <button id=switched role=switch aria-checked=false>A switch</button> <button id=held aria-pressed=false>Held down</button> <details><summary id=more>More here</summary>z</details><ul><li id=line onclick="1">A plain line</li></ul>
 <table>${['Ana', 'Ben', 'Cem'].map((w) => `<tr><td>${w}</td><td><button id="open ${w}">Open</button></td><td><a href="#" id="see ${w}">See</a></td></tr>`).join('')}</table>
 <script>const c={};let t;document.querySelectorAll('[id]').forEach((e)=>e.onclick=()=>{c[e.id]=(c[e.id]??0)+1;for(const a of ['aria-checked','aria-pressed'])if(e.hasAttribute(a))e.setAttribute(a,e.getAttribute(a)!=='true');if(/option|treeitem|^tab$/.test(e.id))e.setAttribute('aria-selected','true');clearTimeout(t);t=setTimeout(()=>did('once '+JSON.stringify(c)),300)})</script>`,
+  '/late': `<title>Late page</title><h1>Late page</h1>`,
   '/theirs': `<title>Of the person</title><h1>Of the person</h1>`,
   '/slow': `<title>Report</title><h1>Report</h1><button onclick="setTimeout(()=>{document.querySelector('p').textContent='Report ready: 42 pages'},2500)">Make report</button><p>Nothing yet</p>`,
 };
-const server = createServer((q, r) => {
+const server = createServer(async (q, r) => {
   const url = new URL(q.url, 'http://x');
   if (url.pathname === '/did') { done.push(url.searchParams.get('w')); console.log(`   [page] ${done.at(-1)}`); return r.end('ok'); }
   const page = pages[url.pathname];
+  if (url.pathname === '/late') await pause(7000);
   r.writeHead(page ? 200 : 404, { 'content-type': 'text/html; charset=utf-8' });
   r.end(page ? `<!doctype html><meta charset=utf-8><script>const did=(w)=>fetch('/did?w='+encodeURIComponent(w))</script>${page}` : '');
 }).listen(0, '127.0.0.1');
@@ -534,25 +536,33 @@ await job('what only looks like it is left alone', async () => {
   need(!size.ok && got.every((d) => ['Ana Paid', 'Fruit Plum', 'Tree Birch'].includes(d)), `${got.join(' ; ')} | ${told.join(' | ')}`);
   need(got.includes('Tree Birch'), `it was not chosen: ${told.join(' | ')}`);
 });
-// A browser that was not open takes long to start, and some show a page of their own next to it.
+// A browser that was not open takes long to start, and can come up with pages of its own or of the
+// last time next to the one that was asked for. Only that one is the agent's.
 if (win && /starts again/.test(process.env.ONLY ?? '')) await job('a browser that was closed and starts again', async () => {
-  const ours = () => windows().filter((w) => /edge/i.test(w.app ?? '') || /Edge/.test(w.title ?? ''));
-  for (let round = 1; round < 4; round++) {
-    await plain('launch', `${site}/play`);
+  const ours = () => windows().filter((w) => /Edge/.test(w.title ?? ''));
+  const tabs = async (w) => ((await plain('snapshot', w, '--role', 'tab')).controls ?? []).map((t) => t.name).join(' ; ');
+  const bad = [];
+  for (const [address, title, goes] of [['late', 'Late page'], ['todo', 'My tasks'], ['todo', 'Invoices', true]]) {
     for (const w of ours()) await plain('window', 'close', w.windowId);
+    try { execFileSync('taskkill', ['/im', 'msedge.exe'], { stdio: 'ignore' }); } catch {}
     need(await until(() => !ours().length, 15), `still open: ${ours().map((w) => w.title).join(' ; ')}`);
-    await pause(4000);
-    const r = await plain('launch', `${site}/todo`), id = r.window?.windowId;
-    console.log(`   [round ${round}] ${JSON.stringify(r).slice(0, 500)}`);
-    const tabs = (await plain('snapshot', id, '--role', 'tab')).controls ?? [];
-    console.log(`   [tabs] ${tabs.map((t) => t.name).join(' ; ')}`);
-    await pause(1500);
+    await pause(3000);
+    // Somebody else's page comes first, and ours is a tab next to it.
+    spawn('cmd', ['/c', 'start', 'msedge', `${site}/play`], { detached: true, stdio: 'ignore' });
+    await pause(250);
+    const t = Date.now(), r = await plain('launch', `${site}/${address}`), id = r.window?.windowId;
+    console.log(`   [round] ${address} ${Date.now() - t} ms ${id} ${r.loaded} ${ours().map((w) => `${w.windowId} ${w.title}`).join(' | ')}`);
+    await pause(3000);
+    console.log(`   [tabs] ${await tabs(id)}`);
+    if (goes) { cli('press', id, 'ctrl+l'); cli('type', id, `${site}/table`); cli('press', id, 'enter'); await pause(1500); console.log(`   [tabs] ${await tabs(id)}`); }
     console.log(`   [tidy] ${JSON.stringify(await plain('tidy'))}`);
     await pause(1500);
-    const left = ours().map((w) => w.title);
-    console.log(`   [left] ${left.join(' ; ')}`);
-    need(!left.some((t) => /My tasks/.test(t)), `left open: ${left.join(' ; ')}`);
+    const left = [];
+    for (const w of ours()) left.push(await tabs(w.windowId));
+    console.log(`   [left] ${left.join(' | ')}`);
+    if (left.some((l) => l.includes(title))) bad.push(`${address}: ${left.join(' | ')}`);
   }
+  need(!bad.length, bad.join(' ; '));
 });
 // Lists as the best known libraries draw them. Only when asked for: ONLY='websites'. They change, and
 // some are down at times.
