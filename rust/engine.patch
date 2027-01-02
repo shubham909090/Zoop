@@ -1,15 +1,27 @@
 diff --git a/crates/core/src/actionability/gates.rs b/crates/core/src/actionability/gates.rs
-index efe99e4..7416709 100644
+index efe99e4..1840bb6 100644
 --- a/crates/core/src/actionability/gates.rs
 +++ b/crates/core/src/actionability/gates.rs
-@@ -64,7 +64,10 @@ pub(super) fn visibility(
+@@ -30,7 +30,14 @@ pub(super) fn visibility(
+         None => {}
+         Some(false) => {}
+     }
++    // A page can draw a choice by its label and leave the control itself without a size. A press
++    // through its own verb needs no place to aim at, and without a size it is in view nowhere.
++    let pressed_by_verb = delivered_without_pointer
++        && evidence
++            .bounds
++            .is_some_and(|b| b.width >= 0.0 && b.height >= 0.0 && !bounds_are_visible(Some(b)));
+     match evidence.state.offscreen {
++        _ if pressed_by_verb => {}
+         Some(true) => return fail("visible", LIVE_OFFSCREEN_REASON),
+         None if !evidence.states_complete => {
+             return unknown("visible", "live offscreen state unavailable");
+@@ -64,7 +71,7 @@ pub(super) fn visibility(
      let Some(bounds) = evidence.bounds else {
          return unknown("visible", "bounds unavailable");
      };
 -    if !bounds_are_visible(Some(bounds)) {
-+    // A page can draw a choice by its label and leave the control itself without a size. A press
-+    // through its own verb needs no place to aim at.
-+    let pressed_by_verb = delivered_without_pointer && bounds.width >= 0.0 && bounds.height >= 0.0;
 +    if !bounds_are_visible(Some(bounds)) && !pressed_by_verb {
          return fail("visible", "bounds are zero-sized");
      }

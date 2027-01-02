@@ -2221,7 +2221,7 @@ impl Engine {
         }
         let one = (reference, root.as_str(), option.trim());
         if !safari && let Some(before) = &before {
-            return Box::pin(self.choose_drawn(home, selector, one, before, &closed))
+            return Box::pin(self.choose_drawn(home, selector, one, (before, &closed), &open))
                 .await
                 .map(Some);
         }
@@ -2251,7 +2251,7 @@ impl Engine {
         if has.is_empty()
             && let Some(before) = &before
         {
-            return Box::pin(self.choose_drawn(home, selector, one, before, &closed))
+            return Box::pin(self.choose_drawn(home, selector, one, (before, &closed), &open))
                 .await
                 .map(Some);
         }
@@ -2309,21 +2309,46 @@ impl Engine {
             "disposition": {"delivery": if seen { "delivered_verified" } else { "delivered_unverified" }},
         })))
     }
-    /// The same in a list that the page draws: what came up in the page with that click.
-    /// `closed`: the dropdown before it.
+    /// The same in a list that the page draws: what came up in the page when it was opened with
+    /// `open`. `closed`: the dropdown before that.
     async fn choose_drawn(
         &self,
         home: &Path,
         selector: &str,
+        one: (&str, &str, &str),
+        (before, closed): (&V, &V),
+        open: &[&str],
+    ) -> Result<V> {
+        let done = Box::pin(self.choose_open(home, selector, one, (before, closed))).await;
+        // Many such lists close as soon as another window comes to the front, of the person or of
+        // another agent.
+        let again = done.as_ref().is_err_and(not_begun) && !rows::takes_text(closed) && {
+            let look = ["snapshot", selector, one.1, "--timeout-ms=2500"];
+            let now = self.desktop(home, &look, "").await.unwrap_or_default();
+            let states = now["tree"]["states"].as_array();
+            states.is_some_and(|a| a.iter().any(|s| s == "collapsed"))
+        };
+        if !again {
+            return done;
+        }
+        self.check()?;
+        if self.desktop(home, open, "").await.is_err() {
+            return done;
+        }
+        Box::pin(self.choose_open(home, selector, one, (before, closed))).await
+    }
+    async fn choose_open(
+        &self,
+        home: &Path,
+        selector: &str,
         (reference, root, option): (&str, &str, &str),
-        before: &V,
-        closed: &V,
+        (before, closed): (&V, &V),
     ) -> Result<V> {
         let all = async || -> Result<V> {
             let args = ["snapshot", selector, "--timeout-ms=6000"];
             Ok(self.desktop(home, &args, "").await?["tree"].take())
         };
-        let start = Instant::now();
+        let (mut start, mut looks) = (Instant::now(), 0);
         let mut typed = false;
         let mut has = vec![];
         let write = ["set-value", reference, "--stdin", "--timeout-ms=3000"];
@@ -2332,6 +2357,7 @@ impl Engine {
             self.check()?;
             if let Ok(now) = all().await {
                 has = rows::came(before, &now);
+                looks += 1;
             }
             match rows::one_option(&has, option) {
                 Ok(Some(one)) => break one,
@@ -2341,15 +2367,18 @@ impl Engine {
                     several.join(", ")
                 ),
             }
-            // One that fetches its list takes a moment.
-            let patience = if typed { 2500 } else { 900 };
-            if start.elapsed() < Duration::from_millis(patience) {
+            // One that fetches its list takes a moment, and on a busy computer one look can take all
+            // of that time.
+            let patience = Duration::from_millis(if typed { 1600 } else { 900 });
+            let most = Duration::from_secs(8);
+            if start.elapsed() < patience || looks < 3 && start.elapsed() < most {
                 continue;
             }
             // A box that is typed in shows only what fits what is typed.
             if !typed && rows::takes_text(closed) {
                 typed = true;
                 if self.desktop(home, &write, option).await.is_ok() {
+                    (start, looks) = (Instant::now(), 0);
                     continue;
                 }
             }
@@ -5158,18 +5187,52 @@ impl Engine {
                 let done = {
                     let act = string(&r["action"]);
                     let web = act == "select" && browser(&owner.1);
+                    let option = string(&r["option"]);
+                    let expand = || vec!["expand", reference, ref_timeout];
+                    let root = format!("--root={reference}");
+                    let look = async |part: Option<&str>| -> Result<V> {
+                        let mut ask = vec!["snapshot", &selector, "--timeout-ms=6000"];
+                        ask.extend(part);
+                        Ok(self.desktop(&home, &ask, "").await?["tree"].take())
+                    };
+                    // A list that the page draws comes up somewhere else in it.
+                    let closed = match web && !owner.1.to_lowercase().contains("firefox") {
+                        true => look(Some(&root)).await.ok(),
+                        false => None,
+                    };
+                    let drawn = match &closed {
+                        Some(c) if c["role"] == "combobox" => {
+                            let wid = window_number(&id).context("Invalid window")?;
+                            let name = string(&c["name"]).to_owned();
+                            system::answer(move || crate::windows::own_list(wid, &name)).await?
+                                == Ok(false)
+                        }
+                        Some(c) => !c.is_null(),
+                        None => false,
+                    };
                     let mut done = if web {
                         Err(anyhow::anyhow!("The list is not open yet"))
                     } else {
                         Box::pin(pointer(args.clone())).await
                     };
                     let why = refused(&done);
-                    if web
+                    if drawn && let Some(closed) = &closed {
+                        let before = look(None).await?;
+                        self.check()?;
+                        let open = Box::pin(pointer(expand())).await;
+                        // A box that is typed in can have no list until then.
+                        if open.as_ref().is_err_and(not_begun) && !rows::takes_text(closed) {
+                            open?;
+                        }
+                        let one = (reference, root.as_str(), option.trim());
+                        let (state, again) = ((&before, closed), expand());
+                        let drawn = self.choose_drawn(&home, &selector, one, state, &again);
+                        done = Box::pin(drawn).await;
+                    } else if web
                         || why["details"]["container_expanded"] == true
                         || act == "select"
                             && string(&why["message"]).contains("takes the foreground")
                     {
-                        let expand = || vec!["expand", reference, ref_timeout];
                         let mut open = Box::pin(pointer(expand())).await;
                         // A list that was closed just now does not open at once.
                         if web && open.as_ref().is_err_and(not_begun) {
@@ -5177,7 +5240,6 @@ impl Engine {
                             open = Box::pin(pointer(expand())).await;
                         }
                         if open.is_ok() {
-                            let option = string(&r["option"]);
                             done = choose(&id, option, self.cancel.subscribe()).await;
                             // It can close again when the window has only just come to the front.
                             let closed =
@@ -5186,25 +5248,6 @@ impl Engine {
                                 self.check()?;
                                 Box::pin(pointer(expand())).await?;
                                 done = choose(&id, option, self.cancel.subscribe()).await;
-                            }
-                            // The page draws the list itself, somewhere else in it. The dropdown
-                            // was closed again, so what comes up with it now is its list.
-                            if web && refused(&done)["code"] == "NO_LIST" {
-                                let root = format!("--root={reference}");
-                                let look = async |part: Option<&str>| -> Result<V> {
-                                    let mut ask = vec!["snapshot", &selector, "--timeout-ms=6000"];
-                                    ask.extend(part);
-                                    Ok(self.desktop(&home, &ask, "").await?["tree"].take())
-                                };
-                                let closed = look(Some(&root)).await?;
-                                let before = look(None).await?;
-                                self.check()?;
-                                Box::pin(pointer(expand())).await?;
-                                let one = (reference, root.as_str(), option.trim());
-                                done = Box::pin(
-                                    self.choose_drawn(&home, &selector, one, &before, &closed),
-                                )
-                                .await;
                             }
                         } else if web {
                             done = Box::pin(pointer(args)).await;

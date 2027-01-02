@@ -1299,6 +1299,44 @@ pub fn chosen(wid: usize) -> Result<Vec<(String, String)>> {
         Ok(told)
     }
 }
+/// Whether a dropdown with this name in a page of Chrome or Edge has a list of its own, as a
+/// `select` of the page does. One that the page draws can be typed in or tells what is chosen in it,
+/// and a `select` does neither.
+pub fn own_list(wid: usize, name: &str) -> Result<bool, String> {
+    use ::windows::Win32::{
+        Foundation::HWND,
+        System::{
+            Com::{COINIT_MULTITHREADED, CoInitializeEx},
+            Variant::VARIANT,
+        },
+        UI::Accessibility::*,
+    };
+    use ::windows::core::BSTR;
+    let find = || -> Result<bool> {
+        unsafe {
+            CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
+            let _com = Apartment;
+            let ui = eyes()?;
+            let root = ui.ElementFromHandle(HWND(wid as *mut _))?;
+            let is = |property, value: VARIANT| ui.CreatePropertyCondition(property, &value);
+            let kind = VARIANT::from(UIA_ComboBoxControlTypeId.0);
+            let kind = is(UIA_ControlTypePropertyId, kind)?;
+            let name = is(UIA_NamePropertyId, VARIANT::from(BSTR::from(name)))?;
+            let tells = UIA_IsSelectionPatternAvailablePropertyId;
+            let tells = is(tells, VARIANT::from(false))?;
+            let typed = is(UIA_IsTextPatternAvailablePropertyId, VARIANT::from(false))?;
+            let one = ui.CreateAndCondition(&kind, &name)?;
+            let plain = ui.CreateAndCondition(&tells, &typed)?;
+            let all = ui.CreateAndCondition(&one, &plain)?;
+            let some = |of: &IUIAutomationCondition| -> Result<bool> {
+                Ok(root.FindAll(TreeScope_Descendants, of)?.Length()? > 0)
+            };
+            // Without one of this name nothing is known.
+            Ok(some(&all)? || !some(&one)?)
+        }
+    };
+    find().map_err(|e| e.to_string())
+}
 /// Chooses in the one dropdown of the window that is open, and closes it. An error means that
 /// nothing was chosen.
 pub fn choose(wid: usize, option: &str, go: &dyn Fn() -> bool) -> Result<Choice> {

@@ -2,7 +2,7 @@
 // Never on a computer somebody uses: it opens apps, types and saves files.
 //   node rust/qa-real-apps.mjs CLIENT --disposable
 // Prints every call with its time and answer, and at the end what worked. Exit code 1 if anything did not.
-import { spawn, execFileSync } from 'node:child_process';
+import { spawn, execFile, execFileSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
@@ -131,9 +131,9 @@ const pages = {
 <p><button id=e role=combobox aria-expanded=false aria-haspopup=listbox aria-label=Expiration>180 Days</button> <button id=r aria-haspopup=menu aria-expanded=false>Role: Viewer</button></p>
 <p><input id=c role=combobox aria-expanded=false aria-autocomplete=list aria-label=City> <label>Years <select id=y aria-label=Years><option>Select an option<option>1 year<option>4 years</select></label></p>
 <div class=d role=dialog aria-label="Apply here">${[1, 2, 3, 4, 5].map((i) => `<fieldset class=q><legend>Question ${i}?</legend><input type=radio name=q${i} id=y${i} value=Yes><label for=y${i}>Yes</label><input type=radio name=q${i} id=n${i} value=No><label for=n${i}>No</label></fieldset>`).join('')}<footer><button onclick="send()">Next</button></footer></div>
-<script>const gone=()=>document.querySelectorAll('.l').forEach((l)=>l.remove());
-function list(at,role,item,names,then){gone();const l=document.createElement('div'),b=at.getBoundingClientRect();l.className='l';l.setAttribute('role',role);l.innerHTML=names.map((t)=>'<div role='+item+' tabindex=-1>'+t+'</div>').join('');document.body.append(l);l.style.left=b.left+'px';l.style.top=b.bottom+scrollY+'px';at.setAttribute('aria-expanded','true');l.onclick=(v)=>{then(v.target.textContent);gone();at.setAttribute('aria-expanded','false')}}
-e.onclick=()=>list(e,'listbox','option',['30 Days','90 Days','180 Days'],(t)=>e.textContent=t);r.onclick=()=>list(r,'menu','menuitemradio',['Owner','Editor','Viewer'],(t)=>r.textContent='Role: '+t);
+<script>const gone=()=>{document.querySelectorAll('.l').forEach((l)=>l.remove());[e,r,c].forEach((x)=>x.setAttribute('aria-expanded','false'))},open=(x)=>x.getAttribute('aria-expanded')==='true';
+function list(at,role,item,names,then){gone();const l=document.createElement('div'),b=at.getBoundingClientRect();l.className='l';l.setAttribute('role',role);l.innerHTML=names.map((t)=>'<div role='+item+' tabindex=-1>'+t+'</div>').join('');document.body.append(l);l.style.left=b.left+'px';l.style.top=b.bottom+scrollY+'px';at.setAttribute('aria-expanded','true');l.onclick=(v)=>{then(v.target.textContent);gone()}}
+e.onclick=()=>open(e)?gone():list(e,'listbox','option',['30 Days','90 Days','180 Days'],(t)=>e.textContent=t);r.onclick=()=>open(r)?gone():list(r,'menu','menuitemradio',['Owner','Editor','Viewer'],(t)=>r.textContent='Role: '+t);
 c.oninput=()=>setTimeout(()=>{gone();const f=['Mumbai, India','Pune, Maharashtra, India','Pune Cantonment, India','Delhi, India'].filter((x)=>x.toLowerCase().includes(c.value.toLowerCase()));if(c.value&&f.length)list(c,'listbox','option',f,(t)=>c.value=t)},250);
 document.onkeydown=(v)=>{if(v.key==='Escape')gone()};let was=0;m.addEventListener('input',()=>{clearTimeout(m.t);m.t=setTimeout(()=>{if(!was&&m.innerText.length>60){was=1;const w=document.createTreeWalker(m,4);for(let n;n=w.nextNode();)if(n.data.startsWith('Hello,')){n.data='Hello'+n.data.slice(6);break}m.append(',')}},30)});
 const send=()=>did('drawn '+[m.innerText.trim().split(/\\n+/).join(' / '),e.textContent,r.textContent,c.value,y.value,[1,2,3,4,5].map((i)=>document.querySelector('input[name=q'+i+']:checked')?.value??'-').join('')].join(' ; '))</script>`,
@@ -426,49 +426,72 @@ function cli(...args) {
   console.log(`   [cli ${Date.now() - t} ms] ${args.join(' ')} -> ${said.slice(0, 240).replace(/\s+/g, ' ')}`);
   return said;
 }
+// One command of the CLI. The pages come from this very program, so it must not stand still meanwhile.
+const plain = (...a) => new Promise((ok) => {
+  const t = Date.now();
+  execFile(bin, ['--json', 'local', ...a], { encoding: 'utf8', maxBuffer: 1e8 }, (e, out, err) => {
+    console.log(`   [cli ${Date.now() - t} ms] ${a.join(' ').replace(/\s+/g, ' ')} -> ${(out || err).slice(0, 400).replace(/\s+/g, ' ')}`);
+    try { ok(JSON.parse(out || err)); } catch { ok({}); }
+  });
+});
 // The plain commands on a page that draws its own lists, two agents at once, each in a window of its own.
 await job('lists and choices that a page draws itself', async () => {
-  const json = (...a) => { try { return JSON.parse(cli(...a)); } catch { return {}; } };
   const text = 'Hello,\n\nthe lamps you asked for are here. Please come before Friday.\n\nThank you, Ana';
-  const opened = json('launch', `${site}/drawn`).window?.windowId, other = json('--agent', 'qa-two', 'launch', `${site}/bare`).window?.windowId;
+  const [opened, other] = (await Promise.all([plain('launch', `${site}/drawn`), plain('--agent', 'qa-two', 'launch', `${site}/bare`)])).map((r) => r.window?.windowId);
   need(opened && other && opened !== other, `two agents got the windows ${opened} and ${other}`);
-  const all = () => json('snapshot', opened).controls ?? [], ref = (find) => all().find((c) => c.ref && find(c))?.ref ?? 'nothing';
+  const all = async () => (await plain('snapshot', opened)).controls ?? [], ref = async (find) => (await all()).find((c) => c.ref && find(c))?.ref ?? 'nothing';
   const named = (name, role = /./) => ref((c) => c.name?.startsWith(name) && role.test(c.role));
-  need(await until(() => named('Message Body') !== 'nothing', 4), 'the page is not shown');
-  json('set-value', named('Message Body'), text);
-  for (const [name, option] of [['Expiration', '90 Days'], ['Role', 'Editor'], ['City', 'Pune, Maharashtra, India'], ['Years', '4 years']]) json('control', 'select', named(name), option);
-  const missing = JSON.stringify(json('control', 'select', named('Expiration'), '7 Days'));
+  need(await named('Message Body') !== 'nothing', 'the page is not shown');
+  await plain('set-value', await named('Message Body'), text);
+  for (const [name, option] of [['Expiration', '90 Days'], ['Role', 'Editor'], ['City', 'Pune, Maharashtra, India'], ['Years', '4 years']]) await plain('control', 'select', await named(name), option);
+  const missing = JSON.stringify(await plain('control', 'select', await named('Expiration'), '7 Days'));
   need(/30 Days/.test(missing) && !/"ok":\s*true/.test(missing), 'a missing option does not get the ones there are');
-  cli('press', opened, 'escape');
+  await plain('press', opened, 'escape');
   for (const q of [1, 3, 5]) {
-    const now = all(), from = now.findIndex((c) => c.name?.startsWith(`Question ${q}`)), yes = now.slice(from).find((c) => c.ref && /radio/.test(c.role) && /^Yes/.test(c.name ?? ''));
-    cli('click', from < 0 ? 'nothing' : yes?.ref ?? 'nothing');
+    const now = await all(), from = now.findIndex((c) => c.name?.startsWith(`Question ${q}`)), yes = now.slice(from).find((c) => c.ref && /radio/.test(c.role) && /^Yes/.test(c.name ?? ''));
+    await plain('click', from < 0 ? 'nothing' : yes?.ref ?? 'nothing');
   }
-  cli('click', named('Next', /button/));
+  await plain('click', await named('Next', /button/));
   need(await has('drawn '), 'it was not sent');
   const sent = done.findLast((d) => d.startsWith('drawn ')), right = 'drawn Hello, / the lamps you asked for are here. Please come before Friday. / Thank you, Ana ; 90 Days ; Role: Editor ; Pune, Maharashtra, India ; 4 years ; Yes-Yes-Yes';
   need(sent === right, `the page knows: ${sent}`);
   // One tab goes somewhere else and back, and a window of somebody else is left alone.
   const title = () => windows().find((w) => w.windowId === opened)?.title ?? '';
   for (const [to, now] of [[`${site}/todo`, /My tasks/], ['back', /Drawn here/], ['forward', /My tasks/], ['reload', /My tasks/], [`${site}/play`, /Play/]]) {
-    const r = json('go', opened, to);
+    const r = await plain('go', opened, to);
     need(r.ok && await until(() => now.test(title()), 2), `after "go ${to}" it shows ${title()}`);
   }
-  need(!json('--agent', 'qa-two', 'go', opened, `${site}/form`).ok && /Play/.test(title()), 'another agent took the window along');
+  need(!(await plain('--agent', 'qa-two', 'go', opened, `${site}/form`)).ok && /Play/.test(title()), 'another agent took the window along');
   // A picture of a window behind others, and one window closed while the rest stays.
-  const seen = json('photo', opened);
+  const seen = await plain('photo', opened);
   need(seen.ok || /Screen Recording|screen/i.test(JSON.stringify(seen)), 'no picture, and no reason');
   const before = windows().map((w) => w.windowId);
-  cli('press', opened, `${mod}+n`);
+  await plain('press', opened, `${mod}+n`);
   const news = () => windows().find((w) => !before.includes(w.windowId))?.windowId;
   need(await until(() => news(), 5), 'no second window came');
   const second = news();
-  need(!json('--agent', 'qa-two', 'window', 'close', opened).ok, 'another agent closed the window');
-  json('window', 'close', second);
+  need(!(await plain('--agent', 'qa-two', 'window', 'close', opened)).ok, 'another agent closed the window');
+  await plain('window', 'close', second);
   const still = () => windows().map((w) => w.windowId);
   need(await until(() => !still().includes(second), 4) && still().includes(opened) && still().includes(other), `left: ${still().join()}`);
-  json('--agent', 'qa-two', 'window', 'close', other);
+  await plain('--agent', 'qa-two', 'window', 'close', other);
   need(await until(() => !still().includes(other), 4) && still().includes(opened), 'the other window is still there, or too much was closed');
+});
+// Lists as the best known libraries draw them. Only when asked for: ONLY='websites'. They change, and
+// some are down at times.
+if (process.env.ONLY === 'websites') for (const [name, url, box, option] of [
+  ['react-select', 'https://react-select.com/home', /^$/, 'Purple'],
+  ['MUI', 'https://mui.com/material-ui/react-select/', /^Age/, 'Twenty'],
+  ['Radix', 'https://www.radix-ui.com/primitives/docs/components/select', /^Food/, 'Banana'],
+]) await job(`websites: ${name}`, async () => {
+  const id = (await plain('launch', url)).window?.windowId;
+  await pause(3000);
+  const all = async () => (await plain('snapshot', id)).controls ?? [];
+  const find = async () => (await all()).find((c) => c.ref && c.role === 'combobox' && box.test(c.name ?? ''));
+  const r = await plain('control', 'select', (await find())?.ref ?? 'nothing', option);
+  need(r.ok, `it says ${JSON.stringify(r).slice(0, 200)}`);
+  await pause(500);
+  need(JSON.stringify(await all()).includes(option), 'the page does not show it');
 });
 if (win) await job('a box that closes when the person goes on', async () => {
   // Between a shortcut and what is typed after it, the window of the person is in front again. Then
