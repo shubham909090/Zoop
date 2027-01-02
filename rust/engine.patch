@@ -61,6 +61,22 @@ index 8ab0665..d98896a 100644
  pub(crate) const STALE_TMP_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(60);
  
  #[derive(Debug, Clone)]
+diff --git a/crates/core/src/system/front_pending.rs b/crates/core/src/system/front_pending.rs
+index abcb2f9..8b9fc69 100644
+--- a/crates/core/src/system/front_pending.rs
++++ b/crates/core/src/system/front_pending.rs
+@@ -18,7 +18,10 @@ use crate::{Deadline, adapter::PlatformAdapter};
+ 
+ /// The longest the watch outlives the lease for a helper that has not shown a
+ /// window; the command's own deadline caps it too.
+-const CHILD_WATCH_CAP: Duration = Duration::from_secs(10);
++///
++/// Browsers and the apps made from them start a process for many clicks, and
++/// those never show a window: each such click took all of its time.
++const CHILD_WATCH_CAP: Duration = Duration::from_millis(300);
+ /// How often the descendants are listed.
+ const DESCENDANT_POLL: Duration = Duration::from_millis(100);
+ /// How long the watch goes on after the helper's window has been seen or given
 diff --git a/crates/macos/src/input/mouse/mod.rs b/crates/macos/src/input/mouse/mod.rs
 index a9acc8e..9f60d2e 100644
 --- a/crates/macos/src/input/mouse/mod.rs

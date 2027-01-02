@@ -5020,11 +5020,14 @@ impl Engine {
                 }
                 // The app is in front, and its window is still under that of another app. A Mac
                 // leaves it there until the window itself is raised.
+                //
+                // On Windows a small computer can take a moment until the cursor is in the box.
                 for wait in [100, 250, 500] {
-                    if on || !system::keyboard_refusal().contains("is on top") {
+                    let under = system::keyboard_refusal().contains("is on top");
+                    if on || !under && !cfg!(windows) {
                         break;
                     }
-                    if !popup {
+                    if !popup && under {
                         let up = self.to_front(&home, &selector, &id, &owner, &wins);
                         let _ = Box::pin(up).await;
                     }
