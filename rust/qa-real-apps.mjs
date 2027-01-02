@@ -157,15 +157,19 @@ setTimeout(()=>{t.rows[1].before(t.rows[2]);say('swapped')},9000);</script>`,
 <button id=switched role=switch aria-checked=false>A switch</button> <button id=held aria-pressed=false>Held down</button> <details><summary id=more>More here</summary>z</details><ul><li id=line onclick="1">A plain line</li></ul>
 <table border=1><tr><th>Who</th><th>Do</th><th>More</th></tr>${['Ana', 'Ben', 'Cem'].map((w) => `<tr><td>${w}</td><td><button id="open ${w}">Open</button></td><td><a href="#" id="see ${w}">See</a></td></tr>`).join('')}</table>
 <script>const c={};let t;document.querySelectorAll('[id]').forEach((e)=>e.onclick=()=>{c[e.id]=(c[e.id]??0)+1;for(const a of ['aria-checked','aria-pressed'])if(e.hasAttribute(a))e.setAttribute(a,e.getAttribute(a)!=='true');if(/option|treeitem|^tab$/.test(e.id))e.setAttribute('aria-selected','true');clearTimeout(t);t=setTimeout(()=>did('once '+JSON.stringify(c)),300)})</script>`,
-  '/late': `<title>Late page</title><h1>Late page</h1>`,
+  '/waits': `<title>Late page</title><h1>Late page</h1>`,
   '/theirs': `<title>Of the person</title><h1>Of the person</h1>`,
   '/slow': `<title>Report</title><h1>Report</h1><button onclick="setTimeout(()=>{document.querySelector('p').textContent='Report ready: 42 pages'},2500)">Make report</button><p>Nothing yet</p>`,
 };
+// A second page with the same address would quietly take the place of the first.
+const addresses = readFileSync(new URL(import.meta.url), 'utf8').match(/^  '\/[\w-]+'(?=: `)/gm);
+const twice = addresses.filter((a, i) => addresses.indexOf(a) !== i);
+if (twice.length || addresses.length < 20) { console.log(`Two pages have one address: ${twice.join()} (${addresses.length} pages)`); process.exit(1); }
 const server = createServer(async (q, r) => {
   const url = new URL(q.url, 'http://x');
   if (url.pathname === '/did') { done.push(url.searchParams.get('w')); console.log(`   [page] ${done.at(-1)}`); return r.end('ok'); }
   const page = pages[url.pathname];
-  if (url.pathname === '/late') await pause(7000);
+  if (url.pathname === '/waits') await pause(7000);
   r.writeHead(page ? 200 : 404, { 'content-type': 'text/html; charset=utf-8' });
   r.end(page ? `<!doctype html><meta charset=utf-8><script>const did=(w)=>fetch('/did?w='+encodeURIComponent(w))</script>${page}` : '');
 }).listen(0, '127.0.0.1');
@@ -550,7 +554,7 @@ if (win && /starts again/.test(process.env.ONLY ?? '')) await job('a browser tha
   const ours = () => windows().filter((w) => /Edge/.test(w.title ?? ''));
   const tabs = async (w) => ((await plain('snapshot', w, '--role', 'tab')).controls ?? []).map((t) => t.name).join(' ; ');
   const bad = [];
-  for (const [address, title, goes] of [['late', 'Late page'], ['todo', 'My tasks'], ['todo', 'Invoices', true]]) {
+  for (const [address, title, goes] of [['waits', 'Late page'], ['todo', 'My tasks'], ['todo', 'Invoices', true]]) {
     for (const w of ours()) await plain('window', 'close', w.windowId);
     try { execFileSync('taskkill', ['/im', 'msedge.exe'], { stdio: 'ignore' }); } catch {}
     need(await until(() => !ours().length, 15), `still open: ${ours().map((w) => w.title).join(' ; ')}`);
