@@ -45,7 +45,6 @@ impl std::fmt::Display for InputRefusal {
 impl std::error::Error for InputRefusal {}
 
 /// What the desktop said when it refused, or null.
-#[cfg(windows)]
 fn refused(done: &Result<V>) -> &V {
     let e = done.as_ref().err().and_then(|e| e.downcast_ref());
     e.map_or(&V::Null, |InputRefusal(v)| v)
@@ -2200,7 +2199,9 @@ impl Engine {
             Ok(self.desktop(home, &args, "").await?["tree"].take())
         };
         let closed = look(&root).await.unwrap_or_default();
-        let made = owner.1 != "Safari" && !closed.is_null() && !rows::has_options(&closed);
+        // Safari tells only once it is open which kind it is.
+        let safari = owner.1 == "Safari";
+        let made = !closed.is_null() && !rows::has_options(&closed);
         let before = match made {
             true => all().await.ok(),
             false => None,
@@ -2218,9 +2219,9 @@ impl Engine {
             // It can have been clicked all the same, and once more would close it again.
             Err(e) => unsure = Some(e),
         }
-        if let Some(before) = before {
-            let one = (reference, root.as_str(), option.trim());
-            return Box::pin(self.choose_drawn(home, selector, one, &before, &closed))
+        let one = (reference, root.as_str(), option.trim());
+        if !safari && let Some(before) = &before {
+            return Box::pin(self.choose_drawn(home, selector, one, before, &closed))
                 .await
                 .map(Some);
         }
@@ -2246,6 +2247,13 @@ impl Engine {
             if has.len() > 1 {
                 break;
             }
+        }
+        if has.is_empty()
+            && let Some(before) = &before
+        {
+            return Box::pin(self.choose_drawn(home, selector, one, before, &closed))
+                .await
+                .map(Some);
         }
         let same = |a: &str, b: &str| a.to_lowercase() == b.to_lowercase();
         let mut fits: Vec<_> = has
@@ -5456,6 +5464,35 @@ impl Engine {
                     let act = crate::windows::Act::Write(text.into());
                     in_its_row(done, &w.twins, reference, &id, act, self.cancel.subscribe()).await
                 };
+                // A busy page can take it a moment later than the engine looks. Called a failure, the
+                // text would be typed once more.
+                let mut done = done;
+                if panel.is_none()
+                    && !text.is_empty()
+                    && refused(&done)["code"] == "ACTION_FAILED"
+                    && refused(&done)["disposition"]["delivery"] != "not_delivered"
+                {
+                    let root = format!("--root={reference}");
+                    let look = ["snapshot", &selector, &root, "--timeout-ms=2000"];
+                    for wait in if cfg!(windows) {
+                        [100, 300]
+                    } else {
+                        [200, 700]
+                    } {
+                        tokio::time::sleep(Duration::from_millis(wait)).await;
+                        let now = self.desktop(&home, &look, "").await;
+                        let there = now.is_ok_and(|d| {
+                            rows::differs(text, &rows::box_text(&d["tree"])).is_none()
+                        });
+                        if there {
+                            done = Ok(json!({
+                                "steps": [{"mechanism":"semantic_api","outcome":"succeeded","label":"value"}],
+                                "disposition": {"delivery":"delivered_verified"},
+                            }));
+                            break;
+                        }
+                    }
+                }
                 // A box can take only keys. They replace all that is in it, so a write that was halfway
                 // done does no harm.
                 #[cfg(windows)]
