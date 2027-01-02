@@ -326,7 +326,7 @@ function parseCommand(args:string[]):CliCommand {
       return {kind:'engine',request:parseEngineRequest({op:'launch',windowId:rest[0],app:rest[1]})};
     case 'window':
       need(2);
-      if(rest[0]==='close')return {kind:'engine',request:parseEngineRequest({op:'tidy',action:'close',only:rest[1]})};
+      if(rest[0]==='close')return {kind:'engine',request:parseEngineRequest({op:'window',action:'close',windowId:rest[1]})};
       if(rest[0]==='quit'){
         if(rest.length!==3 || rest[2].startsWith('--'))throw Error('Use window quit <windowId> "<exact app name>" on Mac.');
         return {kind:'engine',request:{op:'window',action:'quit',windowId:rest[1],expectedApp:rest[2]}};

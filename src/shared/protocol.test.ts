@@ -30,6 +30,8 @@ test('parseEngineRequest keeps only known fields and rejects bad input', () => {
   for (const app of ['x-apple.systempreferences:', 'x-apple.systempreferences:a/../b', 'ms-settings:colors?x=1', 'ms-settings:a b', 'ms-store:colors', 'ms-settings://x'])
     assert.throws(() => parseEngineRequest({ op: 'launch', app }), app);
   assert.deepEqual(parseEngineRequest({ op: 'tidy', action: 'close', for: 'web', skip: ['w-2', 'screen', 7], shared: ['w-3', 'screen'] }), { op: 'tidy', action: 'close', skip: ['w-2'], shared: ['w-3'], for: 'web' });
+  // A Zoop that does not know it has to refuse it, and not close everything.
+  assert.deepEqual(parseEngineRequest({ op: 'window', action: 'close', windowId: 'w-1', for: 'web', skip: ['w-2'] }), { op: 'window', action: 'close', windowId: 'w-1', skip: ['w-2'], for: 'web' });
   assert.deepEqual(parseEngineRequest({ op: 'tidy', action: 'note', windowId: 'w-1', show: true }), { op: 'tidy', action: 'note', windowId: 'w-1', show: true });
   assert.deepEqual(parseEngineRequest({ op: 'click', ref: '@e1', extra: 'x' }), { op: 'click', ref: '@e1' });
   assert.deepEqual(parseEngineRequest({ op: 'point', windowId: 'w-1', text: 'Save', part: true, x: 1, y: 2, extra: 'x' }), { op: 'point', windowId: 'w-1', text: 'Save', part: true, x: 1, y: 2 });

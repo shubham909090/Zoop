@@ -287,7 +287,6 @@ export class AgentWorkspace {
       const keys:string[]=[];
       for(const op of parsed.op==='batch'?parsed.steps:[parsed]){
         if(op.op==='launch'||op.op==='surface')this.team.checkFocus(agent);
-        if(op.op==='tidy'&&op.action==='close'&&op.only)keys.push(op.only);
         if(op.op==='launch'){
           const slot=/^Chrome guest ([1-4])$/i.exec(op.app)?.[1];
           if(slot)keys.push('guest-'+slot);
@@ -329,7 +328,8 @@ export class AgentWorkspace {
         }
         guard(parsed);
         // What an agent opened is written down under its name, and only it closes that again.
-        if(parsed.op==='launch'||parsed.op==='tidy'||parsed.op==='windows'){
+        const closes=(parsed.op==='tidy'||parsed.op==='window')&&parsed.action==='close';
+        if(parsed.op==='launch'||parsed.op==='tidy'||parsed.op==='windows'||(parsed.op==='window'&&parsed.action==='close')){
           if(agent)parsed.for=agent;
           else delete parsed.for;
         }
@@ -337,7 +337,7 @@ export class AgentWorkspace {
         const acts=['click','rightClick','drag','control','press','point','setValue'];
         // Who only reads is still at work, and keeps what it opened.
         if(agent)Object.assign(parsed,acts.includes(parsed.op)?{for:agent}:parsed.op==='snapshot'?{by:agent}:{});
-        if(parsed.op==='tidy'&&parsed.action==='close'){
+        if(closes){
           parsed.skip=this.team.others(agent);
           parsed.shared=this.team.shared(agent);
         }
@@ -381,7 +381,7 @@ export class AgentWorkspace {
         }
         if(generation!==this.generation)throw new SessionChanged();
         // It is done: nobody has to wait for its windows any more.
-        if(parsed.op==='tidy'&&parsed.action==='close'&&!parsed.only)this.team.free(agent);
+        if(parsed.op==='tidy'&&parsed.action==='close')this.team.free(agent);
         if(parsed.op==='shell' && isObj(result) && result.ok===true){
           for(const [name,s] of this.shells)if(s.until<=performance.now())this.shells.delete(name);
           if(parsed.action==='close'||typeof result.exitCode==='number')this.shells.delete(agent);

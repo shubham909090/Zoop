@@ -245,14 +245,14 @@ export const TOOLS: ToolSpec[] = [
     toRequest:a=>pick('visual',a,['action','stop','control','windowId','frame','seconds','x','y','text','gesture','toX','toY','targetWindowId']),
   },
   {
-    name:'remote_window',description:'Focus, minimize or restore a specific window from remote_windows. For an explicitly requested Mac app quit, action quit needs expectedApp exactly as listed and affects ALL its windows. Check confirmed. Never retry a pending quit. Needs interact. Can change the foreground app. Prefer background reads. Snapshot again to get fresh refs.',
-    inputSchema:{type:'object',properties:{windowId:{type:'string'},action:{type:'string',enum:['focus','minimize','restore','quit']},expectedApp:s('Exact listed Mac app name for quit only')},required:['windowId','action'],additionalProperties:false},
+    name:'remote_window',description:'Focus, minimize or restore a specific window from remote_windows, or close one that you opened (never one of the person; remote_tidy closes all of yours at the end). For an explicitly requested Mac app quit, action quit needs expectedApp exactly as listed and affects ALL its windows. Check confirmed. Never retry a pending quit. Needs interact. Can change the foreground app. Prefer background reads. Snapshot again to get fresh refs.',
+    inputSchema:{type:'object',properties:{windowId:{type:'string'},action:{type:'string',enum:['focus','minimize','restore','close','quit']},expectedApp:s('Exact listed Mac app name for quit only')},required:['windowId','action'],additionalProperties:false},
     toRequest:a=>pick('window',a,['action','windowId','expectedApp']),
   },
   {
     name:'remote_tidy',description:'Last step of a task: closes the tabs, windows and apps your agent label opened there, never those of the person or another worker. Returns closed, open (left on purpose), asks (it asks whether to save: answer it, then call again) and unsure (came up in another app meanwhile: close it only if a step of yours opened it). Needs interact and a host with 0.8.1 or later.',
-    inputSchema:{type:'object',properties:{keep:s('Name of an app or window to leave open'),only:s('One window you opened, to close only that before you are done')},additionalProperties:false},
-    toRequest:a=>pick('tidy',{action:'close',keep:a.keep,only:a.only},['action','keep','only']),
+    inputSchema:{type:'object',properties:{keep:s('Name of an app or window to leave open')},additionalProperties:false},
+    toRequest:a=>pick('tidy',{action:'close',keep:a.keep},['action','keep']),
   },
   {
     name:'remote_flow',

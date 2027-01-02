@@ -336,9 +336,18 @@ fn the_same_tab_and_one_window() -> Result<()> {
     assert!(of(&["go", "https://example.com"]).is_err());
     let r = of(&["window", "close", "w-7"])?;
     assert_eq!(
-        (&r["request"]["op"], &r["request"]["only"]),
-        (&json!("tidy"), &json!("w-7"))
+        (
+            &r["request"]["op"],
+            &r["request"]["action"],
+            &r["request"]["windowId"]
+        ),
+        (&json!("window"), &json!("close"), &json!("w-7"))
     );
+    // A name in front counts for the other computer too, and one behind it counts more.
+    let r = of(&["--agent", "web", "on", "Office PC", "windows"])?;
+    assert_eq!(r["request"]["request"]["agent"], "web");
+    let r = of(&["on", "Office PC", "--agent", "mail", "windows"])?;
+    assert_eq!(r["request"]["request"]["agent"], "mail");
     Ok(())
 }
 #[test]
@@ -385,7 +394,9 @@ fn parse_command(args: &[String]) -> Result<V> {
                 json!({"kind":"session"})
             }
             Some("on" | "computers") => bail!("Name one computer, then one command."),
-            Some(_) => parse(rest)?,
+            Some("--agent") => parse(rest)?,
+            // Whose step it is comes on around this, also a name that was given in front.
+            Some(_) => parse_command(rest)?,
         };
         return Ok(json!({"on":name,"request":request}));
     }
@@ -750,8 +761,8 @@ fn parse_command(args: &[String]) -> Result<V> {
         }
         "window" if a[0] == "close" => {
             r["action"] = json!("close");
-            r["only"] = json!(a_window(get(1)?)?);
-            "tidy"
+            r["windowId"] = json!(a_window(get(1)?)?);
+            cmd
         }
         "window" => {
             r["action"] = json!(get(0)?);

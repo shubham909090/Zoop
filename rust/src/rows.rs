@@ -3,6 +3,7 @@
 //! row="Pay rent"`. The label says everything found in that part, so it cannot name another
 //! row by mistake. Where the layout gives a button no part of its own, there is no label.
 use crate::*;
+use std::collections::HashSet;
 
 const LONGEST: usize = 60;
 /// A part with more texts than this is a section, not a row.
@@ -130,7 +131,7 @@ fn columns_are_the_files_of_the_last_one() {
 }
 
 /// What is chosen in a list together with others of it, by ref. A drag takes all of them along.
-pub fn chosen_together(tree: &V) -> std::collections::HashSet<String> {
+pub fn chosen_together(tree: &V) -> HashSet<String> {
     fn look<'a>(n: &'a V, list: usize, lists: &mut usize, out: &mut Vec<(usize, &'a str)>) {
         let role = string(&n["role"]);
         let list = match role {
@@ -273,24 +274,29 @@ pub struct Came {
     pub at: String,
     pub menu: bool,
 }
-/// What can be pressed now and was not there before. A list of a page can be anywhere in it.
+/// What can be chosen in the list that came up: what is in a list that was not there before. The
+/// same words can stand in the page as well, so a list counts as a whole. Where the page calls
+/// nothing a list, only what says something that nothing said before.
 pub fn came(before: &V, now: &V) -> Vec<Came> {
     fn kind(n: &V) -> (String, String) {
         (role(n), says(n))
     }
-    fn go(n: &V, old: &mut HashMap<(String, String), usize>, within: &str, out: &mut Vec<Came>) {
+    fn is_list(n: &V) -> bool {
+        matches!(
+            role(n).as_str(),
+            "list" | "listbox" | "menu" | "tree" | "outline"
+        )
+    }
+    fn go(n: &V, old: &HashSet<(String, String)>, within: &str, out: &mut Vec<Came>) {
         for c in n["children"].as_array().into_iter().flatten() {
             let (what, words) = kind(c);
             let mut inner = within;
-            if let Some(left) = old
-                .get_mut(&(what.clone(), words.clone()))
-                .filter(|n| **n > 0)
-            {
-                *left -= 1;
-            } else if let Some(at) = c["ref_id"].as_str().filter(|_| !words.is_empty())
+            if let Some(at) = c["ref_id"].as_str().filter(|_| !words.is_empty())
                 // The words of a button are not one more.
                 && within != words
-                && !matches!(what.as_str(), "list" | "listbox" | "menu" | "webarea" | "group")
+                && !is_list(c)
+                && !matches!(what.as_str(), "webarea" | "group")
+                && !old.contains(&(what.clone(), words.clone()))
             {
                 let menu = what.starts_with("menuitem");
                 out.push(Came {
@@ -303,14 +309,41 @@ pub fn came(before: &V, now: &V) -> Vec<Came> {
             go(c, old, inner, out);
         }
     }
-    let mut all = vec![];
-    all_in(before, &mut all);
-    let mut old = HashMap::new();
-    for n in all {
-        *old.entry(kind(n)).or_insert(0) += 1;
-    }
+    let kinds = |n: &V| -> HashSet<_> {
+        let mut all = vec![];
+        all_in(n, &mut all);
+        all.into_iter().map(kind).collect()
+    };
+    let lists = |tree| -> Vec<(&V, HashSet<(String, String)>)> {
+        let mut all = vec![];
+        all_in(tree, &mut all);
+        let all = all.into_iter().filter(|n| is_list(n));
+        all.map(|n| (n, kinds(n))).collect()
+    };
+    let mut old = lists(before);
     let mut out = vec![];
-    go(now, &mut old, "", &mut out);
+    // What a page opens comes after the rest of it, so of two alike the first is the old one.
+    let mut new = lists(now);
+    new.retain(|(n, has)| {
+        let same = old
+            .iter()
+            .position(|(o, had)| kind(o) == kind(n) && had == has);
+        same.map(|i| old.remove(i)).is_none()
+    });
+    for (n, has) in &new {
+        // One that was there and has more in it now: only that.
+        let was = old.iter().find(|(o, had)| {
+            kind(o) == kind(n) && had.intersection(has).count() * 2 > had.len().max(1)
+        });
+        let empty = HashSet::new();
+        go(n, was.map_or(&empty, |(_, had)| had), "", &mut out);
+    }
+    if out.is_empty() {
+        go(now, &kinds(before), "", &mut out);
+    }
+    // A list in a list was looked at twice.
+    let mut seen = HashSet::new();
+    out.retain(|c| seen.insert(c.at.clone()));
     out
 }
 /// All that is in a text box.
@@ -356,6 +389,13 @@ fn apart(asked: &str, has: &str, lists: bool) -> Option<(String, String)> {
             if marks.iter().any(|m| m.contains(&at)) {
                 continue;
             }
+            let minus = matches!(c, '-' | '−')
+                && text[at + c.len_utf8()..].starts_with(|n: char| n.is_ascii_digit())
+                && !text[..at].ends_with(|b: char| b.is_alphanumeric());
+            if minus {
+                out.push(('-', at));
+                continue;
+            }
             let c = match c {
                 '‘' | '’' | '‚' | '‛' | '′' => '\'',
                 '“' | '”' | '„' | '«' | '»' | '″' => '"',
@@ -375,8 +415,8 @@ fn apart(asked: &str, has: &str, lists: bool) -> Option<(String, String)> {
     };
     let (a, b) = (plain(asked), plain(has));
     let same = a.iter().zip(&b).take_while(|(a, b)| a.0 == b.0).count();
-    // A long one is not always told to its end.
-    if same == a.len() && same == b.len() || same == b.len() && same > 1000 {
+    // The engine tells 64 KiB of a box.
+    if same == a.len() && same == b.len() || same == b.len() && has.len() > 60_000 {
         return None;
     }
     let from = |text: &str, all: &[(char, usize)]| {
@@ -406,6 +446,9 @@ fn a_box_holds_what_was_asked_for() {
         "{a} {b}"
     );
     assert!(differs("Hello", "Hell").is_some() && differs("Hello", "Hello there").is_some());
+    assert!(differs("It was -500 today", "It was 500 today").is_some());
+    let long = "word ".repeat(400);
+    assert!(differs(&long, &long[..1500]).is_some());
     assert_eq!(first_words(asked).unwrap().0, "Hello,");
     assert_eq!(first_words("\nHello"), None);
     let (first, rest) = {
@@ -503,6 +546,50 @@ fn the_list_that_a_page_draws() {
     assert_eq!(at, ["@4", "@5", "@7"]);
     assert_eq!(one_option(&has, "90 days").unwrap().unwrap().at, "@5");
     assert_eq!(one_option(&has, "45 Days"), Ok(None));
+    // The page has all of these words too, and says so in front of the list.
+    let text = |at: &str| node("statictext", "30 Days", at, vec![]);
+    let list = || {
+        node(
+            "list",
+            "",
+            "@3",
+            vec![text("@4"), node("statictext", "7 Days", "@5", vec![])],
+        )
+    };
+    let has = came(&page(vec![text("@8")]), &page(vec![list(), text("@8")]));
+    assert_eq!(one_option(&has, "30 Days").unwrap().unwrap().at, "@4");
+    assert_eq!(has.len(), 2);
+    // No list: a button that was there before is never the one, wherever the new one stands.
+    let delete = |at: &str| node("button", "Delete", at, vec![]);
+    let has = came(
+        &page(vec![delete("@9")]),
+        &page(vec![delete("@4"), text("@5"), delete("@9")]),
+    );
+    assert_eq!(
+        has,
+        [Came {
+            says: "30 Days".into(),
+            at: "@5".into(),
+            menu: false
+        }]
+    );
+    // A list of the page that only got longer has one new thing in it.
+    let longer = |more: Vec<V>| {
+        let mut all = vec![
+            node("statictext", "Ana", "@10", vec![]),
+            node("statictext", "Ben", "@11", vec![]),
+        ];
+        all.extend(more);
+        page(vec![node("list", "Chats", "@12", all)])
+    };
+    let has = came(
+        &longer(vec![]),
+        &longer(vec![node("statictext", "Cleo", "@13", vec![])]),
+    );
+    assert_eq!(
+        has.iter().map(|c| c.at.as_str()).collect::<Vec<_>>(),
+        ["@13"]
+    );
     let of = |says: &str, at: &str| Came {
         says: says.into(),
         at: at.into(),

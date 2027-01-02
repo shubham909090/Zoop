@@ -17,12 +17,13 @@ export type Navigation =
   | { op: 'control'; ref: string; action: ControlAction; option?: string }
   | { op: 'window'; windowId: string; action: 'focus' | 'restore' | 'minimize' }
   | { op: 'window'; windowId: string; action:'quit'; expectedApp:string }
+  // One that the agent opened itself, before its task is done.
+  | { op: 'window'; windowId: string; action:'close'; for?: string; skip?: string[]; shared?: string[] }
   // show: in front of the person, because they want to see it. for: the agent it is opened for.
   // windowId: in the same tab of that browser window of the agent. Then app can be back, forward or reload too.
   | { op: 'launch'; app: string; browser?: string; show?: true; own?: true; windowId?: string; for?: string }
   // Closes what this agent opened. note: a window that came up with one of its steps.
-  // only: this window of its own, and nothing else yet.
-  | { op: 'tidy'; action: 'close'; keep?: string; only?: string; for?: string; skip?: string[]; shared?: string[] }
+  | { op: 'tidy'; action: 'close'; keep?: string; for?: string; skip?: string[]; shared?: string[] }
   // show: the user has it now.
   // asked: it has the name of the file that was opened.
   | { op: 'tidy'; action: 'note'; windowId: string; maybe?: true; asked?: true; show?: true; for?: string }
@@ -52,6 +53,12 @@ export function isTabNavigation(key: string): boolean {
 export const surfaces = ['start-menu', 'taskbar', 'system-tray', 'system-tray-overflow', 'action-center', 'notification-center'];
 export const directions = ['up', 'down', 'left', 'right'];
 
+// Windows other agents use. What else they hold means nothing here.
+function others(r: Record<string, unknown>): { skip?: string[]; shared?: string[] } {
+  const list = (v: unknown[]) => v.filter((w): w is string => typeof w === 'string' && /^w-\d{1,20}$/.test(w)).slice(0, 64);
+  return { ...(Array.isArray(r.skip) ? { skip: list(r.skip) } : {}), ...(Array.isArray(r.shared) ? { shared: list(r.shared) } : {}) };
+}
+
 export function navigation(r: Record<string, unknown>): Navigation {
   function field(k: string): string {
     const value = r[k];
@@ -65,6 +72,7 @@ export function navigation(r: Record<string, unknown>): Navigation {
         if(Object.keys(r).some(k=>!['op','action','windowId','expectedApp'].includes(k)))throw Error('Quit takes only a window ID and exact app name.');
         return {op:'window',windowId:field('windowId'),action,expectedApp:field('expectedApp')};
       }
+      if (action === 'close') return {op:'window', windowId:field('windowId'), action, ...others(r), ...(r.for === undefined ? {} : { for: field('for') })};
       if (action !== 'focus' && action !== 'restore' && action !== 'minimize') throw Error('A window can only be focused, restored, minimized or quit this way, and closed when you opened it. Nothing was done. For anything else click the button of that window, e.g. Maximize or Close.');
       return {op:'window', windowId:field('windowId'), action};
     }
@@ -93,11 +101,7 @@ export function navigation(r: Record<string, unknown>): Navigation {
     case 'tidy': {
       const own = r.for === undefined ? {} : { for: field('for') };
       if (r.action === 'note') return { op: 'tidy', action: 'note', windowId: field('windowId'), ...(r.maybe === true ? { maybe: true as const } : {}), ...(r.asked === true ? { asked: true as const } : {}), ...(r.show === true ? { show: true as const } : {}), ...own };
-      // Windows other agents use. What else they hold means nothing here.
-      const list = (v: unknown[]) => v.filter((w): w is string => typeof w === 'string' && /^w-\d{1,20}$/.test(w)).slice(0, 64);
-      const skip = { ...(Array.isArray(r.skip) ? { skip: list(r.skip) } : {}), ...(Array.isArray(r.shared) ? { shared: list(r.shared) } : {}) };
-      if (r.only !== undefined && !/^w-\d{1,20}$/.test(field('only'))) throw Error('Give one window, like w-123.');
-      return { op: 'tidy', action: 'close', ...(r.keep === undefined ? {} : { keep: field('keep') }), ...(r.only === undefined ? {} : { only: field('only') }), ...skip, ...own };
+      return { op: 'tidy', action: 'close', ...(r.keep === undefined ? {} : { keep: field('keep') }), ...others(r), ...own };
     }
     case 'look': return { op: 'look', windowId: field('windowId'), ...(r.texts === true ? { texts: true as const } : {}) };
     case 'point': {

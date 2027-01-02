@@ -1648,10 +1648,12 @@ impl Engine {
             return Ok(false);
         }
         // They can have opened a page of theirs in it.
-        if !self.look_at_tabs(id, false).await? {
+        let theirs = self.look_at_tabs(id, false).await?;
+        let tabs = TABS.lock().unwrap().get(id).cloned();
+        // Or the browser brought back pages of theirs when it was opened.
+        if !theirs && tabs.as_ref().is_none_or(|t| t.restored.is_empty()) {
             return Ok(true);
         }
-        let tabs = TABS.lock().unwrap().get(id).cloned();
         let own = tabs.map(Tabs::closing).unwrap_or_default();
         let shown = blocking(move || {
             let n = native::tab_shown(pid, wid)?;

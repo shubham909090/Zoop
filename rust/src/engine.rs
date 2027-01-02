@@ -2318,6 +2318,7 @@ impl Engine {
         let start = Instant::now();
         let mut typed = false;
         let mut has = vec![];
+        let write = ["set-value", reference, "--stdin", "--timeout-ms=3000"];
         let one = loop {
             tokio::time::sleep(Duration::from_millis(150)).await;
             self.check()?;
@@ -2340,7 +2341,6 @@ impl Engine {
             // A box that is typed in shows only what fits what is typed.
             if !typed && rows::takes_text(closed) {
                 typed = true;
-                let write = ["set-value", reference, "--stdin", "--timeout-ms=3000"];
                 if self.desktop(home, &write, option).await.is_ok() {
                     continue;
                 }
@@ -2353,10 +2353,21 @@ impl Engine {
                     names.join(", ")
                 ),
             };
+            // What was in the box before the search is in it again.
+            let was = string(&closed["value"]);
+            let back = !typed || self.desktop(home, &write, was).await.is_ok();
+            let (note, delivery, retry) = match back {
+                true => ("", "not_delivered", "safe"),
+                false => (
+                    " The box has the words of the search in it now.",
+                    "delivered_unverified",
+                    "unsafe",
+                ),
+            };
             return Err(InputRefusal(json!({
                 "code": "ELEMENT_NOT_FOUND",
-                "message": format!("Nothing was chosen. {what}"),
-                "disposition": {"delivery": "not_delivered", "retry": "safe"},
+                "message": format!("Nothing was chosen. {what}{note}"),
+                "disposition": {"delivery": delivery, "retry": retry},
             }))
             .into());
         };
@@ -2436,6 +2447,8 @@ impl Engine {
         );
         let pid = u32::try_from(w["pid"].as_u64().unwrap_or(0))?;
         let wid = crate::tidy::number(id);
+        // They can go to a page of theirs while this waits, so whose page it is comes after that.
+        self.pause().await?;
         ensure!(
             self.shows_own(string(&r["for"]), id, pid).await?,
             "The page in that window is not yours: its user opened it, or another agent. Nothing was done. Open yours with launch, it gets a window of its own."
@@ -2446,7 +2459,10 @@ impl Engine {
         };
         let (was, _) = page().await;
         self.check()?;
-        self.pause().await?;
+        // Return is for the address now, and not for the box that was written in last.
+        if let Some(slot) = self.slot(id) {
+            slot.lock().await.wrote = None;
+        }
         let went = match keys.is_empty() {
             false => crate::tidy::Went::Written,
             true => {
@@ -2798,6 +2814,10 @@ impl Engine {
         };
         let mut wrong = None;
         for slow in [false, true] {
+            // Keys make old refs invalid for others. This is the box that was just read back.
+            if slow {
+                self.hold(id, reference).await;
+            }
             self.one_inner(&press(json!({"key":all,"into":reference})))
                 .await?;
             let mut done = if text.is_empty() {
@@ -2808,6 +2828,7 @@ impl Engine {
                 let mut done = self.one_inner(&press(first)).await?;
                 if done["ok"] != false && !rest.is_empty() {
                     tokio::time::sleep(Duration::from_millis(600)).await;
+                    self.hold(id, reference).await;
                     let mut rest = what(rest);
                     (rest["into"], rest["end"]) = (json!(reference), json!(true));
                     done = self.one_inner(&press(rest)).await?;
@@ -2842,12 +2863,19 @@ impl Engine {
         }))
         .into())
     }
+    fn slot(&self, id: &str) -> Option<Arc<AsyncMutex<Window>>> {
+        let slots = self.windows.lock().unwrap();
+        Some(slots.iter().find(|(k, _)| k == id)?.1.clone())
+    }
+    /// The next step of Zoop's own may go to this box again.
+    async fn hold(&self, id: &str, reference: &str) {
+        if let Some(slot) = self.slot(id) {
+            slot.lock().await.refs.insert(reference.to_owned());
+        }
+    }
     /// What is in this box of a page now. None when it does not tell.
     async fn box_says(&self, id: &str, reference: &str) -> Option<String> {
-        let slot = {
-            let slots = self.windows.lock().unwrap();
-            slots.iter().find(|(k, _)| k == id)?.1.clone()
-        };
+        let slot = self.slot(id)?;
         let w = slot.lock().await;
         let (selector, root) = (format!("--window-id={id}"), format!("--root={reference}"));
         let look = ["snapshot", &selector, &root, "--timeout-ms=2000"];
@@ -3444,7 +3472,6 @@ impl Engine {
                 string(&r["key"]),
                 "return" | "tab" | "shift+tab" | "down" | "up"
             );
-        // Gone or not, the key goes on: without the box it is for what has the cursor.
         let wrote = wrote.filter(|_| for_it).unwrap_or_default();
         let (into, sure) = match wrote.is_empty() {
             true => (into, true),
@@ -4711,6 +4738,11 @@ impl Engine {
                         Box::pin(self.borrow(&[], &id)).await?;
                         continue;
                     }
+                    // A page can have put something else there, and the cursor in a third place.
+                    ensure!(
+                        on || sure || !browser(&owner.1),
+                        "The box that was written in does not take the cursor any more, so no key was sent. Read the window, and press the key for the right place. (STALE_REF)"
+                    );
                     if !on && !sure {
                         break;
                     }
@@ -5626,6 +5658,19 @@ impl Engine {
     pub async fn run(&self, r: &V) -> Result<V> {
         self.check()?;
         crate::startup::in_use();
+        // One window that the agent opened, before its task is done. A Zoop that does not know this
+        // refuses it: one that closed everything instead would be worse.
+        let close;
+        let r = match r["op"] == "window" && r["action"] == "close" {
+            true => {
+                let mut one = r.clone();
+                one["op"] = json!("tidy");
+                one["only"] = r["windowId"].clone();
+                close = one;
+                &close
+            }
+            false => r,
+        };
         let op = string(&r["op"]);
         if op == "terminal" {
             let _guard = self.terminal.try_lock().context("Terminal busy")?;
