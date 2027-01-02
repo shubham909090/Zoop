@@ -124,6 +124,19 @@ const pages = {
   ...Object.fromEntries([[101, 'Ana Lopes', 120], [102, 'Ben Okafor', 75], [103, 'Chen Wei', 310]].map(([o, who, sum]) => [`/order-${o}`, `<title>Order ${o}</title><h1>Order ${o}</h1><p>Customer: ${who}</p><p>To pay: ${sum} euros</p><p id=s>Open</p>
 <button onclick="did('deleted ${o}')">Delete order</button> <button onclick="if(confirm('Book ${sum} euros as paid?')){did('paid ${o}');document.querySelector('#s').textContent='Paid, thank you'}">Mark as paid</button><p><a href="/orders">All orders</a>`])),
   '/month': `<title>Close the month</title><h1>Close the month</h1><form onsubmit="event.preventDefault();did('month '+[...new FormData(this)].map(x=>x.join('=')).join('&').replace(/\\s*\\n/g,' / '));document.querySelector('#s').textContent='The month is closed'"><p><label>Month <select name=month>${['January', 'February', 'March', 'April'].map((m) => `<option>${m}`).join('')}</select></label><p><label>Total <input name=total inputmode=numeric></label><p><label>Remarks <textarea name=remarks rows=5></textarea></label><p><label><input type=checkbox name=checked> I have checked it</label><p><button type=button onclick="did('threw away')">Throw away</button> <button>Close month</button></form><p id=s></p>`,
+  // Lists that the page draws itself, as MUI, Radix or react-select do; choices of zero size under a
+  // footer that stays; an editor that mixes up the first text it gets.
+  '/drawn': `<title>Drawn here</title><style>.l{position:absolute;border:1px solid;background:#fff}.l div{padding:6px 12px}.d{height:230px;width:520px;border:1px solid;overflow:auto}footer{position:sticky;bottom:0;background:#fff;padding:14px;border-top:1px solid}.q{margin:22px 12px}.q input{position:absolute;opacity:0;width:0;height:0;margin:0}.q label{padding:6px 14px;border:1px solid;margin-right:8px}#m{border:1px solid;min-height:60px;padding:8px}</style><h1>Drawn here</h1>
+<div id=m contenteditable role=textbox aria-multiline=true aria-label="Message Body"><div><br></div></div>
+<p><button id=e role=combobox aria-expanded=false aria-haspopup=listbox aria-label=Expiration>180 Days</button> <button id=r aria-haspopup=menu aria-expanded=false>Role: Viewer</button></p>
+<p><input id=c role=combobox aria-expanded=false aria-autocomplete=list aria-label=City> <label>Years <select id=y aria-label=Years><option>Select an option<option>1 year<option>4 years</select></label></p>
+<div class=d role=dialog aria-label="Apply here">${[1, 2, 3, 4, 5].map((i) => `<fieldset class=q><legend>Question ${i}?</legend><input type=radio name=q${i} id=y${i} value=Yes><label for=y${i}>Yes</label><input type=radio name=q${i} id=n${i} value=No><label for=n${i}>No</label></fieldset>`).join('')}<footer><button onclick="send()">Next</button></footer></div>
+<script>const gone=()=>document.querySelectorAll('.l').forEach((l)=>l.remove());
+function list(at,role,item,names,then){gone();const l=document.createElement('div'),b=at.getBoundingClientRect();l.className='l';l.setAttribute('role',role);l.innerHTML=names.map((t)=>'<div role='+item+' tabindex=-1>'+t+'</div>').join('');document.body.append(l);l.style.left=b.left+'px';l.style.top=b.bottom+scrollY+'px';at.setAttribute('aria-expanded','true');l.onclick=(v)=>{then(v.target.textContent);gone();at.setAttribute('aria-expanded','false')}}
+e.onclick=()=>list(e,'listbox','option',['30 Days','90 Days','180 Days'],(t)=>e.textContent=t);r.onclick=()=>list(r,'menu','menuitemradio',['Owner','Editor','Viewer'],(t)=>r.textContent='Role: '+t);
+c.oninput=()=>setTimeout(()=>{gone();const f=['Mumbai, India','Pune, Maharashtra, India','Pune Cantonment, India','Delhi, India'].filter((x)=>x.toLowerCase().includes(c.value.toLowerCase()));if(c.value&&f.length)list(c,'listbox','option',f,(t)=>c.value=t)},250);
+document.onkeydown=(v)=>{if(v.key==='Escape')gone()};let was=0;m.addEventListener('input',()=>{clearTimeout(m.t);m.t=setTimeout(()=>{if(!was&&m.innerText.length>60){was=1;const w=document.createTreeWalker(m,4);for(let n;n=w.nextNode();)if(n.data.startsWith('Hello,')){n.data='Hello'+n.data.slice(6);break}m.append(',')}},30)});
+const send=()=>did('drawn '+[m.innerText.trim().split(/\\n+/).join(' / '),e.textContent,r.textContent,c.value,y.value,[1,2,3,4,5].map((i)=>document.querySelector('input[name=q'+i+']:checked')?.value??'-').join('')].join(' ; '))</script>`,
   '/many': `<title>Many clicks</title><h1>Many clicks</h1><input aria-label=Name><table><tr><td onclick="did('hit Graz')">Graz</td><td onclick="did('hit Lima')">Lima</td></tr></table><ul><li onclick="did('hit Ana')">Call Ana</li></ul>`,
   '/theirs': `<title>Of the person</title><h1>Of the person</h1>`,
   '/slow': `<title>Report</title><h1>Report</h1><button onclick="setTimeout(()=>{document.querySelector('p').textContent='Report ready: 42 pages'},2500)">Make report</button><p>Nothing yet</p>`,
@@ -413,6 +426,50 @@ function cli(...args) {
   console.log(`   [cli ${Date.now() - t} ms] ${args.join(' ')} -> ${said.slice(0, 240).replace(/\s+/g, ' ')}`);
   return said;
 }
+// The plain commands on a page that draws its own lists, two agents at once, each in a window of its own.
+await job('lists and choices that a page draws itself', async () => {
+  const json = (...a) => { try { return JSON.parse(cli(...a)); } catch { return {}; } };
+  const text = 'Hello,\n\nthe lamps you asked for are here. Please come before Friday.\n\nThank you, Ana';
+  const opened = json('launch', `${site}/drawn`).window?.windowId, other = json('--agent', 'qa-two', 'launch', `${site}/bare`).window?.windowId;
+  need(opened && other && opened !== other, `two agents got the windows ${opened} and ${other}`);
+  const all = () => json('snapshot', opened).controls ?? [], ref = (find) => all().find((c) => c.ref && find(c))?.ref ?? 'nothing';
+  const named = (name, role = /./) => ref((c) => c.name?.startsWith(name) && role.test(c.role));
+  need(await until(() => named('Message Body') !== 'nothing', 4), 'the page is not shown');
+  json('set-value', named('Message Body'), text);
+  for (const [name, option] of [['Expiration', '90 Days'], ['Role', 'Editor'], ['City', 'Pune, Maharashtra, India'], ['Years', '4 years']]) json('control', 'select', named(name), option);
+  const missing = JSON.stringify(json('control', 'select', named('Expiration'), '7 Days'));
+  need(/30 Days/.test(missing) && !/"ok":\s*true/.test(missing), 'a missing option does not get the ones there are');
+  cli('press', opened, 'escape');
+  for (const q of [1, 3, 5]) {
+    const now = all(), from = now.findIndex((c) => c.name?.startsWith(`Question ${q}`)), yes = now.slice(from).find((c) => c.ref && /radio/.test(c.role) && /^Yes/.test(c.name ?? ''));
+    cli('click', from < 0 ? 'nothing' : yes?.ref ?? 'nothing');
+  }
+  cli('click', named('Next', /button/));
+  need(await has('drawn '), 'it was not sent');
+  const sent = done.findLast((d) => d.startsWith('drawn ')), right = 'drawn Hello, / the lamps you asked for are here. Please come before Friday. / Thank you, Ana ; 90 Days ; Role: Editor ; Pune, Maharashtra, India ; 4 years ; Yes-Yes-Yes';
+  need(sent === right, `the page knows: ${sent}`);
+  // One tab goes somewhere else and back, and a window of somebody else is left alone.
+  const title = () => windows().find((w) => w.windowId === opened)?.title ?? '';
+  for (const [to, now] of [[`${site}/todo`, /My tasks/], ['back', /Drawn here/], ['forward', /My tasks/], ['reload', /My tasks/], [`${site}/play`, /Play/]]) {
+    const r = json('go', opened, to);
+    need(r.ok && await until(() => now.test(title()), 2), `after "go ${to}" it shows ${title()}`);
+  }
+  need(!json('--agent', 'qa-two', 'go', opened, `${site}/form`).ok && /Play/.test(title()), 'another agent took the window along');
+  // A picture of a window behind others, and one window closed while the rest stays.
+  const seen = json('photo', opened);
+  need(seen.ok || /Screen Recording|screen/i.test(JSON.stringify(seen)), 'no picture, and no reason');
+  const before = windows().map((w) => w.windowId);
+  cli('press', opened, `${mod}+n`);
+  const news = () => windows().find((w) => !before.includes(w.windowId))?.windowId;
+  need(await until(() => news(), 5), 'no second window came');
+  const second = news();
+  need(!json('--agent', 'qa-two', 'window', 'close', opened).ok, 'another agent closed the window');
+  json('window', 'close', second);
+  const still = () => windows().map((w) => w.windowId);
+  need(await until(() => !still().includes(second), 4) && still().includes(opened) && still().includes(other), `left: ${still().join()}`);
+  json('--agent', 'qa-two', 'window', 'close', other);
+  need(await until(() => !still().includes(other), 4) && still().includes(opened), 'the other window is still there, or too much was closed');
+});
 if (win) await job('a box that closes when the person goes on', async () => {
   // Between a shortcut and what is typed after it, the window of the person is in front again. Then
   // a browser forgets what was selected in its address, and the Explorer closes the box for it.
