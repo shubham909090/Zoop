@@ -18,9 +18,11 @@ export type Navigation =
   | { op: 'window'; windowId: string; action: 'focus' | 'restore' | 'minimize' }
   | { op: 'window'; windowId: string; action:'quit'; expectedApp:string }
   // show: in front of the person, because they want to see it. for: the agent it is opened for.
-  | { op: 'launch'; app: string; browser?: string; show?: true; own?: true; for?: string }
+  // windowId: in the same tab of that browser window of the agent. Then app can be back, forward or reload too.
+  | { op: 'launch'; app: string; browser?: string; show?: true; own?: true; windowId?: string; for?: string }
   // Closes what this agent opened. note: a window that came up with one of its steps.
-  | { op: 'tidy'; action: 'close'; keep?: string; for?: string; skip?: string[]; shared?: string[] }
+  // only: this window of its own, and nothing else yet.
+  | { op: 'tidy'; action: 'close'; keep?: string; only?: string; for?: string; skip?: string[]; shared?: string[] }
   // show: the user has it now.
   // asked: it has the name of the file that was opened.
   | { op: 'tidy'; action: 'note'; windowId: string; maybe?: true; asked?: true; show?: true; for?: string }
@@ -63,13 +65,19 @@ export function navigation(r: Record<string, unknown>): Navigation {
         if(Object.keys(r).some(k=>!['op','action','windowId','expectedApp'].includes(k)))throw Error('Quit takes only a window ID and exact app name.');
         return {op:'window',windowId:field('windowId'),action,expectedApp:field('expectedApp')};
       }
-      if (action !== 'focus' && action !== 'restore' && action !== 'minimize') throw Error('A window can only be focused, restored, minimized or quit this way. Nothing was done. For anything else click the button of that window, e.g. Maximize or Close.');
+      if (action !== 'focus' && action !== 'restore' && action !== 'minimize') throw Error('A window can only be focused, restored, minimized or quit this way, and closed when you opened it. Nothing was done. For anything else click the button of that window, e.g. Maximize or Close.');
       return {op:'window', windowId:field('windowId'), action};
     }
     case 'launch': {
       const own = r.for === undefined ? {} : { for: field('for') };
       // A web address opens in the default browser, or in the one named. Same rule as rust/src/validation.rs.
       const show = r.show === true ? { show: true as const } : {};
+      if (r.windowId !== undefined) {
+        const windowId = field('windowId');
+        if (!/^w-\d{1,20}$/.test(windowId) || typeof r.app !== 'string' || r.app.length > 2000 || !(/^(?:back|forward|reload)$/.test(r.app) || WEB_ADDRESS.test(r.app)))
+          throw new Error('Give the window of your browser page, like w-123, and a full web address starting with https://, or back, forward or reload.');
+        return { op: 'launch', app: r.app, windowId, ...own };
+      }
       if (typeof r.app === 'string' && r.app.length <= 2000 && WEB_ADDRESS.test(r.app))
         return { op: 'launch', app: r.app, ...(r.browser === undefined ? {} : { browser: field('browser') }), ...show, ...own };
       // A folder of a Windows computer, or the folder of a file: it is shown, never run.
@@ -88,7 +96,8 @@ export function navigation(r: Record<string, unknown>): Navigation {
       // Windows other agents use. What else they hold means nothing here.
       const list = (v: unknown[]) => v.filter((w): w is string => typeof w === 'string' && /^w-\d{1,20}$/.test(w)).slice(0, 64);
       const skip = { ...(Array.isArray(r.skip) ? { skip: list(r.skip) } : {}), ...(Array.isArray(r.shared) ? { shared: list(r.shared) } : {}) };
-      return { op: 'tidy', action: 'close', ...(r.keep === undefined ? {} : { keep: field('keep') }), ...skip, ...own };
+      if (r.only !== undefined && !/^w-\d{1,20}$/.test(field('only'))) throw Error('Give one window, like w-123.');
+      return { op: 'tidy', action: 'close', ...(r.keep === undefined ? {} : { keep: field('keep') }), ...(r.only === undefined ? {} : { only: field('only') }), ...skip, ...own };
     }
     case 'look': return { op: 'look', windowId: field('windowId'), ...(r.texts === true ? { texts: true as const } : {}) };
     case 'point': {

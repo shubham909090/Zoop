@@ -150,7 +150,7 @@ function shape(result: unknown, filter: Filter, budget: number): unknown {
   if (filtering(filter)) {
     const role = filter.role?.toLowerCase();
     controls = controls
-      .filter((c) => (!filter.interactive || typeof c.ref === 'string' || (result.observed === true && c.ambiguous !== true)) && (!role || lower(c.role).includes(role)) && (!filter.query || matchesText(c, filter.query)))
+      .filter((c) => (!filter.interactive || typeof c.ref === 'string' || (result.observed === true && c.ambiguous !== true)) && (!role || (role==='tab' ? lower(c.role)===role : lower(c.role).includes(role))) && (!filter.query || matchesText(c, filter.query)))
       .map(({ depth: _depth, inside: _inside, ...rest }) => rest);
     out.totalControls = result.controls.length;
     out.shownControls = controls.length;
@@ -287,6 +287,7 @@ export class AgentWorkspace {
       const keys:string[]=[];
       for(const op of parsed.op==='batch'?parsed.steps:[parsed]){
         if(op.op==='launch'||op.op==='surface')this.team.checkFocus(agent);
+        if(op.op==='tidy'&&op.action==='close'&&op.only)keys.push(op.only);
         if(op.op==='launch'){
           const slot=/^Chrome guest ([1-4])$/i.exec(op.app)?.[1];
           if(slot)keys.push('guest-'+slot);
@@ -380,7 +381,7 @@ export class AgentWorkspace {
         }
         if(generation!==this.generation)throw new SessionChanged();
         // It is done: nobody has to wait for its windows any more.
-        if(parsed.op==='tidy'&&parsed.action==='close')this.team.free(agent);
+        if(parsed.op==='tidy'&&parsed.action==='close'&&!parsed.only)this.team.free(agent);
         if(parsed.op==='shell' && isObj(result) && result.ok===true){
           for(const [name,s] of this.shells)if(s.until<=performance.now())this.shells.delete(name);
           if(parsed.action==='close'||typeof result.exitCode==='number')this.shells.delete(agent);
@@ -694,7 +695,7 @@ export class AgentWorkspace {
     try{
       const frame=await photo(windowId);
       if(!isObj(frame)||frame.windowId!==windowId)throw Error('Foreground changed. Check the intended window.');
-      return {...frame,mode:'visual',next:'Photo of all shared displays. Confirm the foreground target before using point.'};
+      return {...frame,mode:'visual',next:typeof frame.note==='string'?frame.note:'Photo of all shared displays. Confirm the foreground target before using point.'};
     }catch(error){
       if(error instanceof SessionChanged)throw error;
       const message=error instanceof Error?error.message:'Photo unavailable.';

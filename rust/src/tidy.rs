@@ -123,6 +123,15 @@ impl Drop for Own {
         }
     }
 }
+/// What became of an address that was written into the bar of a browser.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Went {
+    #[cfg(target_os = "macos")]
+    There,
+    /// It is in the bar, and takes return.
+    Written,
+    Not,
+}
 /// A page may only ask something in the window of its browser that was used last.
 pub enum Lead {
     /// This one is that.
@@ -825,6 +834,15 @@ struct Pages {
     pids: Vec<u32>,
     since: Instant,
 }
+/// A step can make one more window come up in its app: cmd+N, a button, a choice in a menu. It is the
+/// agent's as much as one that it opened by name. These are the last of such steps.
+static STEPS: Mutex<Vec<Made>> = Mutex::new(vec![]);
+struct Made {
+    who: String,
+    pid: u32,
+    before: Vec<V>,
+    since: Since,
+}
 /// What agents are opening at this moment. Its window is there before it is written down whose it
 /// is, and another agent must not take it for something of its own.
 static OPENING: Mutex<Vec<Opening>> = Mutex::new(vec![]);
@@ -1156,7 +1174,7 @@ pub fn passages(text: &str, words: &str) -> Vec<String> {
     all
 }
 /// The same page, however its address is written.
-fn same_page(a: &str, b: &str) -> bool {
+pub fn same_page(a: &str, b: &str) -> bool {
     let plain = |s: &str| {
         let s = s.split_once("://").map_or(s, |(_, rest)| rest);
         let s = s.split('#').next().unwrap_or(s).trim_end_matches('/');
@@ -1212,6 +1230,19 @@ pub fn made_since(before: &[V], newest: usize, w: &V) -> bool {
 }
 use crate::system::answer as blocking;
 
+/// A shortcut that can make one more window come up. Not those that only change what is there.
+pub fn makes_windows(key: &str) -> bool {
+    let (mods, last) = key.rsplit_once('+').unwrap_or(("", key));
+    let plain = ["a", "c", "v", "x", "z", "f", "l", "r", "s", "t", "w"];
+    match last {
+        "return" | "space" => true,
+        _ => {
+            (mods.contains("cmd") || mods.contains("ctrl"))
+                && !plain.contains(&last)
+                && !last.starts_with(|c: char| c.is_ascii_digit())
+        }
+    }
+}
 impl Engine {
     /// Waits until the person is not in the middle of a word or a click. True when it had to.
     pub async fn pause(&self) -> Result<bool> {
@@ -1501,9 +1532,16 @@ impl Engine {
                 let _ = self.look_at_tabs(id, false).await;
             }
         }
+        let windows = async || {
+            let some = !STEPS.lock().unwrap().is_empty();
+            if some && let Ok(wins) = self.live_windows().await {
+                self.windows_came(&wins);
+            }
+        };
         {
             let _turn = self.exclusive().await;
             let _ = self.pages_after(false).await;
+            windows().await;
         }
         // Once more for what comes late, when no other step looks before that.
         tokio::time::sleep(LATE - Duration::from_secs(1)).await;
@@ -1513,6 +1551,11 @@ impl Engine {
             if PAGES.lock().unwrap().as_ref().is_some_and(due) {
                 let _ = self.pages_after(true).await;
             }
+            windows().await;
+            STEPS
+                .lock()
+                .unwrap()
+                .retain(|s| s.since.elapsed() < LATE - Duration::from_secs(1));
         }
         for id in &all {
             let due = |t: &Tabs| t.browser && !t.step && t.late.is_some();
@@ -1523,7 +1566,100 @@ impl Engine {
         }
     }
     pub fn tabs_wait(&self) -> bool {
-        TABS.lock().unwrap().values().any(|t| t.step) || PAGES.lock().unwrap().is_some()
+        TABS.lock().unwrap().values().any(|t| t.step)
+            || PAGES.lock().unwrap().is_some()
+            || !STEPS.lock().unwrap().is_empty()
+    }
+    /// Before a step that can make a window come up in this app. `wins`: all that are there now.
+    pub fn windows_before(&self, who: &str, pid: u64, wins: &[V]) {
+        self.windows_came(wins);
+        let Ok(pid) = u32::try_from(pid) else { return };
+        if who.is_empty() {
+            return;
+        }
+        let mut steps = STEPS.lock().unwrap();
+        // What came with the one before is written down by now. What comes later is from the same agent.
+        steps.retain(|s| s.who != who || s.pid != pid);
+        let before = wins.iter().filter(|w| pid_of(w) == pid).cloned().collect();
+        steps.push(Made {
+            who: who.to_owned(),
+            pid,
+            before,
+            since: Since::now(),
+        });
+    }
+    /// Writes down whose the windows are that came up since those steps. When the person did
+    /// something meanwhile, or another agent in the same app, it can be from them.
+    pub fn windows_came(&self, wins: &[V]) {
+        let mut steps = STEPS.lock().unwrap();
+        for s in steps.iter() {
+            for w in wins {
+                let id = string(&w["windowId"]);
+                let plain = pid_of(w) == s.pid && w["over"].is_null() && w["accessible"] != false;
+                if !plain
+                    || protected(w)
+                    || !made_since(&s.before, s.since.newest, w)
+                    || owns(&s.who, id)
+                    || of_another(&s.who, id)
+                    || GIVEN.lock().unwrap().contains(id)
+                    || being_opened("", w)
+                {
+                    continue;
+                }
+                let alone = person().is_none_or(|p| p > s.since.elapsed());
+                if alone && !self.of_two(&s.who, id, s.pid) {
+                    // It came late, and then it looked as if nobody did that.
+                    self.not_by_itself(id);
+                    journal(
+                        &s.who,
+                        string(&w["app"]),
+                        s.pid,
+                        What::Window(id.to_owned()),
+                    );
+                } else {
+                    let mut all = UNSURE.lock().unwrap();
+                    let mine = all.entry(s.who.clone()).or_default();
+                    if mine.iter().all(|(other, _)| other != id) {
+                        mine.truncate(15);
+                        mine.push((id.to_owned(), s.pid));
+                    }
+                }
+            }
+        }
+        steps.retain(|s| s.since.elapsed() < LATE);
+    }
+    /// The page that this window shows now is from this agent, and not one of the person.
+    pub async fn shows_own(&self, who: &str, id: &str, pid: u32) -> Result<bool> {
+        let wid = number(id);
+        let pages: Vec<i64> = {
+            let all = JOURNAL.lock().unwrap();
+            let mine = all.get(who).into_iter().flatten();
+            mine.filter_map(|o| match &o.what {
+                What::Tab(w, n) if w == id => Some(*n),
+                _ => None,
+            })
+            .collect()
+        };
+        let shown = blocking(move || pages.into_iter().any(|n| native::tab_on(pid, wid, n)));
+        if shown.await? {
+            return Ok(true);
+        }
+        if !owns(who, id) {
+            return Ok(false);
+        }
+        // They can have opened a page of theirs in it.
+        if !self.look_at_tabs(id, false).await? {
+            return Ok(true);
+        }
+        let tabs = TABS.lock().unwrap().get(id).cloned();
+        let own = tabs.map(Tabs::closing).unwrap_or_default();
+        let shown = blocking(move || {
+            let n = native::tab_shown(pid, wid)?;
+            let tab = native::tab_id(n);
+            native::tab_forget(n);
+            tab
+        });
+        Ok(shown.await?.is_some_and(|tab| own.contains(&tab)))
     }
     /// Before a step that can open a page in a browser that runs.
     pub async fn pages_before(&self, who: &str, app: &str, wins: &[V]) -> Result<()> {
@@ -1805,8 +1941,25 @@ impl Engine {
             .map(|a| a.iter().map(string).collect())
             .unwrap_or_default();
         let mut wins = self.live_windows().await?;
+        self.windows_came(&wins);
         forget_gone(&wins);
-        let mine = JOURNAL.lock().unwrap().remove(&who).unwrap_or_default();
+        let mut mine = JOURNAL.lock().unwrap().remove(&who).unwrap_or_default();
+        // Only this window, before the task is over. The rest stays written down.
+        let only = string(&r["only"]);
+        let (mine, others) = if only.is_empty() {
+            (mine, vec![])
+        } else {
+            let of_it =
+                |o: &Opened| matches!(&o.what, What::Window(w) | What::Tab(w, _) if w == only);
+            let others: Vec<_> = mine.extract_if(.., |o| !of_it(o)).collect();
+            if mine.is_empty() {
+                JOURNAL.lock().unwrap().insert(who, others);
+                bail!(
+                    "Nothing was closed: you did not open window {only}. Its user did, or another agent."
+                );
+            }
+            (mine, others)
+        };
         let title = |wins: &[V], o: &Opened| match &o.what {
             What::Window(id) | What::Tab(id, _) => wins
                 .iter()
@@ -2190,8 +2343,9 @@ impl Engine {
             .lock()
             .unwrap()
             .retain(|id| wins.iter().any(|w| w["windowId"] == id.as_str()));
+        rest.reverse();
+        rest.splice(..0, others);
         if !rest.is_empty() {
-            rest.reverse();
             JOURNAL.lock().unwrap().insert(who.clone(), rest);
         }
         // What is left in a window is the user's, once no agent has anything in it any more.
@@ -2210,6 +2364,9 @@ impl Engine {
             system::ax_rest_soon();
         }
         let mut done = json!({"ok":true,"closed":closed,"asks":asks,"open":open,"kept":stay});
+        if !only.is_empty() {
+            return Ok(done);
+        }
         let seen = UNSURE.lock().unwrap().remove(&who).unwrap_or_default();
         let unsure: Vec<_> = wins
             .iter()
@@ -2476,7 +2633,7 @@ impl Engine {
         let start = Instant::now();
         while start.elapsed() < Duration::from_secs(4) {
             let address = string(&r["app"]).to_owned();
-            if blocking(move || native::go_to(pid, id, &address)).await? {
+            if blocking(move || native::go_to(pid, id, &address)).await? == Went::There {
                 return Ok(Some((w, true)));
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -3056,9 +3213,13 @@ pub mod native {
             unsafe { zoop_lead(pid, before as u32, 1) };
         }
     }
-    pub fn go_to(pid: u32, wid: usize, address: &str) -> bool {
-        std::ffi::CString::new(address)
-            .is_ok_and(|a| unsafe { zoop_go_to(pid, wid as u32, a.as_ptr()) } == 1)
+    pub fn go_to(pid: u32, wid: usize, address: &str) -> Went {
+        let to = std::ffi::CString::new(address);
+        match to.map_or(0, |a| unsafe { zoop_go_to(pid, wid as u32, a.as_ptr()) }) {
+            1 => Went::There,
+            2 => Went::Written,
+            _ => Went::Not,
+        }
     }
     pub fn new_window(pid: u32, by_name: bool) -> bool {
         unsafe { zoop_new_window(pid, by_name.into()) == 1 }

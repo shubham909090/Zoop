@@ -518,6 +518,55 @@ fn foreground(windows: &[V], target: Option<&V>) -> Result<V> {
         V::Null
     })
 }
+/// The window that a picture is wanted of, where it is not the one in front.
+fn behind<'a>(windows: &'a [V], target: Option<&V>) -> Result<Option<&'a V>> {
+    let Some(target) = target else {
+        return Ok(None);
+    };
+    let win = windows
+        .iter()
+        .find(|w| w["windowId"] == *target)
+        .context("That window is not open any more. List the windows again.")?;
+    ensure!(
+        !engine::protected(win),
+        "Protected prompt. Hand control to the owner."
+    );
+    Ok((win["focused"] != true).then_some(win))
+}
+/// A picture of one window that others may cover. It comes without bringing the window to the front,
+/// so nobody is disturbed, and nothing can be clicked by it.
+async fn alone(app: &App, win: &V, epoch: u64) -> Result<V> {
+    let id = string(&win["windowId"])
+        .strip_prefix("w-")
+        .context("Invalid window")?
+        .parse::<u32>()?;
+    let pid = win["pid"].as_u64().context("Window owner")?;
+    let (size, data) = tokio::task::spawn_blocking(move || {
+        let all = xcap::Window::all()?;
+        let win = all
+            .iter()
+            .find(|w| w.id().is_ok_and(|n| n == id) && w.pid().is_ok_and(|n| n as u64 == pid))
+            .context(
+                "This window is minimized or on another desktop, so there is no picture of it. Its text can still be read with snapshot.",
+            )?;
+        let src = win.capture_image()?;
+        let (w, h) = src.dimensions();
+        ensure!(w > 1 && h > 1, "An empty window");
+        let less = (1600.0 / w.max(h) as f64).min(1.0);
+        let side = |n: u32| ((n as f64 * less) as u32).max(1);
+        let mut img = RgbImage::new(side(w), side(h));
+        let to = (0, img.width(), img.height());
+        live::shrink::<4>(src.as_raw(), (w, h), &mut img, to)?;
+        anyhow::Ok((img.dimensions(), encode_photo(&img)?))
+    })
+    .await??;
+    let state = app.state::<State>();
+    let c = state.lock().unwrap();
+    ensure!(system::safe() && c.epoch == epoch, "Sharing changed");
+    Ok(
+        json!({"ok":true,"width":size.0,"height":size.1,"frame":uuid::Uuid::new_v4().simple().to_string(),"data":STANDARD.encode(data),"clickable":false,"windowId":win["windowId"],"note":"Only this window, which is not in front. To look at, not to click by place: use its refs."}),
+    )
+}
 pub async fn host(app: &App, r: &V, epoch: u64, engine: &engine::Engine) -> Result<V> {
     let state = app.state::<State>();
     let action = string(&r["action"]);
@@ -565,6 +614,13 @@ pub async fn host(app: &App, r: &V, epoch: u64, engine: &engine::Engine) -> Resu
     };
     let place = |w: &V| engine.place(&w["windowId"]);
     let mut destination = None;
+    if own
+        && action == "photo"
+        && let Some(target) = behind(&windows, r.get("windowId"))?
+    {
+        state.lock().unwrap().capture.frame = None;
+        return alone(app, target, epoch).await;
+    }
     let win = if still {
         foreground(&windows, r.get("windowId"))?
     } else {
@@ -925,6 +981,17 @@ fn fallback_target() -> Result<()> {
     ] {
         assert!(foreground(wrong.as_array().unwrap(), Some(&target)).is_err());
     }
+    // One that others cover has a picture of its own, and a protected one or none has not.
+    let rows = [
+        json!({"windowId":"w-1","app":"Browser","pid":42}),
+        json!({"windowId":"w-2","focused":true,"app":"Notes","pid":7}),
+        json!({"windowId":"w-3","app":"SecurityAgent","pid":9}),
+    ];
+    assert_eq!(behind(&rows, Some(&target))?, Some(&rows[0]));
+    assert_eq!(behind(&rows, Some(&json!("w-2")))?, None);
+    assert_eq!(behind(&rows, None)?, None);
+    assert!(behind(&rows, Some(&json!("w-3"))).is_err());
+    assert!(behind(&rows, Some(&json!("w-4"))).is_err());
     Ok(())
 }
 

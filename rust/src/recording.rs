@@ -121,7 +121,10 @@ pub async fn receive(app: &App, role: Role, r: &V) -> Result<V> {
                     .iter()
                     .all(|k| (1..=1920).contains(&first[*k].as_u64().unwrap_or(0)))
         );
-        result = json!({"ok":true,"frame":id,"width":first["width"],"height":first["height"],"clickable":first["clickable"]==true,"windowId":first["windowId"],"jpeg":first["data"]})
+        result = json!({"ok":true,"frame":id,"width":first["width"],"height":first["height"],"clickable":first["clickable"]==true,"windowId":first["windowId"],"jpeg":first["data"]});
+        if let Some(note) = first["note"].as_str() {
+            result["note"] = json!(note);
+        }
     } else {
         let count = first["parts"].as_u64().context("Missing clip length")?;
         ensure!((1..=22).contains(&count) && (samples || video_extension(&bytes).is_ok()));

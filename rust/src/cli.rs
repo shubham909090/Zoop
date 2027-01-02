@@ -103,6 +103,60 @@ fn shorthand() -> Result<()> {
     assert!(batch(&["focus", "w-1"].repeat(13)).is_err());
     Ok(())
 }
+/// What the environment of this command says. The tests are in no session of anybody.
+fn said(name: &str) -> Option<String> {
+    let said = std::env::var(name).ok()?;
+    (!cfg!(test) || name == "ZOOP_AGENT").then_some(said)
+}
+/// Who this command is from. Agents that gave no name are still not one and the same: each
+/// conversation has a number of its own, and so has each tab of a terminal. Without that two of them
+/// would work in one window, and each would close what the other opened.
+fn this_agent(said: impl Fn(&str) -> Option<String>) -> Option<String> {
+    if let Some(name) = said("ZOOP_AGENT") {
+        return Some(name);
+    }
+    // Only numbers that stay the same from one command to the next.
+    const SESSIONS: [(&str, &str); 10] = [
+        ("CODEX_THREAD_ID", "codex"),
+        ("CODEX_SESSION_ID", "codex"),
+        ("CLAUDE_CODE_SESSION_ID", "claude"),
+        ("T3CODE_THREAD_ID", "agent"),
+        ("TMUX_PANE", "terminal"),
+        ("ITERM_SESSION_ID", "terminal"),
+        ("TERM_SESSION_ID", "terminal"),
+        ("WT_SESSION", "terminal"),
+        ("KITTY_WINDOW_ID", "terminal"),
+        ("WEZTERM_PANE", "terminal"),
+    ];
+    // One that another one started has the numbers of both.
+    let has: Vec<_> = SESSIONS
+        .iter()
+        .filter_map(|(key, kind)| Some((kind, said(key).filter(|v| !v.is_empty())?)))
+        .collect();
+    let (kind, _) = has.first()?;
+    let all: Vec<&str> = has.iter().map(|(_, v)| v.as_str()).collect();
+    let mark = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(all.join(" ")));
+    Some(format!("{kind}-{}", &mark[..6]))
+}
+#[test]
+fn each_conversation_is_an_agent_of_its_own() {
+    let of = |all: &[(&str, &str)]| {
+        this_agent(|k| {
+            let one = all.iter().find(|(key, _)| *key == k);
+            one.map(|(_, v)| v.to_string())
+        })
+    };
+    let a = of(&[("CLAUDE_CODE_SESSION_ID", "1")]).unwrap();
+    assert!(a.starts_with("claude-") && a.len() == 13, "{a}");
+    assert_eq!(of(&[("CLAUDE_CODE_SESSION_ID", "1")]).unwrap(), a);
+    assert_ne!(of(&[("CLAUDE_CODE_SESSION_ID", "2")]).unwrap(), a);
+    // One that Claude started is not Claude.
+    let inner = of(&[("CLAUDE_CODE_SESSION_ID", "1"), ("CODEX_THREAD_ID", "9")]).unwrap();
+    assert!(inner.starts_with("codex-") && inner != a);
+    let named = [("ZOOP_AGENT", "web"), ("CODEX_THREAD_ID", "9")];
+    assert_eq!(of(&named).as_deref(), Some("web"));
+    assert_eq!(of(&[("TERM_SESSION_ID", "")]), None);
+}
 fn with_worker(mut req: V, name: Option<&str>) -> Result<V> {
     // A text of several lines goes into the box as lines. A box of one line takes none of it. With
     // tabs it is a table, in an app that has them.
@@ -119,20 +173,20 @@ fn with_worker(mut req: V, name: Option<&str>) -> Result<V> {
     if req["on"].is_string() {
         req["request"] = with_worker(req["request"].take(), name)?;
     } else if req["kind"] == "engine" && req["request"].get("agent").is_none() {
-        let env = std::env::var("ZOOP_AGENT").ok();
-        if let Some(agent) = name.or(env.as_deref()) {
+        let own = this_agent(said);
+        if let Some(agent) = name.or(own.as_deref()) {
             ensure!(!agent.is_empty(), "Expected agent name");
             req["request"]["agent"] = json!(agent);
         }
     } else if matches!(string(&req["kind"]), "routine" | "device") {
-        let env = std::env::var("ZOOP_AGENT").ok();
+        let own = this_agent(said);
         let of = match req["kind"] == "routine" {
             true => &mut req,
             false => &mut req["command"],
         };
         if of["kind"] == "routine"
             && of.get("agent").is_none()
-            && let Some(agent) = name.or(env.as_deref())
+            && let Some(agent) = name.or(own.as_deref())
         {
             of["agent"] = json!(agent);
         }
@@ -268,6 +322,23 @@ fn follow_and_routines_on_the_command_line() -> Result<()> {
     ] {
         assert!(of(bad).is_err(), "{bad:?}");
     }
+    Ok(())
+}
+#[test]
+fn the_same_tab_and_one_window() -> Result<()> {
+    let of = |words: &[&str]| parse(&words.iter().map(|w| w.to_string()).collect::<Vec<_>>());
+    let r = of(&["--agent", "web", "go", "w-7", "https://example.com/a?b=1"])?;
+    assert_eq!(
+        r["request"],
+        json!({"op":"launch","windowId":"w-7","app":"https://example.com/a?b=1","agent":"web"})
+    );
+    assert_eq!(of(&["go", "w-7", "back"])?["request"]["app"], "back");
+    assert!(of(&["go", "https://example.com"]).is_err());
+    let r = of(&["window", "close", "w-7"])?;
+    assert_eq!(
+        (&r["request"]["op"], &r["request"]["only"]),
+        (&json!("tidy"), &json!("w-7"))
+    );
     Ok(())
 }
 #[test]
@@ -508,7 +579,7 @@ fn parse_command(args: &[String]) -> Result<V> {
         "window" if a.first() == Some(&"quit") => {
             a.len() == 3 && !a[2].starts_with("--") && !a[2].trim().is_empty()
         }
-        "window" | "press" => a.len() == 2 && !a.iter().any(|arg| arg.starts_with("--")),
+        "window" | "press" | "go" => a.len() == 2 && !a.iter().any(|arg| arg.starts_with("--")),
         "type" => a.len() >= 2,
         "scroll" => (2..=3).contains(&a.len()) || a.len() > 3 && a[1] == "to",
         "snapshot" => {
@@ -670,6 +741,17 @@ fn parse_command(args: &[String]) -> Result<V> {
                 _ => "app",
             }] = json!(a.join(" "));
             cmd
+        }
+        // Another page in the same tab.
+        "go" => {
+            r["windowId"] = json!(a_window(get(0)?)?);
+            r["app"] = json!(get(1)?);
+            "launch"
+        }
+        "window" if a[0] == "close" => {
+            r["action"] = json!("close");
+            r["only"] = json!(a_window(get(1)?)?);
+            "tidy"
         }
         "window" => {
             r["action"] = json!(get(0)?);

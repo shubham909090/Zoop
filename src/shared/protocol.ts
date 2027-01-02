@@ -166,7 +166,7 @@ export function describeRequest(r: EngineRequest): string {
     case 'shell': return r.action==='line' ? commandSummary('Interactive',r.line??'') : 'Interactive terminal · ' + r.action;
     case 'files': return r.action === 'list' ? 'Files · list' : 'Files · ' + r.action + ' ' + (r.path ?? '').split(/[/\\]/).pop();
     case 'tidy': return r.action==='note' ? 'A window came up' : 'Close what the agent opened';
-    case 'launch': return 'Open ' + r.app.split(/[?#]/)[0];
+    case 'launch': return (r.windowId ? 'Go to ' : 'Open ') + r.app.split(/[?#]/)[0];
     case 'flow': return 'Flow · '+r.steps.map(s=>s.op).join(' → ');
     case 'batch': return 'Sequence · ' + r.steps.map(step => step.op).join(' → ');
     case 'window': return r.action==='quit'?'Request quit · '+r.expectedApp:'Window · ' + r.action + ' ' + r.windowId;

@@ -227,6 +227,299 @@ pub fn field_inside(tree: &V) -> HashMap<String, String> {
     }
     out
 }
+/// A control is of the kind that was asked for: "button" is a menu button too, and "tab" no table.
+pub fn role_fits(role: &str, asked: &str) -> bool {
+    let role = role.to_lowercase();
+    match asked {
+        "tab" => role == "tab",
+        part => role.contains(part),
+    }
+}
+#[test]
+fn a_tab_is_no_table() {
+    assert!(role_fits("tab", "tab") && !role_fits("table", "tab") && !role_fits("tablist", "tab"));
+    assert!(role_fits("menubutton", "button") && role_fits("Button", "button"));
+    assert!(role_fits("link", ""));
+}
+/// What a dropdown or a box shows: what is in it, else what it is called.
+pub fn shows(n: &V) -> String {
+    let words = ["value", "name"].map(|k| string(&n[k]).trim().to_owned());
+    words
+        .into_iter()
+        .find(|s| !s.is_empty())
+        .unwrap_or_default()
+}
+/// The options of a dropdown that the system draws are in it, and one that is closed has its choice.
+#[cfg(target_os = "macos")]
+pub fn has_options(tree: &V) -> bool {
+    let mut all = vec![];
+    all_in(tree, &mut all);
+    all.iter()
+        .any(|n| matches!(string(&n["role"]), "menuitem" | "option"))
+}
+/// It can be typed in.
+pub fn takes_text(n: &V) -> bool {
+    let has = |k: &str, what: &str| {
+        let all = n[k].as_array();
+        all.is_some_and(|a| a.iter().any(|a| a == what))
+    };
+    has("available_actions", "SetValue") && !has("states", "readonly")
+}
+/// Something that came up in a page: what it says, its ref, and whether it is in a menu. A menu
+/// does things, and what it hangs on goes on saying the same.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Came {
+    pub says: String,
+    pub at: String,
+    pub menu: bool,
+}
+/// What can be pressed now and was not there before. A list of a page can be anywhere in it.
+pub fn came(before: &V, now: &V) -> Vec<Came> {
+    fn kind(n: &V) -> (String, String) {
+        (role(n), says(n))
+    }
+    fn go(n: &V, old: &mut HashMap<(String, String), usize>, within: &str, out: &mut Vec<Came>) {
+        for c in n["children"].as_array().into_iter().flatten() {
+            let (what, words) = kind(c);
+            let mut inner = within;
+            if let Some(left) = old
+                .get_mut(&(what.clone(), words.clone()))
+                .filter(|n| **n > 0)
+            {
+                *left -= 1;
+            } else if let Some(at) = c["ref_id"].as_str().filter(|_| !words.is_empty())
+                // The words of a button are not one more.
+                && within != words
+                && !matches!(what.as_str(), "list" | "listbox" | "menu" | "webarea" | "group")
+            {
+                let menu = what.starts_with("menuitem");
+                out.push(Came {
+                    says: words.clone(),
+                    at: at.to_owned(),
+                    menu,
+                });
+                inner = &words;
+            }
+            go(c, old, inner, out);
+        }
+    }
+    let mut all = vec![];
+    all_in(before, &mut all);
+    let mut old = HashMap::new();
+    for n in all {
+        *old.entry(kind(n)).or_insert(0) += 1;
+    }
+    let mut out = vec![];
+    go(now, &mut old, "", &mut out);
+    out
+}
+/// All that is in a text box.
+pub fn box_text(tree: &V) -> String {
+    let own = string(&tree["value"]);
+    if !own.trim().is_empty() {
+        return own.to_owned();
+    }
+    let mut all = vec![];
+    all_in(tree, &mut all);
+    let texts = all.iter().filter(|n| role(n) == "statictext");
+    texts.map(|n| says(n)).collect::<Vec<_>>().join("\n")
+}
+/// The first line of a text, or the first words of one that is long, and the rest.
+pub fn first_words(text: &str) -> Option<(&str, &str)> {
+    let line = text.find('\n').unwrap_or(text.len());
+    let most = text.char_indices().nth(80).map_or(text.len(), |(at, _)| at);
+    let at = match line <= most {
+        true => line,
+        // In the middle of a word it could be completed.
+        false => text[..most].rfind(' ').map_or(most, |at| at + 1),
+    };
+    (!text[..at].trim().is_empty()).then(|| text.split_at(at))
+}
+/// Where the text of a box is not what was asked for: some words of both from there on. Spaces and
+/// lines count for nothing, and neither do the signs that an editor makes of others.
+pub fn differs(asked: &str, has: &str) -> Option<(String, String)> {
+    // A list does not tell its numbers, and a text that only looks like one does.
+    apart(asked, has, true).and_then(|_| apart(asked, has, false))
+}
+fn apart(asked: &str, has: &str, lists: bool) -> Option<(String, String)> {
+    let plain = |text: &str| {
+        static MARK: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            regex::Regex::new(r"(?m)^[ \t\u{a0}]*\d{1,3}[.)][ \t\u{a0}]+").unwrap()
+        });
+        let marks: Vec<_> = MARK
+            .find_iter(text)
+            .filter(|_| lists)
+            .map(|m| m.range())
+            .collect();
+        let mut out: Vec<(char, usize)> = vec![];
+        for (at, c) in text.char_indices() {
+            if marks.iter().any(|m| m.contains(&at)) {
+                continue;
+            }
+            let c = match c {
+                '‘' | '’' | '‚' | '‛' | '′' => '\'',
+                '“' | '”' | '„' | '«' | '»' | '″' => '"',
+                '…' => '.',
+                '-' | '–' | '—' | '−' | '‑' | '*' | '•' | '◦' | '▪' => continue,
+                '\u{fffc}' | '\u{200b}'..='\u{200f}' | '\u{feff}' => continue,
+                c if c.is_whitespace() || c.is_control() => continue,
+                c => c,
+            };
+            // Three dots become one sign.
+            if c == '.' && out.last().is_some_and(|(l, _)| *l == c) {
+                continue;
+            }
+            out.push((c, at));
+        }
+        out
+    };
+    let (a, b) = (plain(asked), plain(has));
+    let same = a.iter().zip(&b).take_while(|(a, b)| a.0 == b.0).count();
+    // A long one is not always told to its end.
+    if same == a.len() && same == b.len() || same == b.len() && same > 1000 {
+        return None;
+    }
+    let from = |text: &str, all: &[(char, usize)]| {
+        let at = all.get(same.saturating_sub(12)).map_or(text.len(), |c| c.1);
+        let words: String = text[at..].chars().take(60).collect();
+        words.replace('\n', "⏎")
+    };
+    Some((from(asked, &a), from(has, &b)))
+}
+#[test]
+fn a_box_holds_what_was_asked_for() {
+    let asked = "Hello,\n\nThank you - it's \"fine\"...\n\n1. About me\n- a list\nBye";
+    for same in [
+        asked,
+        "Hello,\nThank you – it’s “fine”…\nAbout me\na list\nBye\n",
+        "Hello,\u{a0} Thank you -- it's \"fine\"...\n1. About me\n• a list\n\u{200b}Bye",
+        // An editor can tell a line in pieces.
+        "Hello,\nThank you\n - it's \"fine\"...\n1. About me\na list\nBye",
+    ] {
+        assert_eq!(differs(asked, same), None, "{same}");
+    }
+    // The comma of the first line went to the end.
+    let moved = "\nHello\n\nThank you - it's \"fine\"...\n\n1. About me\n- a list\nBye,";
+    let (a, b) = differs(asked, moved).unwrap();
+    assert!(
+        a.starts_with("Hello,") && b.starts_with("Hello⏎"),
+        "{a} {b}"
+    );
+    assert!(differs("Hello", "Hell").is_some() && differs("Hello", "Hello there").is_some());
+    assert_eq!(first_words(asked).unwrap().0, "Hello,");
+    assert_eq!(first_words("\nHello"), None);
+    let (first, rest) = {
+        let long = "word ".repeat(40);
+        let (a, b) = first_words(&long).unwrap();
+        (a.to_owned(), b.to_owned())
+    };
+    assert!(first.len() == 80 && first.len() + rest.len() == 200);
+}
+/// The one of these that is meant: the same words, or the only one that begins with them. Err: the
+/// same words are there more than once.
+pub fn one_option(has: &[Came], option: &str) -> Result<Option<Came>, Vec<String>> {
+    let low = |s: &str| {
+        s.split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase()
+    };
+    let want = low(option);
+    let same: [&dyn Fn(&str) -> bool; 3] = [&|s| s == option, &|s| low(s) == want, &|s| {
+        let rest = low(s);
+        let rest = rest.strip_prefix(&want);
+        rest.is_some_and(|r| r.starts_with(|c: char| !c.is_alphanumeric()))
+    }];
+    for (i, same) in same.iter().enumerate() {
+        let fits: Vec<_> = has.iter().filter(|c| same(&c.says)).collect();
+        match fits.as_slice() {
+            [] => {}
+            [one] => return Ok(Some((*one).clone())),
+            // Several that only begin like it: the one that asks can say more.
+            _ if i == 2 => return Ok(None),
+            several => return Err(several.iter().map(|c| c.says.clone()).collect()),
+        }
+    }
+    Ok(None)
+}
+/// It shows this choice. Some say more than the choice: "Role: Editor".
+pub fn like(says: &str, name: &str) -> bool {
+    let low = |s: &str| {
+        s.split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase()
+    };
+    let (says, name) = (low(says), low(name));
+    !name.is_empty() && says.contains(&name)
+}
+/// How many boxes and buttons of a page say this.
+pub fn dropdown_says(tree: &V, name: &str) -> usize {
+    let mut all = vec![];
+    all_in(tree, &mut all);
+    let of = |n: &&&V| {
+        matches!(
+            role(n).as_str(),
+            "combobox" | "button" | "menubutton" | "textfield"
+        ) && like(&shows(n), name)
+    };
+    all.iter().filter(of).count()
+}
+#[test]
+fn the_list_that_a_page_draws() {
+    let node = |role: &str, name: &str, at: &str, children: Vec<V>| {
+        let at = match at {
+            "" => V::Null,
+            at => json!(at),
+        };
+        json!({"role":role,"name":name,"ref_id":at,"children":children})
+    };
+    let page = |more: Vec<V>| {
+        let mut all = vec![
+            node("combobox", "Expiration", "@1", vec![]),
+            node("button", "90 Days", "@2", vec![]),
+        ];
+        all.extend(more);
+        node("webarea", "Tokens", "", all)
+    };
+    let list = node(
+        "list",
+        "",
+        "@3",
+        vec![
+            node("statictext", "30 Days", "@4", vec![]),
+            node(
+                "button",
+                "90 Days",
+                "@5",
+                vec![node("statictext", "90 Days", "@6", vec![])],
+            ),
+            node("statictext", "90 Days or more", "@7", vec![]),
+        ],
+    );
+    let has = came(&page(vec![]), &page(vec![list]));
+    // The button that was there before is none of them, and the words of one are not another one.
+    let at: Vec<_> = has.iter().map(|c| c.at.as_str()).collect();
+    assert_eq!(at, ["@4", "@5", "@7"]);
+    assert_eq!(one_option(&has, "90 days").unwrap().unwrap().at, "@5");
+    assert_eq!(one_option(&has, "45 Days"), Ok(None));
+    let of = |says: &str, at: &str| Came {
+        says: says.into(),
+        at: at.into(),
+        menu: false,
+    };
+    let cities = [
+        of("Pune, Maharashtra, India", "@1"),
+        of("Mumbai, India", "@2"),
+    ];
+    assert_eq!(one_option(&cities, "Pune").unwrap().unwrap().at, "@1");
+    // Not a longer word, and not one of two.
+    assert_eq!(one_option(&[of("Puneet", "@1")], "Pune"), Ok(None));
+    let two = [of("Pune, India", "@1"), of("Pune (City)", "@2")];
+    assert_eq!(one_option(&two, "Pune"), Ok(None));
+    assert!(one_option(&[of("Yes", "@1"), of("Yes", "@2")], "Yes").is_err());
+    assert!(like("Role: Editor", "editor") && !like("180 Days", "90 Days"));
+}
 /// There is something in it that is a part of its own.
 pub fn has_parts(tree: &V) -> bool {
     let inside = tree["children"].as_array();

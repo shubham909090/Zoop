@@ -189,9 +189,9 @@ export const TOOLS: ToolSpec[] = [
     toRequest: (a) => ({ kind: 'routine', ...a }),
   },
   {
-    name: 'remote_launch', description: 'Open a locally installed app by display name. For separate browser workspaces use Chrome guest 1 through Chrome guest 4, a different number per worker. Verify the new window and claim it. No paths or arguments. Needs interact. Opens behind the window the person works in, unless show is true. Check remote_windows for the result.',
-    inputSchema: {type:'object', properties:{app:s('Example: Gaurav POS Hub or Calculator'),show:b('The person wants to look at it: put it in front')}, required:['app'], additionalProperties:false},
-    toRequest: a => pick('launch', a, ['app','show']),
+    name: 'remote_launch', description: 'Open a locally installed app by display name. For separate browser workspaces use Chrome guest 1 through Chrome guest 4, a different number per worker. Verify the new window and claim it. No paths or arguments. Needs interact. Opens behind the window the person works in, unless show is true. Check remote_windows for the result. With windowId it goes to another page in the same tab of a browser window you opened, instead of one more tab.',
+    inputSchema: {type:'object', properties:{app:s('Example: Gaurav POS Hub or Calculator, or a web address. With windowId also back, forward or reload'),windowId:s('Your browser window, to stay in the same tab'),show:b('The person wants to look at it: put it in front')}, required:['app'], additionalProperties:false},
+    toRequest: a => pick('launch', a, ['app','show','windowId']),
   },
   {
     name: 'remote_surface', description: 'Open a visible system panel on Windows, or notification-center on macOS. Needs interact and may move focus. Snapshot the returned windowId directly, even if missing from remote_windows. If absent, list windows.',
@@ -251,8 +251,8 @@ export const TOOLS: ToolSpec[] = [
   },
   {
     name:'remote_tidy',description:'Last step of a task: closes the tabs, windows and apps your agent label opened there, never those of the person or another worker. Returns closed, open (left on purpose), asks (it asks whether to save: answer it, then call again) and unsure (came up in another app meanwhile: close it only if a step of yours opened it). Needs interact and a host with 0.8.1 or later.',
-    inputSchema:{type:'object',properties:{keep:s('Name of an app or window to leave open')},additionalProperties:false},
-    toRequest:a=>pick('tidy',{action:'close',keep:a.keep},['action','keep']),
+    inputSchema:{type:'object',properties:{keep:s('Name of an app or window to leave open'),only:s('One window you opened, to close only that before you are done')},additionalProperties:false},
+    toRequest:a=>pick('tidy',{action:'close',keep:a.keep,only:a.only},['action','keep','only']),
   },
   {
     name:'remote_flow',

@@ -93,7 +93,7 @@ zoop --agent browser team release
 zoop --agent editor team release
 ```
 
-Set `ZOOP_AGENT` per worker or pass `--agent` every time. For local work put `here` or `local` before `--agent`. A worker using a window automatically holds it for 20 idle seconds. Explicit claims last 90 idle seconds. Use `team claim w-1 --wait 15000` with a name to wait up to 15 seconds. On success, read fresh state before acting. A claim never replays input.
+On this computer every conversation and terminal is a worker of its own by itself. Several workers in one conversation: set `ZOOP_AGENT` per worker or pass `--agent` every time. For local work put `here` or `local` before `--agent`. A worker using a window automatically holds it for 20 idle seconds. Explicit claims last 90 idle seconds. Use `team claim w-1 --wait 15000` with a name to wait up to 15 seconds. On success, read fresh state before acting. A claim never replays input.
 
 Each MCP process has its own default name. Use explicit names for siblings sharing one bridge. Use `remote_session({team:"status"})` to check support. Update the helper and client before assigning work. For separate interactive shells, update the host too. Remote session commands must be enabled. Up to four shells can run, one per name. Close each with its own ID. Shells share the same user and files. A `job:label` reserves a task by agreement. It cannot enforce file locks.
 

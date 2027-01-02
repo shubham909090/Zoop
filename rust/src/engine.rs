@@ -108,6 +108,9 @@ async fn choose(id: &str, option: &str, cancel: watch::Receiver<bool>) -> Result
             "steps": [{"mechanism":"semantic_api","outcome":"succeeded","label":"SelectionItem"}],
             "disposition": {"delivery": if seen { "delivered_verified" } else { "delivered_unverified" }},
         })),
+        Ok(crate::windows::Choice::Missing(has)) if has.is_empty() => {
+            no("NO_LIST", "It opened, and there is no list in it.".into())
+        }
         Ok(crate::windows::Choice::Missing(has)) => {
             let all: Vec<_> = has.iter().take(40).map(|o| clip(&json!(o))).collect();
             let m = format!("It has no such option. It has: {}.", all.join(", "));
@@ -192,6 +195,15 @@ fn window_number(id: &str) -> Option<usize> {
 fn not_begun(e: &anyhow::Error) -> bool {
     e.downcast_ref::<InputRefusal>()
         .is_some_and(|e| e.0["disposition"]["delivery"] == "not_delivered")
+}
+/// A dropdown that still says something else did not take the choice, whatever the press said.
+fn not_chosen(says: &str, name: &str) -> Result<()> {
+    ensure!(
+        says.is_empty() || rows::like(says, name),
+        "\"{name}\" was pressed in the list, and the dropdown still says \"{}\". Read the window before you try again. (NOT_CHOSEN)",
+        clip(&json!(says))
+    );
+    Ok(())
 }
 fn timed_out(e: &anyhow::Error) -> bool {
     e.downcast_ref::<InputRefusal>()
@@ -716,6 +728,9 @@ struct Window {
     drawn: HashMap<String, bool>,
     /// The items of a list that were chosen when it was read, by ref.
     chosen: HashSet<String>,
+    /// The box that a text was put into last, until anything else is done here. The cursor need not
+    /// be in it, and a return that comes next is for it.
+    wrote: Option<String>,
     /// The cells of a spreadsheet, by ref.
     cells: HashMap<String, rows::Cell>,
     /// The buttons of a filter in Excel, by ref, with their cells.
@@ -2166,13 +2181,7 @@ impl Engine {
         } else {
             &root
         };
-        let says = |n: &V| {
-            ["value", "name"]
-                .iter()
-                .map(|k| string(&n[*k]).trim().to_owned())
-                .find(|s| !s.is_empty())
-                .unwrap_or_default()
-        };
+        let says = rows::shows;
         let pid = u32::try_from(owner.0)?;
         // A menu takes the keyboard of the app in front, and nothing is sent when none is open.
         let key = async |k: &'static str| -> Result<()> {
@@ -2183,6 +2192,18 @@ impl Engine {
             })
             .await?;
             Ok(())
+        };
+        // A dropdown that the page makes by itself has its list anywhere in the page, and none of it
+        // is there before. In a long page that takes a moment to read.
+        let all = async || -> Result<V> {
+            let args = ["snapshot", selector, "--timeout-ms=6000"];
+            Ok(self.desktop(home, &args, "").await?["tree"].take())
+        };
+        let closed = look(&root).await.unwrap_or_default();
+        let made = owner.1 != "Safari" && !closed.is_null() && !rows::has_options(&closed);
+        let before = match made {
+            true => all().await.ok(),
+            false => None,
         };
         self.check()?;
         let open = ["click", reference, "--timeout-ms=4000", "--headed"];
@@ -2196,6 +2217,12 @@ impl Engine {
             }
             // It can have been clicked all the same, and once more would close it again.
             Err(e) => unsure = Some(e),
+        }
+        if let Some(before) = before {
+            let one = (reference, root.as_str(), option.trim());
+            return Box::pin(self.choose_drawn(home, selector, one, &before, &closed))
+                .await
+                .map(Some);
         }
         let mut has: Vec<(String, String)> = vec![];
         for _ in 0..10 {
@@ -2266,18 +2293,202 @@ impl Engine {
                 break;
             }
         }
+        if !seen && let Ok(now) = look(&root).await {
+            not_chosen(&rows::shows(&now), name)?;
+        }
         Ok(Some(json!({
             "steps": [{"mechanism":"semantic_api","outcome":"succeeded","label":"menu choice"}],
             "disposition": {"delivery": if seen { "delivered_verified" } else { "delivered_unverified" }},
         })))
     }
+    /// The same in a list that the page draws: what came up in the page with that click.
+    /// `closed`: the dropdown before it.
+    async fn choose_drawn(
+        &self,
+        home: &Path,
+        selector: &str,
+        (reference, root, option): (&str, &str, &str),
+        before: &V,
+        closed: &V,
+    ) -> Result<V> {
+        let all = async || -> Result<V> {
+            let args = ["snapshot", selector, "--timeout-ms=6000"];
+            Ok(self.desktop(home, &args, "").await?["tree"].take())
+        };
+        let start = Instant::now();
+        let mut typed = false;
+        let mut has = vec![];
+        let one = loop {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            self.check()?;
+            if let Ok(now) = all().await {
+                has = rows::came(before, &now);
+            }
+            match rows::one_option(&has, option) {
+                Ok(Some(one)) => break one,
+                Ok(None) => {}
+                Err(several) => bail!(
+                    "Its list is open and has several like that: {}. Nothing was chosen. Give one of them in full.",
+                    several.join(", ")
+                ),
+            }
+            // One that fetches its list takes a moment.
+            let patience = if typed { 2500 } else { 900 };
+            if start.elapsed() < Duration::from_millis(patience) {
+                continue;
+            }
+            // A box that is typed in shows only what fits what is typed.
+            if !typed && rows::takes_text(closed) {
+                typed = true;
+                let write = ["set-value", reference, "--stdin", "--timeout-ms=3000"];
+                if self.desktop(home, &write, option).await.is_ok() {
+                    continue;
+                }
+            }
+            let names: Vec<_> = has.iter().take(40).map(|c| c.says.as_str()).collect();
+            let what = match names.is_empty() {
+                true => "No list came up. Read the window to see what the click did.".to_owned(),
+                false => format!(
+                    "Its list is open now and does not have that. It has: {}. Choose one of these, or press escape.",
+                    names.join(", ")
+                ),
+            };
+            return Err(InputRefusal(json!({
+                "code": "ELEMENT_NOT_FOUND",
+                "message": format!("Nothing was chosen. {what}"),
+                "disposition": {"delivery": "not_delivered", "retry": "safe"},
+            }))
+            .into());
+        };
+        self.check()?;
+        let (name, item) = (one.says, one.at);
+        let press = ["click", &item, "--timeout-ms=3000"];
+        if let Err(e) = self.desktop(home, &press, "").await {
+            if !not_begun(&e) {
+                return Err(e);
+            }
+            self.bring_into_view(home, &item, true).await;
+            self.check()?;
+            let press = ["click", &item, "--timeout-ms=3000", "--headed"];
+            self.desktop(home, &press, "").await?;
+        }
+        // The dropdown says it now, or the page drew another one in its place that does.
+        let was = rows::shows(closed);
+        let (mut seen, mut last) = (false, None);
+        for _ in 0..8 {
+            tokio::time::sleep(Duration::from_millis(120)).await;
+            let args = ["snapshot", selector, root, "--timeout-ms=2500"];
+            if let Ok(mut now) = self.desktop(home, &args, "").await {
+                let says = rows::shows(&now["tree"].take());
+                seen = says != was && rows::like(&says, &name);
+                last = Some(says);
+            } else if let Ok(now) = all().await {
+                seen = rows::dropdown_says(&now, &name) > rows::dropdown_says(before, &name);
+            }
+            if seen || was == name {
+                break;
+            }
+        }
+        // A menu does something, and its button goes on saying the same.
+        if !seen && !one.menu && last.as_ref() == Some(&was) {
+            not_chosen(&was, &name)?;
+        }
+        Ok(json!({
+            "steps": [{"mechanism":"semantic_api","outcome":"succeeded","label":"list choice"}],
+            "disposition": {"delivery": if seen { "delivered_verified" } else { "delivered_unverified" }},
+        }))
+    }
     /// The window a page was opened in, once the page is there.
-    async fn page_shown(&self, address: &str, w: &V, own: bool) -> Result<V> {
+    async fn page_shown(&self, address: &str, was: &V, own: bool) -> Result<V> {
+        let w = was;
         let (url, loaded) = self.page_ready(w, own).await?;
+        // It had no name yet when its window came up.
+        let now = self.live_windows().await.unwrap_or_default();
+        let w = now.iter().find(|n| n["windowId"] == w["windowId"]);
+        let w = w.unwrap_or(was);
         Ok(
             json!({"ok":true,"app":address,"windows":[w],"window":w,"url":url,"loaded":loaded,
             "next":if loaded {"The page is open in this browser window. Read it."} else {"The page opened in this browser window and is still loading."}}),
         )
+    }
+    /// Another page in the same tab, in a window of this agent: an address, or back, forward and
+    /// reload. Otherwise every page would be one more tab.
+    async fn go(&self, r: &V) -> Result<V> {
+        let (id, to) = (string(&r["windowId"]), string(&r["app"]));
+        let keys = match (to, cfg!(target_os = "macos")) {
+            ("back", true) => "cmd+[",
+            ("back", false) => "alt+left",
+            ("forward", true) => "cmd+]",
+            ("forward", false) => "alt+right",
+            ("reload", true) => "cmd+r",
+            ("reload", false) => "ctrl+r",
+            _ => "",
+        };
+        ensure!(
+            !keys.is_empty() || crate::validation::web_address(to),
+            "Give a full web address starting with https://, or back, forward or reload. Nothing was done."
+        );
+        let wins = self.read_list().await?;
+        let w = unique(&wins, id)?;
+        ensure!(
+            browser(string(&w["app"])) && !protected(w),
+            "That is not the window of a browser. Nothing was done."
+        );
+        let pid = u32::try_from(w["pid"].as_u64().unwrap_or(0))?;
+        let wid = crate::tidy::number(id);
+        ensure!(
+            self.shows_own(string(&r["for"]), id, pid).await?,
+            "The page in that window is not yours: its user opened it, or another agent. Nothing was done. Open yours with launch, it gets a window of its own."
+        );
+        let page = async || {
+            let at = system::answer(move || crate::tidy::native::page(pid, wid)).await;
+            at.ok().flatten().unwrap_or_default()
+        };
+        let (was, _) = page().await;
+        self.check()?;
+        self.pause().await?;
+        let went = match keys.is_empty() {
+            false => crate::tidy::Went::Written,
+            true => {
+                let to = to.to_owned();
+                let go = move || {
+                    let _own = crate::tidy::Own::new();
+                    crate::tidy::native::go_to(pid, wid, &to)
+                };
+                system::answer(go).await?
+            }
+        };
+        ensure!(
+            went != crate::tidy::Went::Not,
+            "This browser does not let its address bar be written to. Nothing was done. Open the page with launch instead."
+        );
+        if went == crate::tidy::Went::Written {
+            let mut press =
+                json!({"op":"press","windowId":id,"key":if keys.is_empty() {"return"} else {keys}});
+            if r["for"].is_string() {
+                press["for"] = r["for"].clone();
+            }
+            Box::pin(self.one_inner(&press)).await?;
+        }
+        // The old page is there until the new one answers.
+        let start = Instant::now();
+        let mut moved = false;
+        while !moved && start.elapsed() < Duration::from_secs(4) {
+            tokio::time::sleep(Duration::from_millis(80)).await;
+            self.check()?;
+            let (at, loaded) = page().await;
+            moved = at != was || !loaded;
+        }
+        // To reload, or to go where it is already, can be over before anybody looks.
+        ensure!(
+            moved || !keys.is_empty() || crate::tidy::same_page(&was, to),
+            "The window still shows {was}. Read it: it can ask something before it leaves the page. (NOT_MOVED)"
+        );
+        let mut done = self.page_shown(to, w, false).await?;
+        if done["loaded"] == true {
+            done["next"] = json!("The page is open in the same tab. Read the window.");
+        }
+        Ok(done)
     }
     async fn open_address(&self, address: &str, within: &str, r: &V) -> Result<V> {
         ensure!(
@@ -2557,7 +2768,9 @@ impl Engine {
         }
         done
     }
-    /// Types the text over all that is in the box, as a person does. The page hears of that.
+    /// Types the text over all that is in the box, as a person does. The page hears of that. Its
+    /// editor can move the cursor while the first words come in, and then some of them end up
+    /// somewhere else. So the box is read afterwards, and what is wrong is typed once more, slowly.
     async fn by_keys(&self, r: &V, id: &str, reference: &str) -> Result<V> {
         let press = |more: V| {
             let mut p = r.clone();
@@ -2572,17 +2785,69 @@ impl Engine {
             p
         };
         let all = ["ctrl+a", "cmd+a"][usize::from(cfg!(target_os = "macos"))];
-        self.one_inner(&press(json!({"key":all,"into":reference})))
-            .await?;
         let text = string(&r["text"]).replace("\r\n", "\n");
-        let what = match text.as_str() {
-            "" => json!({"key":"backspace"}),
-            t if t.contains('\n') => json!({"block":t,"as":"lines"}),
-            t => json!({"text":t}),
+        let what = |t: &str| match t.contains('\n') {
+            true => json!({"block":t,"as":"lines"}),
+            false => json!({"text":t}),
         };
-        let mut done = self.one_inner(&press(what)).await?;
-        done["method"] = json!("keys");
-        Ok(done)
+        let mut wrong = None;
+        for slow in [false, true] {
+            self.one_inner(&press(json!({"key":all,"into":reference})))
+                .await?;
+            let mut done = if text.is_empty() {
+                self.one_inner(&press(json!({"key":"backspace"}))).await?
+            } else if let Some((first, rest)) = rows::first_words(&text).filter(|_| slow) {
+                let mut first = what(first);
+                first["slow"] = json!(true);
+                let mut done = self.one_inner(&press(first)).await?;
+                if done["ok"] != false && !rest.is_empty() {
+                    tokio::time::sleep(Duration::from_millis(600)).await;
+                    let mut rest = what(rest);
+                    (rest["into"], rest["end"]) = (json!(reference), json!(true));
+                    done = self.one_inner(&press(rest)).await?;
+                }
+                done
+            } else {
+                self.one_inner(&press(what(&text))).await?
+            };
+            done["method"] = json!("keys");
+            if done["ok"] == false || text.is_empty() {
+                return Ok(done);
+            }
+            // The page can be at it for a moment.
+            for wait in [60, 200, 500, 900] {
+                tokio::time::sleep(Duration::from_millis(wait)).await;
+                let Some(has) = self.box_says(id, reference).await else {
+                    return Ok(done);
+                };
+                wrong = rows::differs(&text, &has);
+                if wrong.is_none() {
+                    done["delivery"] = json!("delivered_verified");
+                    return Ok(done);
+                }
+            }
+            self.check()?;
+        }
+        let (asked, has) = wrong.unwrap_or_default();
+        Err(InputRefusal(json!({
+            "code": "TEXT_DIFFERS",
+            "message": format!("The text was typed, and the box does not hold exactly that. Asked: \"{asked}\". It has: \"{has}\". Read the box and correct it before you send or save."),
+            "disposition": {"delivery": "delivered_unverified", "retry": "unsafe"},
+        }))
+        .into())
+    }
+    /// What is in this box of a page now. None when it does not tell.
+    async fn box_says(&self, id: &str, reference: &str) -> Option<String> {
+        let slot = {
+            let slots = self.windows.lock().unwrap();
+            slots.iter().find(|(k, _)| k == id)?.1.clone()
+        };
+        let w = slot.lock().await;
+        let (selector, root) = (format!("--window-id={id}"), format!("--root={reference}"));
+        let look = ["snapshot", &selector, &root, "--timeout-ms=2000"];
+        let home = w.home.as_ref()?.path().to_owned();
+        let tree = self.desktop(&home, &look, "").await.ok()?["tree"].take();
+        Some(rows::box_text(&tree)).filter(|t| !t.is_empty())
     }
     pub fn step(&self) -> Step<'_> {
         Step::new(self)
@@ -2662,6 +2927,10 @@ impl Engine {
     pub fn by_itself(&self, id: &str) -> bool {
         self.arrivals.lock().unwrap().theirs.contains(id)
     }
+    /// Another agent was at work in that app as well when this window came up.
+    pub fn of_two(&self, who: &str, id: &str, pid: u32) -> bool {
+        self.arrivals.lock().unwrap().of_two(who, id, pid.into())
+    }
     /// It is known now that a step brought it up after all.
     pub fn not_by_itself(&self, id: &str) -> bool {
         self.arrivals.lock().unwrap().theirs.remove(id)
@@ -2669,6 +2938,9 @@ impl Engine {
     /// Opens an app, or a page in a browser.
     async fn launch(&self, r: &V) -> Result<V> {
         let app = string(&r["app"]);
+        if r["windowId"].is_string() {
+            return self.go(r).await;
+        }
         if crate::validation::web_address(app) {
             let open = || Box::pin(self.open_address(app, string(&r["browser"]), r));
             let since = Instant::now();
@@ -3156,6 +3428,22 @@ impl Engine {
                 "Take a fresh snapshot (STALE_REF)"
             )
         }
+        let wrote = match op {
+            "snapshot" => None,
+            _ => w.wrote.take(),
+        };
+        let for_it = op == "press"
+            && into.is_empty()
+            && matches!(
+                string(&r["key"]),
+                "return" | "tab" | "shift+tab" | "down" | "up"
+            );
+        // Gone or not, the key goes on: without the box it is for what has the cursor.
+        let wrote = wrote.filter(|_| for_it).unwrap_or_default();
+        let (into, sure) = match wrote.is_empty() {
+            true => (into, true),
+            false => (wrote.as_str(), false),
+        };
         if w.home.is_none() {
             w.home = Some(private_home()?)
         }
@@ -3255,6 +3543,15 @@ impl Engine {
         };
         if opens {
             Box::pin(self.pages_before(string(&r["for"]), &owner.1, &wins)).await?;
+        }
+        if panel.is_none()
+            && match op {
+                "click" | "rightClick" | "control" => true,
+                "press" => crate::tidy::makes_windows(string(&r["key"])),
+                _ => false,
+            }
+        {
+            self.windows_before(string(&r["for"]), owner.0, &wins);
         }
         if browser(&owner.1) {
             let sends = w.sends.contains(string(&r["ref"]));
@@ -4402,11 +4699,14 @@ impl Engine {
                             system::ask(behind, system::cursor_to_end).await?;
                         }
                     }
-                    if !on && behind != 0 {
+                    if !on && behind != 0 && sure {
                         behind = 0;
                         Box::pin(come()).await?;
                         Box::pin(self.borrow(&[], &id)).await?;
                         continue;
+                    }
+                    if !on && !sure {
+                        break;
                     }
                     if !on {
                         bail!("The cursor did not go to that text box. No key sent.");
@@ -4606,6 +4906,7 @@ impl Engine {
                             }
                     };
                     let cells = r["as"] == "cells";
+                    let slow = r["slow"] == true;
                     let over = r["over"] == true;
                     let how = match cells {
                         true => system::Block::Cells,
@@ -4639,6 +4940,20 @@ impl Engine {
                             return system::type_block((pid, proven), &rows, how, ready, go);
                         }
                         let t = system::before_ending(&t, system::kept_ending().as_deref());
+                        if slow {
+                            // One key at a time, as from a keyboard.
+                            let mut typed = 0;
+                            for c in t.chars() {
+                                let c = c.to_string();
+                                let (n, why) = system::type_text(pid, &c, || ready(sheet), &go);
+                                typed += n;
+                                if why.is_some() {
+                                    return (typed, why);
+                                }
+                                std::thread::sleep(Duration::from_millis(15));
+                            }
+                            return (typed, None);
+                        }
                         system::type_text(pid, &t, || ready(sheet), go)
                     })
                     .await?;
@@ -4825,6 +5140,25 @@ impl Engine {
                                 self.check()?;
                                 Box::pin(pointer(expand())).await?;
                                 done = choose(&id, option, self.cancel.subscribe()).await;
+                            }
+                            // The page draws the list itself, somewhere else in it. The dropdown
+                            // was closed again, so what comes up with it now is its list.
+                            if web && refused(&done)["code"] == "NO_LIST" {
+                                let root = format!("--root={reference}");
+                                let look = async |part: Option<&str>| -> Result<V> {
+                                    let mut ask = vec!["snapshot", &selector, "--timeout-ms=6000"];
+                                    ask.extend(part);
+                                    Ok(self.desktop(&home, &ask, "").await?["tree"].take())
+                                };
+                                let closed = look(Some(&root)).await?;
+                                let before = look(None).await?;
+                                self.check()?;
+                                Box::pin(pointer(expand())).await?;
+                                let one = (reference, root.as_str(), option.trim());
+                                done = Box::pin(
+                                    self.choose_drawn(&home, &selector, one, &before, &closed),
+                                )
+                                .await;
                             }
                         } else if web {
                             done = Box::pin(pointer(args)).await;
@@ -5222,6 +5556,9 @@ impl Engine {
             }
             _ => d,
         };
+        if op == "setValue" && !crate::validation::sheet(&owner.1) {
+            w.wrote = Some(reference.to_owned());
+        }
         let mut out = input_result(&d, &id, reference);
         if op == "control" {
             out["action"] = r["action"].clone();
@@ -6166,7 +6503,7 @@ fn flatten_filtered(
     }
     let before = out.len();
     if out.len() < filter.most()
-        && (filter.role.is_empty() || role.to_lowercase().contains(filter.role))
+        && rows::role_fits(&role, filter.role)
         && (!filter.interactive || n["ref_id"].is_string())
     {
         let mut c = json!({"depth":depth,"role":role});
@@ -6226,6 +6563,13 @@ fn flatten_filtered(
     if let Some(children) = n["children"].as_array() {
         let after = out.len();
         for child in children {
+            // The Mac says of a tab that it is one of several round buttons.
+            let tab = (role == "tablist" && child["role"] == "radiobutton").then(|| {
+                let mut tab = child.clone();
+                tab["role"] = json!("tab");
+                tab
+            });
+            let child = tab.as_ref().unwrap_or(child);
             owner_input |= flatten_filtered(child, depth + 1, out, refs, sid, filter);
         }
         if filter.nested && listed && out.len() > after {

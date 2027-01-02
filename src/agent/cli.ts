@@ -16,6 +16,7 @@ export const LOCAL_HELP = `Zoop · use the apps on this computer
   zoop local windows --group              open windows and their ids (w-1, w-2...)
   zoop local launch "Notes"               open an app, or a page: launch https://example.com
         --show  first, when the user wants to look at it
+  zoop local go w-1 https://...           another page in the same tab of your browser window   (or back, forward, reload)
   zoop local snapshot w-1                 read a window: one control per line, each with a ref
         --query TEXT  --role button  --interactive  --limit 40    keep it short
         --menu  Mac menu bar      --popover  an open picker      --deep  a long page
@@ -27,8 +28,9 @@ export const LOCAL_HELP = `Zoop · use the apps on this computer
   zoop local right-click REF | double-click REF | scroll REF down
   zoop local drag REF REF [before|after]  drag one thing onto, before or after another
   zoop local wait-for w-1 "Done" 60       wait until text appears
-  zoop local photo                        picture of the screen (deleted by itself after some minutes)
+  zoop local photo [w-1]                  picture of the screen, or of one window that others may cover (deleted by itself after some minutes)
   zoop local tidy                         last step: close what you opened   (--keep NAME leaves one open)
+  zoop local window close w-1             close one window you opened, before that
   zoop local permissions                  what macOS still needs
 
   zoop local follow [--until "clicks Save"]   what the user does with their own hands, as text   (--stop when done)
@@ -78,9 +80,10 @@ export const CLI_USAGE = `Zoop agent CLI
   --cli photo [windowId] | clip [seconds] | point <frame> <x> <y> [text]   Share screens required
   --cli shell open | shell <line|read|interrupt|close> <id> [text]
   --cli launch [--show] <installed app name>  open an app, then list windows (or a web page: https://...)
+  --cli go <windowId> <address|back|forward|reload>   another page in the same tab of a browser window you opened
   --cli tidy [--keep NAME]           last step: close the windows, tabs and apps this agent opened, nothing else
   --cli window quit <windowId> "<exact app name>"  Mac only, check confirmed before reporting success
-  --cli window <action> <windowId>  focus, minimize or restore one window
+  --cli window <action> <windowId>  focus, minimize or restore one window, or close one you opened
   --cli surface <name>              open start-menu, taskbar or notification-center
   --cli web 1..4 open|read|close|click ELEMENT|fill ELEMENT TEXT   isolated Chrome\n  --cli desk <focus-id> [minimize-id...]   organize explicit windows, then list them
   --cli tab <browser-id> <cmd|ctrl> <1-9> [expected text]   switch and inspect in one trip
@@ -318,8 +321,12 @@ function parseCommand(args:string[]):CliCommand {
       need(1);
       if(rest[0]==='--show'){need(2);return {kind:'engine',request:{op:'launch',app:rest.slice(1).join(' '),show:true}};}
       return {kind:'engine',request:{op:'launch',app:rest.join(' ')}};
+    case 'go':
+      if(rest.length!==2)throw Error('Use go <windowId> <address|back|forward|reload>.');
+      return {kind:'engine',request:parseEngineRequest({op:'launch',windowId:rest[0],app:rest[1]})};
     case 'window':
       need(2);
+      if(rest[0]==='close')return {kind:'engine',request:parseEngineRequest({op:'tidy',action:'close',only:rest[1]})};
       if(rest[0]==='quit'){
         if(rest.length!==3 || rest[2].startsWith('--'))throw Error('Use window quit <windowId> "<exact app name>" on Mac.');
         return {kind:'engine',request:{op:'window',action:'quit',windowId:rest[1],expectedApp:rest[2]}};

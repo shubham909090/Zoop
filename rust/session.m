@@ -1319,6 +1319,21 @@ unsigned int zoop_lead(unsigned int pid, unsigned int wid, int always) {
 }
 // Goes to an address in this very window of Safari, by its address bar. A page that is opened the
 // usual way goes to the window that has it already. The app need not be in front.
+// The address bar of Chrome and the browsers made from it, or of Firefox: the first box in the bar
+// above the page. Nothing in it says what it is in every language.
+static id zoop_address_bar(AXUIElementRef e, BOOL bar, int depth, int *left) {
+    if (depth > 14 || --*left < 0) return nil;
+    NSString *role = zoop_words(e,kAXRoleAttribute);
+    if ([role isEqual:@"AXWebArea"]) return nil;
+    if (bar && ([role isEqual:@"AXTextField"] || [role isEqual:@"AXComboBox"])) return (__bridge id)e;
+    bar = bar || [role isEqual:@"AXToolbar"];
+    for (id kid in zoop_children(e)) {
+        id found = zoop_address_bar((__bridge AXUIElementRef)kid,bar,depth+1,left);
+        if (found) return found;
+    }
+    return nil;
+}
+// 1 it goes there, 2 the address is in the bar with the cursor and waits for return, 0 neither.
 int zoop_go_to(unsigned int pid, unsigned int wid, const char *address) {
     @autoreleasepool {
         if (!AXIsProcessTrusted()) return 0;
@@ -1336,12 +1351,20 @@ int zoop_go_to(unsigned int pid, unsigned int wid, const char *address) {
                 int left = 600;
                 zoop_controls((__bridge AXUIElementRef)part,@[@"AXTextField"],@"WEB_BROWSER_ADDRESS_AND_SEARCH_FIELD",nil,0,&left,found);
             }
-        if (found.count != 1) return 0;
-        AXUIElementRef bar = (__bridge AXUIElementRef)found[0];
+        int left = 800;
+        id other = found.count ? nil : zoop_address_bar((__bridge AXUIElementRef)w,NO,0,&left);
+        if (found.count != 1 && !other) return 0;
+        AXUIElementRef bar = (__bridge AXUIElementRef)(other ?: found[0]);
         AXUIElementSetAttributeValue(bar,kAXFocusedAttribute,kCFBooleanTrue);
         NSString *to = [NSString stringWithUTF8String:address ?: ""];
         if (AXUIElementSetAttributeValue(bar,kAXValueAttribute,(__bridge CFTypeRef)to)!=kAXErrorSuccess) return 0;
-        return AXUIElementPerformAction(bar,kAXConfirmAction)==kAXErrorSuccess;
+        if (!other) return AXUIElementPerformAction(bar,kAXConfirmAction)==kAXErrorSuccess;
+        // Return goes to what has the cursor, and that has to be this bar.
+        for (int i = 0; i < 10; i++) {
+            if ([zoop_attr(bar,kAXFocusedAttribute) isEqual:@YES]) return 2;
+            usleep(30000);
+        }
+        return 0;
     }
 }
 // File > New Window, by its shortcut cmd+N, so in any language. The app need not be in front.

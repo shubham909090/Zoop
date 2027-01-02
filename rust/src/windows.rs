@@ -2578,6 +2578,42 @@ pub mod beside {
             Some(())
         });
     }
+    /// Writes the address into the bar above the page, with the cursor in it. It takes return then.
+    pub fn go_to(_: u32, wid: usize, address: &str) -> crate::tidy::Went {
+        use crate::tidy::Went;
+        let done = with(|ui| unsafe {
+            let root = ui.ElementFromHandle(hwnd(wid)).ok()?;
+            let mut bar = None;
+            walk(
+                &ui.ControlViewWalker().ok()?,
+                &root,
+                0,
+                &mut 800,
+                &mut |e, kind, _| {
+                    let box_of = kind == UIA_EditControlTypeId || kind == UIA_ComboBoxControlTypeId;
+                    if bar.is_none()
+                        && box_of
+                        && let Ok(v) =
+                            e.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+                    {
+                        bar = Some((e.clone(), v));
+                    }
+                    bar.is_none() && kind != UIA_DocumentControlTypeId
+                },
+            );
+            let (bar, value) = bar?;
+            bar.SetFocus().ok()?;
+            value.SetValue(&::windows::core::BSTR::from(address)).ok()?;
+            for _ in 0..10 {
+                if bar.CurrentHasKeyboardFocus().ok()?.as_bool() {
+                    return Some(Went::Written);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(30));
+            }
+            None
+        });
+        done.unwrap_or(Went::Not)
+    }
     /// The address of the page that is shown. Whether it is loaded, no browser tells here.
     pub fn page(_: u32, wid: usize) -> Option<(String, bool)> {
         with(|ui| unsafe {
