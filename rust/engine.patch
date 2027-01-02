@@ -61,22 +61,6 @@ index 8ab0665..d98896a 100644
  pub(crate) const STALE_TMP_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(60);
  
  #[derive(Debug, Clone)]
-diff --git a/crates/core/src/system/front_pending.rs b/crates/core/src/system/front_pending.rs
-index abcb2f9..8b9fc69 100644
---- a/crates/core/src/system/front_pending.rs
-+++ b/crates/core/src/system/front_pending.rs
-@@ -18,7 +18,10 @@ use crate::{Deadline, adapter::PlatformAdapter};
- 
- /// The longest the watch outlives the lease for a helper that has not shown a
- /// window; the command's own deadline caps it too.
--const CHILD_WATCH_CAP: Duration = Duration::from_secs(10);
-+///
-+/// Browsers and the apps made from them start a process for many clicks, and
-+/// those never show a window: each such click took all of its time.
-+const CHILD_WATCH_CAP: Duration = Duration::from_millis(300);
- /// How often the descendants are listed.
- const DESCENDANT_POLL: Duration = Duration::from_millis(100);
- /// How long the watch goes on after the helper's window has been seen or given
 diff --git a/crates/macos/src/input/mouse/mod.rs b/crates/macos/src/input/mouse/mod.rs
 index a9acc8e..9f60d2e 100644
 --- a/crates/macos/src/input/mouse/mod.rs
@@ -94,11 +78,62 @@ index a9acc8e..9f60d2e 100644
          }
          Ok(())
      }
+diff --git a/crates/macos/src/system/window/window_front.rs b/crates/macos/src/system/window/window_front.rs
+index 8f92c89..5cf7162 100644
+--- a/crates/macos/src/system/window/window_front.rs
++++ b/crates/macos/src/system/window/window_front.rs
+@@ -117,9 +117,14 @@ pub(crate) fn spawned_descendants(root: u32, since_ms: u64) -> Option<Vec<u32>>
+     let mut parents = Vec::new();
+     let mut starts = std::collections::HashMap::new();
+     for pid in all_pids()? {
+-        let Some((parent, started)) = parent_and_start(pid) else {
++        let Some((parent, started, helps)) = parent_and_start(pid) else {
+             continue;
+         };
++        // Browsers and the apps made from them start one of these for many
++        // clicks, and it never shows a window of its own.
++        if helps {
++            continue;
++        }
+         parents.push((pid, parent));
+         starts.insert(pid, started);
+     }
+@@ -149,7 +154,7 @@ fn all_pids() -> Option<Vec<u32>> {
+ }
+ 
+ #[cfg(target_os = "macos")]
+-fn parent_and_start(pid: u32) -> Option<(u32, u64)> {
++fn parent_and_start(pid: u32) -> Option<(u32, u64, bool)> {
+     let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::zeroed();
+     let size = i32::try_from(std::mem::size_of::<libc::proc_bsdinfo>()).ok()?;
+     let read = unsafe {
+@@ -165,9 +170,12 @@ fn parent_and_start(pid: u32) -> Option<(u32, u64)> {
+         return None;
+     }
+     let info = unsafe { info.assume_init() };
++    let name = info.pbi_name.iter().take_while(|c| **c != 0);
++    let name: Vec<u8> = name.map(|c| *c as u8).collect();
+     Some((
+         info.pbi_ppid,
+         info.pbi_start_tvsec * 1_000 + info.pbi_start_tvusec / 1_000,
++        String::from_utf8_lossy(&name).contains(" Helper"),
+     ))
+ }
+ 
+@@ -177,7 +185,7 @@ fn all_pids() -> Option<Vec<u32>> {
+ }
+ 
+ #[cfg(not(target_os = "macos"))]
+-fn parent_and_start(_pid: u32) -> Option<(u32, u64)> {
++fn parent_and_start(_pid: u32) -> Option<(u32, u64, bool)> {
+     None
+ }
+ 
 diff --git a/crates/macos/src/tree/hit_test.rs b/crates/macos/src/tree/hit_test.rs
-index e78e744..4e20d5b 100644
+index e78e744..393724c 100644
 --- a/crates/macos/src/tree/hit_test.rs
 +++ b/crates/macos/src/tree/hit_test.rs
-@@ -65,12 +65,72 @@ mod imp {
+@@ -65,12 +65,87 @@ mod imp {
          let Some(classification) = classify_hit(target, &hit, deadline) else {
              return Ok(HitTestResult::Unknown);
          };
@@ -143,6 +178,21 @@ index e78e744..4e20d5b 100644
 +            role(hit).as_deref(),
 +            Some("AXStaticText" | "AXGroup" | "AXImage")
 +        ) {
++            return false;
++        }
++        // One that does something of its own, like the cross that empties it.
++        let (error, actions) = crate::tree::properties::ax_ipc::copy_action_names(hit, deadline);
++        let actions = crate::tree::properties::cf_type::created_cf_array(actions as _).map(|all| {
++            all.iter()
++                .filter_map(|name| {
++                    name.downcast::<core_foundation::string::CFString>()
++                        .map(|name| name.to_string())
++                })
++                .collect::<Vec<_>>()
++        });
++        if error != kAXErrorSuccess
++            || actions.is_none_or(|all| all.iter().any(|name| name == "AXPress"))
++        {
 +            return false;
 +        }
 +        let parents = |start: &AXElement| {
@@ -369,6 +419,68 @@ index 9e67354..b6d0a94 100644
  fn before_activation(error: AdapterError) -> AdapterError {
      error.with_disposition(DeliverySemantics::not_delivered())
  }
+diff --git a/crates/windows/src/system/window/window_front.rs b/crates/windows/src/system/window/window_front.rs
+index 3d8f55e..6f3af61 100644
+--- a/crates/windows/src/system/window/window_front.rs
++++ b/crates/windows/src/system/window/window_front.rs
+@@ -89,7 +89,18 @@ pub(crate) fn read_front(_deadline: Deadline) -> Result<FrontView, AdapterError>
+ /// `since_ms`, from the Toolhelp snapshot's parent ids. Only a descendant's
+ /// start time is read.
+ pub(crate) fn spawned_descendants(root: u32, since_ms: u64) -> Option<Vec<u32>> {
+-    let rows = crate::system::process_table::process_snapshot().ok()?;
++    let mut rows = crate::system::process_table::process_snapshot().ok()?;
++    // Browsers and the apps made from them start more of themselves for many
++    // clicks, and these never show a window of their own.
++    let own = rows.iter().find(|row| row.pid.get() == root);
++    let own = own
++        .map(|row| row.name.clone())
++        .filter(|_| shows_chromium(root));
++    rows.retain(|row| {
++        row.pid.get() == root
++            || own.as_ref() != Some(&row.name)
++                && !row.name.eq_ignore_ascii_case("msedgewebview2.exe")
++    });
+     let parents: Vec<(u32, u32)> = rows
+         .iter()
+         .map(|row| (row.pid.get(), row.parent.get()))
+@@ -109,6 +120,37 @@ pub(crate) fn spawned_descendants(root: u32, since_ms: u64) -> Option<Vec<u32>>
+     ))
+ }
+ 
++#[cfg(target_os = "windows")]
++fn shows_chromium(pid: u32) -> bool {
++    use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowExW, GetWindowThreadProcessId};
++    let class: Vec<u16> = "Chrome_WidgetWin_1\0".encode_utf16().collect();
++    let mut window = std::ptr::null_mut();
++    for _ in 0..500 {
++        window = unsafe {
++            FindWindowExW(
++                std::ptr::null_mut(),
++                window,
++                class.as_ptr(),
++                std::ptr::null(),
++            )
++        };
++        if window.is_null() {
++            return false;
++        }
++        let mut owner = 0_u32;
++        unsafe { GetWindowThreadProcessId(window, &mut owner) };
++        if owner == pid {
++            return true;
++        }
++    }
++    false
++}
++
++#[cfg(not(target_os = "windows"))]
++fn shows_chromium(_pid: u32) -> bool {
++    false
++}
++
+ /// The executable name and start time of the process behind a window.
+ pub(crate) fn front_process(pid: u32) -> Option<agent_desktop_core::FrontProcess> {
+     let pid = agent_desktop_core::ProcessId::new(pid);
 diff --git a/crates/windows/src/tree/actions.rs b/crates/windows/src/tree/actions.rs
 index 9218275..bc8a04d 100644
 --- a/crates/windows/src/tree/actions.rs

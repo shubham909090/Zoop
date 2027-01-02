@@ -128,7 +128,21 @@ impl Page {
                 like.len(),
                 at.of
             );
-            Ok(like.swap_remove(at.place))
+            let Some(bounds) = at.bounds else {
+                return Ok(like.swap_remove(at.place));
+            };
+            like.retain(|e| {
+                e.CurrentBoundingRectangle().is_ok_and(|r| {
+                    let now = [r.left, r.top, r.right - r.left, r.bottom - r.top];
+                    let same = |(a, b): (i32, &f64)| (f64::from(a) - b).abs() <= 2.;
+                    now.into_iter().zip(&bounds).all(same)
+                })
+            });
+            ensure!(
+                like.len() == 1,
+                "the page is moving, and there are several of these"
+            );
+            Ok(like.swap_remove(0))
         }
     }
     fn items(&self, of: &IUIAutomationElement) -> Result<Vec<Item>> {
@@ -145,6 +159,34 @@ impl Page {
             })
         };
         Ok(all.into_iter().filter_map(item).collect())
+    }
+    /// A box that is ticked can be in a menu, and anywhere else in the page.
+    fn in_a_menu(&self, item: &IUIAutomationElement) -> bool {
+        let kind = |e: &IUIAutomationElement| unsafe { e.CurrentControlType().ok() };
+        let one_of = |kind: Option<_>, all: &[_]| kind.is_some_and(|k| all.contains(&k));
+        let ticked = [UIA_RadioButtonControlTypeId, UIA_CheckBoxControlTypeId];
+        if !one_of(kind(item), &ticked) {
+            return true;
+        }
+        let lists = [
+            UIA_MenuControlTypeId,
+            UIA_ListControlTypeId,
+            UIA_MenuBarControlTypeId,
+        ];
+        let Ok(walker) = (unsafe { self.ui.ControlViewWalker() }) else {
+            return false;
+        };
+        let mut up = item.clone();
+        for _ in 0..6 {
+            let Ok(next) = (unsafe { walker.GetParentElement(&up) }) else {
+                return false;
+            };
+            if one_of(kind(&next), &lists) {
+                return true;
+            }
+            up = next;
+        }
+        false
     }
     /// What the dropdown itself says belongs to it.
     fn linked(&self, dropdown: &IUIAutomationElement) -> Vec<Item> {
@@ -195,19 +237,27 @@ impl Page {
                 let _ = p.ScrollIntoView();
             }
             let (id, walker) = (id_of(item)?, self.ui.RawViewWalker().ok()?);
-            // A browser answers with a guess, and has the right answer a moment later.
-            for _ in 0..5 {
+            let mut before = None;
+            // A browser answers with a guess, and has the right answer a moment later. So two answers
+            // have to be the same.
+            for _ in 0..6 {
                 std::thread::sleep(Duration::from_millis(60));
                 let r = item.CurrentBoundingRectangle().ok()?;
                 let (x, y) = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
                 let mut there = self.ui.ElementFromPoint(POINT { x, y }).ok();
+                let mut reached = None;
                 for _ in 0..6 {
                     let Some(one) = there else { break };
                     if id_of(&one).is_some_and(|i| i == id) {
-                        return (r.right > r.left).then_some((x.into(), y.into()));
+                        reached = (r.right > r.left).then_some((x.into(), y.into()));
+                        break;
                     }
                     there = walker.GetParentElement(&one).ok();
                 }
+                if reached.is_some() && reached == before {
+                    return reached;
+                }
+                before = reached;
             }
             None
         }
@@ -259,14 +309,24 @@ pub fn in_page(wid: usize, at: &Dropdown) -> Result<bool> {
         Ok(one.CurrentFrameworkId()? == "Chrome" && state(&one).is_some())
     }
 }
+/// What became of a click with the real pointer.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Clicked {
+    Yes,
+    /// It can have arrived, and nobody knows.
+    Unsure,
+    No,
+    /// The person was at work just then, and the list may be gone.
+    Stop,
+}
 /// Opens it, chooses, and sees to it that the list is closed again. An error means that nothing was
-/// chosen. `click` is the real pointer; it says whether it has clicked there, when it knows.
+/// chosen. `click` is the real pointer.
 pub fn pick(
     wid: usize,
     at: &Dropdown,
     option: &str,
     go: &dyn Fn() -> bool,
-    click: &dyn Fn((i64, i64)) -> Option<bool>,
+    click: &dyn Fn((i64, i64)) -> Clicked,
 ) -> Result<Choice> {
     let pause = || std::thread::sleep(Duration::from_millis(70));
     let go = || {
@@ -278,6 +338,11 @@ pub fn pick(
         let _com = Apartment;
         let page = Page::new(wid)?;
         let dropdown = page.find(at)?;
+        // One that is put in its place can have another size.
+        let another = Dropdown {
+            bounds: None,
+            ..at.clone()
+        };
         ensure!(dropdown.CurrentIsEnabled()?.as_bool(), "it is disabled");
         ensure!(
             !dropdown.CurrentIsPassword()?.as_bool(),
@@ -294,16 +359,16 @@ pub fn pick(
             at.boxed && !typed_in && !has(&dropdown, UIA_IsSelectionPatternAvailablePropertyId);
         let was = page.shows(&dropdown)?;
         let said = page.told(option);
-        let old = if typed_in {
-            page.words(option).len()
-        } else {
-            0
+        let words = |says: &str| page.words(says).into_iter();
+        let old: HashSet<_> = match typed_in {
+            true => words(option).filter_map(|e| id_of(&e)).collect(),
+            false => HashSet::new(),
         };
-        // What a page opens comes after the rest of it, so of several alike the last is the new one.
+        // The same words can be on a button of the page, and only the new ones are meant.
         let words_that_came = |says: &str| {
-            let mut all = page.words(says);
-            let new = (says == option && all.len() > old).then(|| all.pop());
-            new.flatten().and_then(|one| page.place(&one))
+            let new = |e: &IUIAutomationElement| id_of(e).is_some_and(|i| !old.contains(&i));
+            let new = words(says).rfind(new).filter(|_| says == option);
+            new.and_then(|one| page.place(&one))
         };
         if let Ok(p) =
             dropdown.GetCurrentPatternAs::<IUIAutomationScrollItemPattern>(UIA_ScrollItemPatternId)
@@ -358,8 +423,9 @@ pub fn pick(
             pause();
             go()?;
             let items = came().unwrap_or_default();
+            let most = Duration::from_secs(8);
             // Complete once it has stopped growing.
-            if items.len() != count {
+            if items.len() != count && start.elapsed() < most {
                 (since, count) = (Instant::now(), items.len());
                 continue;
             }
@@ -385,9 +451,7 @@ pub fn pick(
                 (true, _) if text.is_none() => 1800,
                 _ => 700,
             };
-            if since.elapsed() < Duration::from_millis(patience)
-                && start.elapsed() < Duration::from_secs(8)
-            {
+            if since.elapsed() < Duration::from_millis(patience) && start.elapsed() < most {
                 continue;
             }
             // Many close as soon as another window comes to the front.
@@ -439,6 +503,10 @@ pub fn pick(
                 c.element.CurrentIsEnabled()?.as_bool(),
                 "this option is disabled"
             );
+            ensure!(
+                own || page.in_a_menu(&c.element),
+                "what came up with these words is not in a list"
+            );
             // Its size says nothing of whether it can be seen: a browser gives one to those that have
             // none. The list that can be seen comes up a moment after the one that cannot.
             let until = Instant::now() + Duration::from_millis(1200);
@@ -462,13 +530,25 @@ pub fn pick(
                 item.GetCurrentPatternAs(UIA_SelectionItemPatternId)?;
             Ok(p.Select()?)
         };
-        let by_hand = || !pressed && seen_at.is_some_and(|at| click(at) != Some(false));
+        let by_hand = match seen_at {
+            Some(at) if !own && !pressed => click(at),
+            _ => Clicked::No,
+        };
+        if by_hand == Clicked::Stop {
+            if let (Some(text), Some(had)) = (&text, &typed) {
+                let _ = text.SetValue(&BSTR::from(had.as_str()));
+            }
+            anyhow::bail!(
+                "the user of this computer was typing or clicking just then. Try it again in a moment"
+            );
+        }
+        go()?;
         if own {
             // An error may come after the choice was made: what the dropdown shows decides.
             let _ = select();
             // Closed in any case: an open list covers the page. This is also what tells the page.
             let _ = door.Collapse();
-        } else if !by_hand() {
+        } else if by_hand == Clicked::No {
             // Exactly one click. The default action of an option is two, and the second one can land on
             // another option; to select one that is chosen already is none, and its list stays open.
             let item = chosen.context("something else is over it, so nothing was clicked")?;
@@ -487,14 +567,16 @@ pub fn pick(
             // The page may have put another one in its place.
             says = page
                 .shows(&dropdown)
-                .or_else(|_| page.shows(&page.find(at)?))
+                .or_else(|_| page.shows(&page.find(&another)?))
                 .unwrap_or_default();
             shut = match chosen {
                 Some(c) if !own => came().is_ok_and(|now| !now.iter().any(|i| i.id == c.id)),
                 _ => !is(ExpandCollapseState_Expanded),
             };
             let selected = |c: &Item| has(&c.element, UIA_SelectionItemIsSelectedPropertyId);
-            let seen = shut && rows::like(&says, &chosen_says)
+            // The words of the search are in the box, whether the press has arrived or not.
+            let search = typed.is_some() && by_hand != Clicked::Yes;
+            let seen = shut && !search && rows::like(&says, &chosen_says)
                 // It writes what is chosen somewhere beside it.
                 || shut && !own && chosen_says == option && page.told(option) > said
                 // One that takes several stays open.
@@ -506,7 +588,7 @@ pub fn pick(
         // It says what it did before, or another one of its options. A menu does something, and its
         // button goes on saying the same.
         let other = says == was || items.iter().any(|i| i.says == says);
-        if shut && !menu && !says.is_empty() && other {
+        if (shut || by_hand == Clicked::Unsure) && !menu && !says.is_empty() && other {
             return Ok(Choice::Kept {
                 says,
                 name: chosen_says,

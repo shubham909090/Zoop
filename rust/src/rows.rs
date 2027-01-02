@@ -312,6 +312,9 @@ pub struct Dropdown {
     /// How many like it come before it, and how many there are.
     pub place: usize,
     pub of: usize,
+    /// Where it is on the screen now: left, top, width, height. Of several alike, this one is meant,
+    /// also when the rows of a table have changed their places since.
+    pub bounds: Option<[f64; 4]>,
 }
 #[cfg(any(windows, test))]
 pub fn dropdowns(tree: &V) -> HashMap<String, Dropdown> {
@@ -343,6 +346,7 @@ pub fn dropdowns(tree: &V) -> HashMap<String, Dropdown> {
                 name: name.clone(),
                 place,
                 of: all.len(),
+                bounds: None,
             };
             out.insert((*at).to_owned(), one);
         }
@@ -568,7 +572,15 @@ pub fn one_option(has: &[Came], option: &str) -> Result<Option<Came>, Vec<String
     let same: [&dyn Fn(&str) -> bool; 3] = [&|s| s == option, &|s| low(s) == want, &|s| {
         let rest = low(s);
         let rest = rest.strip_prefix(&want);
-        rest.is_some_and(|r| r.starts_with(|c: char| !c.is_alphanumeric()))
+        // "1" is not meant for "1.5".
+        let number = want.ends_with(|c: char| c.is_ascii_digit());
+        let goes_on = |r: &str| {
+            let mut next = r.chars();
+            number
+                && next.next().is_some_and(|c| ".,:/-".contains(c))
+                && next.next().is_some_and(|c| c.is_ascii_digit())
+        };
+        rest.is_some_and(|r| r.starts_with(|c: char| !c.is_alphanumeric()) && !goes_on(r))
     }];
     for (i, same) in same.iter().enumerate() {
         let fits: Vec<_> = has.iter().filter(|c| same(&c.says)).collect();
@@ -593,8 +605,8 @@ pub fn like(says: &str, name: &str) -> bool {
     let (says, name) = (low(says), low(name));
     !name.is_empty() && says.contains(&name)
 }
-/// The middle of these words on the screen, when they came up in the page just now. What a page
-/// opens comes after the rest of it, so of several alike the last is the new one.
+/// The middle of these words on the screen, when they came up in the page just now. None when it is
+/// not sure which of several are the new ones: the same words can be on a button of the page.
 ///
 /// Some lists are there twice: to be seen, which says nothing of a list, and without a size for
 /// those who cannot see it.
@@ -612,8 +624,9 @@ pub fn words_that_came(before: &V, now: &V, name: &str) -> Option<(i64, i64)> {
         all.retain(|n| n["role"] == "statictext" && says(n) == name);
         all.into_iter().filter_map(place).collect()
     };
-    let (all, old) = (words(now), words(before).len());
-    (all.len() > old).then(|| all[all.len() - 1])
+    let (all, old) = (words(now), words(before));
+    let new: Vec<_> = all.iter().filter(|at| !old.contains(at)).collect();
+    (all.len() > old.len() && new.len() == all.len() - old.len()).then(|| *new[new.len() - 1])
 }
 #[test]
 fn words_of_a_list_that_is_there_twice() {
@@ -631,6 +644,10 @@ fn words_of_a_list_that_is_there_twice() {
     assert_eq!(place("Ocean"), Some((60, 50)));
     assert_eq!(place("Red"), None);
     assert_eq!(words_that_came(&before, &before, "Ocean"), None);
+    // The list came up before a button that says the same. That one has moved, or it has not.
+    let now = |y| page(vec![text("Ocean", 5, 20), text("Ocean", y, 20)]);
+    assert_eq!(words_that_came(&before, &now(10), "Ocean"), Some((60, 15)));
+    assert_eq!(words_that_came(&before, &now(50), "Ocean"), None);
 }
 /// How often a page has exactly these words.
 #[cfg(target_os = "macos")]
@@ -749,6 +766,14 @@ fn the_list_that_a_page_draws() {
     let two = [of("Pune, India", "@1"), of("Pune (City)", "@2")];
     assert_eq!(one_option(&two, "Pune"), Ok(None));
     assert!(one_option(&[of("Yes", "@1"), of("Yes", "@2")], "Yes").is_err());
+    // Another number is another choice.
+    assert_eq!(one_option(&[of("1.5 GB", "@1")], "1"), Ok(None));
+    assert_eq!(one_option(&[of("2026-01", "@1")], "2026"), Ok(None));
+    assert!(
+        one_option(&[of("1 GB", "@1"), of("1.5 GB", "@2")], "1")
+            .unwrap()
+            .is_some()
+    );
     assert!(like("Role: Editor", "editor") && !like("180 Days", "90 Days"));
 }
 /// There is something in it that is a part of its own.
@@ -1489,11 +1514,13 @@ fn by_part(all: &[Node], members: &[usize], name: &str) -> Vec<Vec<String>> {
     };
     let row = |k: usize| -> Vec<(bool, String)> {
         let m = members[k];
+        // What a dropdown says now is not the name of its row, and it changes.
+        let value = string(&all[m].node["value"]).trim().to_lowercase();
         for part in around(k) {
             let texts: Vec<(bool, String)> = part
                 .filter(|i| !(m..all[m].end).contains(i) && !sums_up(all, *i))
                 .filter_map(|i| Some((role(all[i].node).contains("button"), words(all[i].node)?)))
-                .filter(|(_, t)| t.to_lowercase() != name)
+                .filter(|(_, t)| ![name, &value].contains(&t.to_lowercase().as_str()))
                 .collect();
             if texts.len() > TEXTS {
                 break;
@@ -2002,6 +2029,21 @@ mod tests {
         };
         let tree = within("window", vec![row("Buy stamps", 1), row("Pay rent", 2)]);
         assert_eq!(rows(&tree), ["Buy stamps", "Pay rent"]);
+    }
+    #[test]
+    fn what_a_dropdown_says_is_not_the_name_of_its_row() {
+        let drop = |id| {
+            let mut at = b("Delete", id);
+            at["role"] = json!("combobox");
+            at["value"] = json!("Open");
+            within("cell", vec![at, t("Open")])
+        };
+        let row = |name, id| within("row", vec![within("cell", vec![t(name)]), drop(id)]);
+        let tree = within("table", vec![row("Ana", 1), row("Ben", 2)]);
+        assert_eq!(rows(&tree), ["Ana", "Ben"]);
+        // Nothing around it says whose it is.
+        let tree = within("table", vec![t("Ana"), drop(1), t("Ben"), drop(2)]);
+        assert_eq!(rows(&tree), [V::Null, V::Null]);
     }
     #[test]
     fn a_twin_is_known_by_what_only_its_row_says() {

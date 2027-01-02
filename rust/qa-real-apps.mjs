@@ -142,6 +142,17 @@ c.onblur=k.onblur=()=>gone();kb.onmousedown=(v)=>{v.preventDefault();k.focus();o
 const send=()=>did('drawn '+[m.innerText.trim().split(/\\n+/).join(' / '),e.textContent,r.textContent,c.value,y.value,kt.textContent,[1,2,3,4,5].map((i)=>document.querySelector('input[name=q'+i+']:checked')?.value??'-').join('')].join(' ; '))</script>`,
   '/many': `<title>Many clicks</title><h1>Many clicks</h1><input aria-label=Name><table><tr><td onclick="did('hit Graz')">Graz</td><td onclick="did('hit Lima')">Lima</td></tr></table><ul><li onclick="did('hit Ana')">Call Ana</li></ul>`,
   // Every kind of control, and how often each one was clicked.
+  // What looks like the thing that was asked for, and is another one.
+  '/traps': `<title>Traps here</title><style>.l{border:1px solid #888;background:#fff;width:160px}.l div{padding:6px}td{padding:6px 20px}</style><h1>Traps here</h1>
+<table id=t border=1><tr><th>Name<th>State<tr><td>Ana<td><button role=combobox aria-expanded=false aria-haspopup=listbox aria-label=Status>Open</button><tr><td>Ben<td><button role=combobox aria-expanded=false aria-haspopup=listbox aria-label=Status>Open</button></table>
+<p><select aria-label=Size><option>0.5 GB<option>1.5 GB<option>2 GB</select></p>
+<div><input role=combobox aria-expanded=false aria-autocomplete=list aria-label=Fruit></div><p onclick="say('WRONG plum')">Plum</p>
+<div style="position:relative"><input role=combobox aria-expanded=false aria-autocomplete=list aria-label=Tree></div><p style="margin-top:130px" onclick="say('WRONG birch')">Birch</p><p id=log></p>
+<script>const all=[];const say=(x)=>{all.push(x);log.textContent='TRUTH '+JSON.stringify({all});globalThis.did?.(x)};
+document.querySelectorAll('td button').forEach(b=>b.onclick=()=>{const l=document.createElement('div');l.className='l';l.setAttribute('role','listbox');l.innerHTML=['Open','Paid','Late'].map(x=>\`<div role=option tabindex=-1>\${x}</div>\`).join('');const r=b.getBoundingClientRect();l.style.cssText=\`position:absolute;left:\${r.right+10}px;top:\${r.top+scrollY}px\`;document.body.append(l);b.setAttribute('aria-expanded','true');l.onclick=(e)=>{b.textContent=e.target.textContent;say(b.closest('tr').cells[0].textContent.trim()+' '+b.textContent);l.remove();b.setAttribute('aria-expanded','false')}});
+document.querySelector('select').onchange=(e)=>say('size '+e.target.value);
+for(const [name,names,over] of [['Fruit',['Fig','Plum','Pear'],0],['Tree',['Oak','Birch','Elm'],1]]){const i=document.querySelector(\`[aria-label=\${name}]\`);let l;const shut=()=>{l?.remove();l=null;i.setAttribute('aria-expanded','false')},open=()=>{shut();const fit=names.filter(n=>n.toLowerCase().includes(i.value.toLowerCase()));if(!fit.length)return;l=document.createElement('div');l.className='l';if(over)l.style.cssText='position:absolute;top:30px;left:0;z-index:5';l.innerHTML=fit.map(n=>\`<div>\${n}</div>\`).join('');l.onmousedown=(e)=>e.preventDefault();l.onclick=(e)=>{i.value=e.target.textContent;say(name+' '+i.value);shut()};i.after(l);i.setAttribute('aria-expanded','true')};i.onclick=open;i.oninput=open;i.onblur=shut}
+setTimeout(()=>{t.rows[1].before(t.rows[2]);say('swapped')},9000);</script>`,
   '/once': `<title>One click each</title><h1>One click each</h1>${Object.entries(kinds).map(([k, around]) => `<div role=${around}><div role=${k} tabindex=0 id="${k}" ${/radio|check|switch/.test(k) ? 'aria-checked=false' : ''}>Drawn ${k}</div></div>`).join('')}
 <button id=switched role=switch aria-checked=false>A switch</button> <button id=held aria-pressed=false>Held down</button> <details><summary id=more>More here</summary>z</details><ul><li id=line onclick="1">A plain line</li></ul>
 <table>${['Ana', 'Ben', 'Cem'].map((w) => `<tr><td>${w}</td><td><button id="open ${w}">Open</button></td><td><a href="#" id="see ${w}">See</a></td></tr>`).join('')}</table>
@@ -504,6 +515,25 @@ await job('every kind of control gets exactly one click', async () => {
   await pause(600);
   const got = JSON.parse(done.findLast((d) => d.startsWith('once '))?.slice(5) ?? '{}');
   need(!bad.length && Object.keys({ ...got, ...want }).every((k) => got[k] === want[k]), `clicks ${JSON.stringify(got)}; not as it should be: ${bad.join(' ; ')}`);
+  await plain('window', 'close', id);
+});
+await job('what only looks like it is left alone', async () => {
+  const from = done.length, id = (await plain('launch', `${site}/traps`)).window?.windowId;
+  const all = async () => (await plain('snapshot', id)).controls ?? [];
+  const row = (await all()).find((c) => c.ref && c.name === 'Status' && String(c.row).includes('Ana'));
+  const since = () => done.slice(from), swapped = () => since().includes('swapped');
+  need(row && !swapped(), 'it was not read in time');
+  need(await until(swapped, 12), 'the rows did not change places');
+  const told = [];
+  const choose = async (at, option) => { const r = await plain('control', 'select', at ?? 'nothing', option); told.push(`${option}: ${JSON.stringify(r).slice(0, 160)}`); await pause(300); return r; };
+  const box = async (name) => (await all()).find((c) => c.ref && c.name === name)?.ref;
+  await choose(row.ref, 'Paid');
+  const size = await choose(await box('Size'), '1');
+  for (const [name, option] of [['Tree', 'Birch'], ['Fruit', 'Plum']]) await choose(await box(name), option);
+  const got = since().filter((d) => d !== 'swapped');
+  console.log(`   [page] ${got.join(' ; ')}`);
+  need(!size.ok && got.every((d) => ['Ana Paid', 'Fruit Plum', 'Tree Birch'].includes(d)), `${got.join(' ; ')} | ${told.join(' | ')}`);
+  need(got.includes('Tree Birch'), `it was not chosen: ${told.join(' | ')}`);
   await plain('window', 'close', id);
 });
 // Lists as the best known libraries draw them. Only when asked for: ONLY='websites'. They change, and

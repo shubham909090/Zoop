@@ -208,9 +208,11 @@ fn window_number(id: &str) -> Option<usize> {
 }
 fn not_begun(e: &anyhow::Error) -> bool {
     e.downcast_ref::<InputRefusal>().is_some_and(|e| {
-        e.0["disposition"]["delivery"] == "not_delivered"
-            // Something else was there when the pointer was about to click.
-            || e.0["details"]["physical_delivery_started"] == false
+        let sent = string(&e.0["disposition"]["delivery"]);
+        sent == "not_delivered"
+            // Something else was there when the pointer was about to click. Of a double click the
+            // first one can have arrived.
+            || !sent.starts_with("delivered") && e.0["details"]["physical_delivery_started"] == false
             // It was brought into view, and was no good to click then.
             || string(&e.0["message"]).starts_with("Target is not actionable")
     })
@@ -1248,12 +1250,14 @@ impl Engine {
         };
         // Some options take only the real pointer, and that is moved from here.
         let (ask, mut asked) = tokio::sync::mpsc::channel(1);
-        let click = move |at: (i64, i64)| -> Option<bool> {
+        use crate::dropdown::Clicked;
+        let click = move |at: (i64, i64)| -> Clicked {
             let (tell, told) = std::sync::mpsc::channel();
             if !may || ask.blocking_send((at, tell)).is_err() {
-                return Some(false);
+                return Clicked::No;
             }
-            told.recv_timeout(Duration::from_secs(8)).ok()
+            let told = told.recv_timeout(Duration::from_secs(8));
+            told.unwrap_or(Clicked::Unsure)
         };
         let work = system::step(move || Ok(crate::dropdown::pick(wid, &at, &option, &go, &click)));
         tokio::pin!(work);
@@ -1262,13 +1266,16 @@ impl Engine {
                 chosen = &mut work => return chosen_or_why(chosen?),
                 Some((at, tell)) = asked.recv() => {
                     // The person's own click or key at this moment: theirs comes first.
-                    let done = match self.pause().await {
-                        Ok(false) => self.hand(id, pid, at, None, "").await.ok(),
-                        _ => Some(false),
+                    let quiet = tokio::time::timeout(Duration::from_secs(2), self.pause()).await;
+                    let done = match quiet {
+                        Ok(Ok(false)) => match self.point(id, pid, at, None, "", false).await {
+                            Ok(true) => Clicked::Yes,
+                            Ok(false) => Clicked::No,
+                            Err(_) => Clicked::Unsure,
+                        },
+                        _ => Clicked::Stop,
                     };
-                    if let Some(done) = done {
-                        let _ = tell.send(done);
-                    }
+                    let _ = tell.send(done);
                 }
             }
         }
@@ -1282,6 +1289,19 @@ impl Engine {
         from: (i64, i64),
         to: Option<(i64, i64)>,
         gesture: &str,
+    ) -> Result<bool> {
+        self.point(id, pid, from, to, gesture, true).await
+    }
+    /// `twice`: when another window was in front for a moment, it is tried once more at the same
+    /// place. Not for an open list: that closes then, and something else is at this place.
+    async fn point(
+        &self,
+        id: &str,
+        pid: u64,
+        from: (i64, i64),
+        to: Option<(i64, i64)>,
+        gesture: &str,
+        twice: bool,
     ) -> Result<bool> {
         let helper = if cfg!(windows) {
             "PairkitePoint.exe"
@@ -1304,7 +1324,7 @@ impl Engine {
             }
             let code = self.with_pointer(cmd, "", held, true).await?["exitCode"].take();
             // On Windows these two say that no button was pressed.
-            if code == 0 || !again || cfg!(not(windows)) || code != 5 && code != 6 {
+            if code == 0 || !again || !twice || cfg!(not(windows)) || code != 5 && code != 6 {
                 return Ok(code == 0);
             }
             // Another window can come to the front for a moment. If it was the person, it stays.
@@ -2548,6 +2568,7 @@ impl Engine {
         // close as soon as it leaves the box, and nothing is clicked. A real click leaves it there.
         let press = ["click", &item, "--timeout-ms=3000", "--headed"];
         let (soft, hard) = (&press[..3], &press[..]);
+        let mut pressed = false;
         let mut done = match boxed {
             _ if item.is_empty() => Ok(V::Null),
             true => self.desktop(home, hard, "").await,
@@ -2577,6 +2598,7 @@ impl Engine {
                 done = self.desktop(home, hard, "").await;
                 if boxed && done.as_ref().is_err_and(not_begun) {
                     self.check()?;
+                    pressed = true;
                     done = self.desktop(home, soft, "").await;
                 }
             }
@@ -2586,6 +2608,8 @@ impl Engine {
         // somewhere beside it.
         let was = rows::shows(closed);
         let (mut seen, mut same) = (was == name, false);
+        // The words of the search are in the box, whether the press has arrived or not.
+        let search = typed && pressed;
         let mut still = was.clone();
         let start = Instant::now();
         for look in 1.. {
@@ -2602,7 +2626,7 @@ impl Engine {
             let wrong =
                 says != was && !rows::like(&says, &name) && has.iter().any(|c| c.says == says);
             if !says.is_empty() {
-                seen = says != was && rows::like(&says, &name);
+                seen = says != was && !search && rows::like(&says, &name);
                 same = says == was || wrong;
                 still.clone_from(&says);
             }
@@ -2621,7 +2645,7 @@ impl Engine {
                     0 | 1 => closed_now,
                     _ => !rows::came(before, &now).iter().any(other),
                 };
-                seen = now_says.0 > said.0 || shut && now_says.1 > said.1;
+                seen = !search && (now_says.0 > said.0 || shut && now_says.1 > said.1);
                 let (now_says, said) = count(&was);
                 same = wrong || !was.is_empty() && now_says.0 >= said.0;
             }
@@ -5401,8 +5425,25 @@ impl Engine {
                     let mut at = None;
                     if act == "select"
                         && panel.is_none()
-                        && let Some(one) = w.lists.get(reference).cloned()
+                        && let Some(mut one) = w.lists.get(reference).cloned()
                     {
+                        if one.of > 1 {
+                            let part = format!("--root={reference}");
+                            let look = [
+                                "snapshot",
+                                &selector,
+                                &part,
+                                "--include-bounds",
+                                "--timeout-ms=4000",
+                            ];
+                            let now = self.desktop(&home, &look, "").await?;
+                            let at = |k: &str| now["tree"]["bounds"][k].as_f64();
+                            if let (Some(x), Some(y), Some(w), Some(h)) =
+                                (at("x"), at("y"), at("width"), at("height"))
+                            {
+                                one.bounds = Some([x, y, w, h]);
+                            }
+                        }
                         let there = one.clone();
                         let there = move || crate::dropdown::in_page(wid, &there);
                         at = (system::answer(there).await?.unwrap_or(false)).then_some(one);
